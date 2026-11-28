@@ -285,6 +285,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const activeSessionIdsRef = useRef(activeSessionIds);
   const activeScopeRef = useRef(`mode:${mode}`);
   const sessionSelectionGeneration = useRef(0);
+  const newChatModes = useRef(new Set<ConversationMode>());
   const sidebarSelectionRequest = useRef(0);
 
   const activeRunsBySession = useRef<Record<string, { assistantId: string; runId?: string; mode: ConversationMode }>>({});
@@ -822,6 +823,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const generation = ++sessionSelectionGeneration.current;
     const session = await store.get(sessionId);
     if (!session || generation !== sessionSelectionGeneration.current) return;
+    newChatModes.current.delete(targetMode);
     setActiveSession(session);
     // 环形图快照初始化：session 级（压缩后写入）与消息级（最近 run 留下）取最新；
     // 分母统一换成主进程实时解析的窗口容量，避免展示陈旧值。
@@ -920,7 +922,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       if (existing && sessionMetaListEqual(existing, listed)) return current;
       return { ...current, [targetMode]: listed };
     });
-    if (!selectCurrent) return;
+    if (!selectCurrent || newChatModes.current.has(targetMode)) return;
     const currentId = activeSessionIdsRef.current[targetMode];
     const nextId = listed.some((session) => session.id === currentId) ? currentId : listed[0]?.id;
     if (nextId) {
@@ -1407,11 +1409,14 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const store = chatStore();
     if (!store) return;
 
+    const generation = ++sessionSelectionGeneration.current;
+    newChatModes.current.add(targetMode);
     // 点“新建”不真正创建 session，只清空当前模式的状态并回到欢迎页。
     // 工作区保留：如果当前 session 已绑定项目，新任务继续在该项目下创建；
     // 否则沿用之前通过 chooseWorkspace 选好的待绑定目录。
     const activeId = activeSessionIdsRef.current[targetMode];
     const activeSession = activeId ? await store.get(activeId) : null;
+    if (generation !== sessionSelectionGeneration.current) return;
     const inheritedWorkspace = activeSession?.workspaceBinding?.workspaceRoot
       ? {
           path: activeSession.workspaceBinding.workspaceRoot,

@@ -11,7 +11,14 @@ const { alert, notice } = vi.hoisted(() => ({ alert: vi.fn(async () => {}), noti
 vi.mock("../../../components/feedback/FeedbackProvider", () => ({
   useFeedback: () => ({ alert, notice }),
 }));
-vi.mock("../components/ChatPageNavigation", () => ({ ChatPageNavigation: () => null }));
+vi.mock("../components/ChatPageNavigation", () => ({
+  ChatPageNavigation: ({ onNewTask, onSelectSession }: Pick<React.ComponentProps<
+    typeof import("../components/ChatPageNavigation").ChatPageNavigation
+  >, "onNewTask" | "onSelectSession">) => <>
+    <button onClick={onNewTask}>New chat</button>
+    <button onClick={() => onSelectSession("session-1")}>Existing chat</button>
+  </>,
+}));
 vi.mock("../components/ChatPagePanelHost", () => ({ ChatPagePanelHost: () => null }));
 vi.mock("../components/ChatMessageList", () => ({ ChatMessageList: () => null }));
 vi.mock("../components/ChatComposer", async (importOriginal) => {
@@ -27,6 +34,8 @@ vi.mock("../components/ChatComposer", async (importOriginal) => {
         {props.recentProjects?.map((project) => (
           <button key={project} onClick={() => props.onSelectRecentProject?.(project)}>{project}</button>
         ))}
+        <button onClick={() => props.onChange("unsent draft")}>Type draft</button>
+        <output data-testid="editor">{props.conversationId ?? "new"}:{props.value}</output>
         <output data-testid="workspace">{props.workspaceName}</output>
         <output data-testid="waiting">{String(props.waitingToSend)}</output>
       </>
@@ -67,7 +76,7 @@ async function render(activeSession: ChatSession | null) {
     get: vi.fn(async () => activeSession),
     create: vi.fn<ChatStoreApi["create"]>(),
     getSidebarOrganization: vi.fn(async () => null),
-    onChanged: unsubscribe,
+    onChanged: vi.fn<NonNullable<ChatStoreApi["onChanged"]>>(unsubscribe),
     onSidebarOrganizationChanged: unsubscribe,
     onReactSwitchSession: unsubscribe,
     setActiveSession: vi.fn(),
@@ -89,6 +98,20 @@ async function click(label: string) {
   expect(button, label).toBeDefined();
   await act(async () => button!.click());
 }
+
+it("后台刷新列表时保留新聊天草稿，显式选择仍可打开旧会话", async () => {
+  const store = await render(session);
+  const editor = () => container.querySelector('[data-testid="editor"]')?.textContent;
+  expect(editor()).toBe("session-1:");
+  await click("New chat");
+  await click("Type draft");
+  expect(editor()).toBe("new:unsent draft");
+
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  expect(editor()).toBe("new:unsent draft");
+  await click("Existing chat");
+  expect(editor()).toBe("session-1:");
+});
 
 it("显示等待状态，模型切换提交后才入队及认领", async () => {
   const store = await render(session);
