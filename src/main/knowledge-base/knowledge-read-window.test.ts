@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { KnowledgeBaseService } from "./knowledge-base-service";
 
 async function readFixture(text: string, check: (store: KnowledgeBaseService) => Promise<void>) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "knowledge-window-"));
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), "knowledge-window-"));
   try {
     const file = path.join(root, "source.txt");
     const contentHash = createHash("sha256").update(text).digest("hex");
