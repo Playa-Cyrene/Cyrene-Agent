@@ -136,6 +136,25 @@ describe("migrateLegacyUserData", () => {
     expect(fs.existsSync(path.join(targetDir(), "memory.json"))).toBe(true);
     expect(fs.existsSync(legacyDir())).toBe(false);
   });
+
+  it("备份失败保留冲突目录的两份内容，排除故障后可安全重试", () => {
+    writeFixture(legacyDir(), "chats/old.json", "old");
+    writeFixture(targetDir(), "chats/current.json", "current");
+    writeFixture(targetDir(), ".legacy-migration-overwritten", "blocking file");
+    const marker = path.join(targetDir(), ".legacy-user-data-migrated");
+
+    expect(migrate().status).toBe("partial");
+    expect(readTarget("chats/current.json")).toBe("current");
+    expect(fs.existsSync(path.join(targetDir(), "chats/old.json"))).toBe(false);
+    expect(fs.readFileSync(path.join(legacyDir(), "chats/old.json"), "utf8")).toBe("old");
+    expect(fs.existsSync(marker)).toBe(false);
+
+    fs.unlinkSync(path.join(targetDir(), ".legacy-migration-overwritten"));
+    expect(migrate().status).toBe("merged");
+    expect(readTarget("chats/old.json")).toBe("old");
+    expect(backedUp("chats/current.json")).toEqual(["current"]);
+    expect(fs.existsSync(marker)).toBe(true);
+  });
 });
 
 describe("migrateLegacyUserData — 迁移只发生一次", () => {
