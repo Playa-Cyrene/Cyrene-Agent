@@ -29,7 +29,7 @@ import {
 } from "./conversation-binding-api";
 import { startInboundServer, stopInboundServer } from "./inbound-server";
 import { FeishuAdapter } from "./adapters/feishu";
-import { ILinkBotAdapter, loadCredentials } from "./adapters/wechat/ilink-bot-adapter";
+import { ILinkBotAdapter } from "./adapters/wechat/ilink-bot-adapter";
 import { NapCatAdapter } from "./adapters/qq/napcat-adapter";
 import { resolveQqListenAuthRequirement } from "./qq-listen-policy";
 import { QqBotAdapter } from "./adapters/qqbot/qqbot-adapter";
@@ -161,8 +161,14 @@ function registerChannelsIpc(
   const ipc = ipcOption ?? createIpcScope();
   ipc.handle(IPC.CHANNELS_GET_CONFIG, () => getPublicChannelsSettings());
 
-  ipc.handle(IPC.CHANNELS_SAVE_CONFIG, (_e, patch: unknown) => {
-    saveChannelsSettings(patch as Parameters<typeof saveChannelsSettings>[0]);
+  ipc.handle(IPC.CHANNELS_SAVE_CONFIG, async (_e, patch: unknown) => {
+    const wasEnabled = loadChannelsSettings().wechat.enabled;
+    const settings = saveChannelsSettings(patch as Parameters<typeof saveChannelsSettings>[0]);
+    if (wxAdapter && settings.wechat.enabled !== wasEnabled) {
+      if (!settings.wechat.enabled) await wxAdapter.stop();
+      else if (started) await wxAdapter.start();
+      broadcastChannelsStatus();
+    }
     reloadDispatcherSettings();
     return getPublicChannelsSettings();
   });
@@ -218,7 +224,6 @@ function registerChannelsIpc(
 	      void (async () => {
 	        try {
 	          const creds = await wxAdapter!.login(qrcode);
-	          await wxAdapter!.stop();
 	          await wxAdapter!.start();
 	          win?.webContents.send(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: true, botId: creds.ilinkBotId });
 	        } catch (err) {
@@ -268,9 +273,8 @@ function registerChannelsIpc(
 
   ipc.handle(IPC.CHANNELS_WECHAT_INSTALL, async () => {
     if (!wxAdapter) return { ok: false };
-    await wxAdapter.stop();
     await wxAdapter.start();
-    return { ok: true, phase: "ready" };
+    return { ok: true, phase: wxAdapter.getStatus().phase };
   });
 
   // 飞书长连接：测试连接 = 重建 LarkChannel（SDK 内部会自动跑 WSS handshake）

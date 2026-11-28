@@ -51,6 +51,7 @@ import type {
 } from "../../types";
 import type { ChannelAdapter } from "../base";
 import { logger, LogTag } from "../../../logger";
+import { loadChannelsSettings } from "../../settings-store";
 
 const LOG_PREFIX = "[WechatBot]";
 const USER_PROFILE_FILE = "user-profile.json";
@@ -112,11 +113,18 @@ export class ILinkBotAdapter implements ChannelAdapter {
   // ── ChannelAdapter ────────────────────────────────────────────────────────
 
   async start(): Promise<void> {
-    this.status = { enabled: true, phase: "starting" };
-    logger.info(LogTag.Wechat, "Starting...");
+    this.disconnect();
+    const controller = new AbortController();
+    this.pollAbort = controller;
+    const enabled = loadChannelsSettings().wechat.enabled;
+    if (enabled) this.status = { enabled: true, phase: "starting" };
 
     // 1. 加载已存凭证
     const creds = await loadCredentials();
+    if (controller.signal.aborted) return;
+    this.currentCredentials = creds;
+    this.isLoggedIn = Boolean(creds);
+    if (!enabled) return;
     if (!creds) {
       this.status = {
         enabled: true,
@@ -127,46 +135,51 @@ export class ILinkBotAdapter implements ChannelAdapter {
       return;
     }
 
-    this.currentCredentials = creds;
     this.client = new ILinkClient(creds);
-    this.isLoggedIn = true;
 
     // 2. 启动 long-poll 循环
-    this.pollAbort = new AbortController();
-    this.pollLoopPromise = this.#pollLoop();
+    this.pollLoopPromise = this.#pollLoop(this.client, controller.signal);
 
     this.status = { enabled: true, phase: "running", message: "微信已连接" };
     logger.info(LogTag.Wechat, `Connected as botId=${creds.ilinkBotId}`);
   }
 
   async stop(): Promise<void> {
-    console.log(LOG_PREFIX, "Stopping...");
+    const loop = this.pollLoopPromise;
+    this.disconnect();
+    await loop;
+  }
+
+  private disconnect(): void {
     this.pollAbort?.abort();
-    if (this.pollLoopPromise) {
-      try {
-        await this.pollLoopPromise;
-      } catch {}
-      this.pollLoopPromise = null;
-    }
+    this.pollLoopPromise = null;
     this.pollAbort = null;
     this.client = null;
-    this.isLoggedIn = false;
+    this.replyContextByTarget.clear();
+    this.pendingSaveIntentByTarget.clear();
+    this.pendingUnsupportedMediaByTarget.clear();
     this.status = { enabled: false, phase: "offline" };
   }
 
   async send(msg: OutgoingMessage): Promise<{ ok: boolean; error?: string }> {
-    if (!this.client) return { ok: false, error: "微信未连接" };
+    const client = this.client;
+    const disconnected = { ok: false, error: "微信未连接" };
+    if (!client) return disconnected;
     const contextToken = this.replyContextByTarget.get(msg.targetId);
     if (!contextToken) return { ok: false, error: "缺少微信 context_token，无法回复" };
+    const sendItems = (items: SendMessageItem[]) => this.client === client
+      ? client.sendMessage(msg.targetId, items, contextToken)
+      : Promise.resolve(disconnected);
 
     let anyOk = false;
     let lastErr: string | undefined;
 
     for (const part of msg.parts) {
+      if (this.client !== client) return disconnected;
       if (part.kind === "text") {
         const text = part.text.trim();
         if (!text) continue;
-        const textResult = await this.client.sendText(msg.targetId, text, contextToken);
+        const textResult = await client.sendText(msg.targetId, text, contextToken);
         if (textResult.ok) {
           anyOk = true;
         } else {
@@ -175,28 +188,28 @@ export class ILinkBotAdapter implements ChannelAdapter {
         }
       } else if (part.kind === "image") {
         if (!part.filePath) return { ok: false, error: "微信图片发送需要本地 filePath" };
-        const media = await this.uploadMedia(this.client, msg.targetId, part.filePath, MediaType.IMAGE);
-        const result = await this.client.sendMessage(msg.targetId, [buildImageItem(media)], contextToken);
+        const media = await this.uploadMedia(client, msg.targetId, part.filePath, MediaType.IMAGE);
+        const result = await sendItems([buildImageItem(media)]);
         if (result.ok) anyOk = true;
         else {
           lastErr = result.error ?? "微信图片发送失败";
           console.warn(LOG_PREFIX, "image_item 发送失败:", lastErr);
         }
       } else if (part.kind === "sticker") {
-        const media = await this.uploadMedia(this.client, msg.targetId, part.imagePath, MediaType.IMAGE);
-        const result = await this.client.sendMessage(msg.targetId, [buildImageItem(media)], contextToken);
+        const media = await this.uploadMedia(client, msg.targetId, part.imagePath, MediaType.IMAGE);
+        const result = await sendItems([buildImageItem(media)]);
         if (result.ok) anyOk = true;
         else {
           lastErr = result.error ?? "微信表情发送失败";
           console.warn(LOG_PREFIX, "sticker image_item 发送失败:", lastErr);
         }
       } else if (part.kind === "audio") {
-        const voice = await this.buildVoiceItem(msg.targetId, part.filePath).catch((err) => {
+        const voice = await this.buildVoiceItem(client, msg.targetId, part.filePath).catch((err) => {
           console.warn(LOG_PREFIX, "voice_item 构造失败（跳过语音）:", err instanceof Error ? err.message : err);
           return null;
         });
         if (voice) {
-          const result = await this.client.sendMessage(msg.targetId, [voice], contextToken);
+          const result = await sendItems([voice]);
           if (result.ok) anyOk = true;
           else {
             lastErr = result.error ?? "微信语音发送失败";
@@ -204,16 +217,16 @@ export class ILinkBotAdapter implements ChannelAdapter {
           }
         }
       } else if (part.kind === "file") {
-        const media = await this.uploadMedia(this.client, msg.targetId, part.filePath, MediaType.FILE);
-        const result = await this.client.sendMessage(msg.targetId, [buildFileItem(media, path.basename(part.name ?? part.filePath))], contextToken);
+        const media = await this.uploadMedia(client, msg.targetId, part.filePath, MediaType.FILE);
+        const result = await sendItems([buildFileItem(media, path.basename(part.name ?? part.filePath))]);
         if (result.ok) anyOk = true;
         else {
           lastErr = result.error ?? "微信文件发送失败";
           console.warn(LOG_PREFIX, "file_item 发送失败:", lastErr);
         }
       } else if (part.kind === "video") {
-        const media = await this.uploadMedia(this.client, msg.targetId, part.filePath, MediaType.VIDEO);
-        const result = await this.client.sendMessage(msg.targetId, [buildVideoItem(media)], contextToken);
+        const media = await this.uploadMedia(client, msg.targetId, part.filePath, MediaType.VIDEO);
+        const result = await sendItems([buildVideoItem(media)]);
         if (result.ok) anyOk = true;
         else {
           lastErr = result.error ?? "微信视频发送失败";
@@ -221,15 +234,16 @@ export class ILinkBotAdapter implements ChannelAdapter {
         }
       }
     }
+    if (this.client !== client) return disconnected;
     if (!anyOk && lastErr) return { ok: false, error: lastErr };
     return { ok: true };
   }
 
-  private async buildVoiceItem(targetId: string, filePath: string): Promise<SendMessageItem> {
-    if (!this.client) throw new Error("微信未连接");
+  private async buildVoiceItem(client: ILinkClient, targetId: string, filePath: string): Promise<SendMessageItem> {
     const source = await fs.readFile(filePath);
     const encoded = await this.encodeVoice(source, { format: "wav" });
-    const media = await this.uploadMediaData(this.client, targetId, encoded.data, MediaType.VOICE);
+    if (this.client !== client) throw new Error("微信未连接");
+    const media = await this.uploadMediaData(client, targetId, encoded.data, MediaType.VOICE);
     return buildVoiceItem(media, encoded.durationMs, encoded.sampleRate, encoded.encodeType);
   }
 
@@ -290,21 +304,20 @@ export class ILinkBotAdapter implements ChannelAdapter {
 
   // ── Internal: poll loop ──────────────────────────────────────────────────
 
-  async #pollLoop(): Promise<void> {
-    if (!this.client || !this.pollAbort) return;
-    // 捕获本轮轮询的信号：stop() 会把它置空，循环体只认这一个信号。
-    const signal = this.pollAbort.signal;
+  async #pollLoop(client: ILinkClient, signal: AbortSignal): Promise<void> {
     let buf = "";
     let sessionExpired = false;
 
     while (!signal.aborted && !sessionExpired) {
       try {
-        const { messages, buf: newBuf } = await this.client.getUpdates(buf, signal);
+        const { messages, buf: newBuf } = await client.getUpdates(buf, signal);
         buf = newBuf;
         for (const msg of messages) {
-          await this.dispatchInbound(msg);
+          if (signal.aborted) return;
+          await this.dispatchInbound(msg, signal);
         }
       } catch (err) {
+        if (signal.aborted) return;
         if (err instanceof SessionExpiredError) {
           console.warn(LOG_PREFIX, "Session expired — please re-login");
           sessionExpired = true;
@@ -315,14 +328,13 @@ export class ILinkBotAdapter implements ChannelAdapter {
           };
           break;
         }
-        if (signal.aborted) break;
         // 网络抖一下 backoff
         await new Promise((r) => setTimeout(r, 2_000));
       }
     }
   }
 
-  private async dispatchInbound(msg: WeixinMessage): Promise<void> {
+  private async dispatchInbound(msg: WeixinMessage, signal?: AbortSignal): Promise<void> {
     if (!this.onMessage) {
       console.warn(LOG_PREFIX, "onMessage 未注入，跳过消息");
       return;
@@ -331,15 +343,16 @@ export class ILinkBotAdapter implements ChannelAdapter {
     this.replyContextByTarget.set(msg.fromUserId, msg.contextToken);
 
     const media = describeInboundWechatMedia(msg.items);
-    const voiceText = await this.#maybeTranscribeInboundVoice(msg, media);
-    if (voiceText === null) return;
-    const intercept = await this.#maybeInterceptInboundMedia(msg, media);
+    const voiceText = await this.#maybeTranscribeInboundVoice(msg, media, signal);
+    if (signal?.aborted || voiceText === null) return;
+    const intercept = await this.#maybeInterceptInboundMedia(msg, media, signal);
+    if (signal?.aborted) return;
     if (intercept.handled) {
       if (intercept.text) void this.#sendInterceptText(msg.fromUserId, msg.contextToken, intercept.text);
       return;
     }
-    const attachments = await this.#downloadInboundAttachments(msg, media);
-    if (attachments === null) return;
+    const attachments = await this.#downloadInboundAttachments(msg, media, signal);
+    if (signal?.aborted || attachments === null) return;
 
     const incoming: IncomingMessage = {
       channel: "wechat",
@@ -358,7 +371,7 @@ export class ILinkBotAdapter implements ChannelAdapter {
     });
   }
 
-  async #maybeInterceptInboundMedia(msg: WeixinMessage, media: InboundMediaDescriptor[]): Promise<{ handled: boolean; text?: string }> {
+  async #maybeInterceptInboundMedia(msg: WeixinMessage, media: InboundMediaDescriptor[], signal?: AbortSignal): Promise<{ handled: boolean; text?: string }> {
     const now = Date.now();
     this.#clearExpiredInboundState(msg.fromUserId, now);
 
@@ -374,7 +387,7 @@ export class ILinkBotAdapter implements ChannelAdapter {
       const pending = this.pendingUnsupportedMediaByTarget.get(msg.fromUserId);
       if (pending) {
         const result = await this.#saveInboundMedia(pending.media, pending.messageId, username);
-        this.pendingUnsupportedMediaByTarget.delete(msg.fromUserId);
+        if (!signal?.aborted) this.pendingUnsupportedMediaByTarget.delete(msg.fromUserId);
         return { handled: true, text: result };
       }
       this.pendingSaveIntentByTarget.set(msg.fromUserId, now + SAVE_INTENT_TTL_MS);
@@ -438,7 +451,7 @@ export class ILinkBotAdapter implements ChannelAdapter {
     }
   }
 
-  async #maybeTranscribeInboundVoice(msg: WeixinMessage, media: InboundMediaDescriptor[]): Promise<string | undefined | null> {
+  async #maybeTranscribeInboundVoice(msg: WeixinMessage, media: InboundMediaDescriptor[], signal?: AbortSignal): Promise<string | undefined | null> {
     const voice = media.find((item) => item.kind === "voice");
     if (!voice) return undefined;
 
@@ -450,12 +463,14 @@ export class ILinkBotAdapter implements ChannelAdapter {
 
     try {
       const transcript = (await this.transcribeVoice(voice, msg.msgId || String(Date.now()))).trim();
+      if (signal?.aborted) return null;
       if (!transcript) {
         await this.#sendInterceptText(msg.fromUserId, msg.contextToken, buildWechatAsrFailedPrompt(username, "没有识别到文字"));
         return null;
       }
       return transcript;
     } catch (err) {
+      if (signal?.aborted) return null;
       const reason = err instanceof Error ? err.message : String(err);
       console.warn(LOG_PREFIX, "入站语音识别失败:", reason);
       await this.#sendInterceptText(msg.fromUserId, msg.contextToken, buildWechatAsrFailedPrompt(username, reason));
@@ -463,9 +478,10 @@ export class ILinkBotAdapter implements ChannelAdapter {
     }
   }
 
-  async #downloadInboundAttachments(msg: WeixinMessage, media: InboundMediaDescriptor[]): Promise<ChannelAttachment[] | null> {
+  async #downloadInboundAttachments(msg: WeixinMessage, media: InboundMediaDescriptor[], signal?: AbortSignal): Promise<ChannelAttachment[] | null> {
     const attachments: ChannelAttachment[] = [];
     for (const item of media) {
+      if (signal?.aborted) return null;
       if (item.kind !== "image" && !(item.kind === "file" && item.analyzable)) continue;
       if (!item.media) {
         await this.#sendInterceptText(msg.fromUserId, msg.contextToken, `${loadWechatPreferredName()}，这个微信附件缺少下载信息，可以再发一次试试看哦~~`);
@@ -480,6 +496,7 @@ export class ILinkBotAdapter implements ChannelAdapter {
           caption: item.fileName,
         });
       } catch (err) {
+        if (signal?.aborted) return null;
         const reason = err instanceof Error ? err.message : String(err);
         console.warn(LOG_PREFIX, "入站媒体下载失败:", reason);
         await this.#sendInterceptText(msg.fromUserId, msg.contextToken, `${loadWechatPreferredName()}，这个微信附件下载失败啦：${reason}。可以再发一次试试看哦~~`);

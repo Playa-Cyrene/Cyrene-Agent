@@ -17,6 +17,23 @@ function message(parts: OutgoingMessage["parts"]): OutgoingMessage {
 }
 
 describe("ILinkBotAdapter.send", () => {
+  it("does not deliver an old connection's media when its upload finishes after stop", async () => {
+    const adapter = new ILinkBotAdapter();
+    const originalSend = vi.fn();
+    const nextSend = vi.fn();
+    const upload = Promise.withResolvers<unknown>();
+    (adapter as any).client = { sendMessage: originalSend };
+    (adapter as any).replyContextByTarget.set("wx-user-1", "old-token");
+    (adapter as any).uploadMedia = () => upload.promise;
+
+    const sending = adapter.send(message([{ kind: "image", filePath: "fixture.png" }]));
+    await adapter.stop();
+    (adapter as any).client = { sendMessage: nextSend };
+    upload.resolve({ encrypt_query_param: "media", aes_key: "key", encrypt_type: 1 });
+    expect((await sending).ok).toBe(false);
+    expect(originalSend).not.toHaveBeenCalled();
+    expect(nextSend).not.toHaveBeenCalled();
+  });
   it("sends text replies through the protocol client with the cached context token", async () => {
     const adapter = new ILinkBotAdapter();
     const sendText = vi.fn(async () => ({ ok: true }));
