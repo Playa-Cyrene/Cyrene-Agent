@@ -242,6 +242,23 @@ describe("CyreneHarness completion", () => {
     recordUsage.mockReset();
   });
 
+  it("stops retrying a read when the next dispatch reports a fatal failure", async () => {
+    const call = { id: "read-1", name: "read_test", arguments: "{}" };
+    const { fn } = fakeFetchSequencer([
+      assistantResponse({ toolCalls: [call] }), assistantResponse({ text: "done" }),
+    ]);
+    vi.stubGlobal("fetch", fn);
+    mockedDispatch
+      .mockResolvedValueOnce({ outcome: "failure", tool: call.name, message: "busy", category: "transient" })
+      .mockResolvedValue({ outcome: "failure", tool: call.name, message: "fatal", category: "fatal" });
+
+    await runCyreneHarness({
+      systemPrompt: "test", messages: [{ role: "user", content: "read" }],
+      tools: [safeReadTool(call.name)], vendorConfig,
+    });
+    expect(mockedDispatch).toHaveBeenCalledTimes(2);
+  });
+
   it("uses the SDK stream runner with native tools enabled", async () => {
     const { fn: fetchMock } = fakeFetchSequencer([
       assistantResponse({ text: "直接完成。" }),
