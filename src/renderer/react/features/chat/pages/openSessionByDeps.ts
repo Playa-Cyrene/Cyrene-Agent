@@ -24,18 +24,18 @@ export function normalizeSessionMode(mode: string | undefined): ReactSessionMode
   }
 }
 
-export interface OpenSessionArgs {
+export interface OpenSessionArgs<T extends { mode?: string } = { mode?: string }> {
   sessionId: string;
-  getSession: (sessionId: string) => Promise<{ mode?: string } | null>;
-  selectSession: (sessionId: string, mode: ReactSessionMode) => Promise<void>;
+  getSession: (sessionId: string) => Promise<T | null>;
+  selectSession: (sessionId: string, mode: ReactSessionMode, session: T) => Promise<void> | void;
 }
 
-export async function openSessionByIdWithDeps(args: OpenSessionArgs): Promise<boolean> {
+export async function openSessionByIdWithDeps<T extends { mode?: string }>(args: OpenSessionArgs<T>): Promise<boolean> {
   const session = await args.getSession(args.sessionId);
   if (!session) return false;
   const mode = normalizeSessionMode(session.mode);
   if (!mode) return false;
-  await args.selectSession(args.sessionId, mode);
+  await args.selectSession(args.sessionId, mode, session);
   return true;
 }
 

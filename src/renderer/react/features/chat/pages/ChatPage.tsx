@@ -822,6 +822,11 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const generation = ++sessionSelectionGeneration.current;
     const session = await store.get(sessionId);
     if (!session || generation !== sessionSelectionGeneration.current) return;
+    applySessionSelection(session, targetMode);
+  }
+
+  function applySessionSelection(session: ChatSession, targetMode: ConversationMode) {
+    const sessionId = session.id;
     setActiveSession(session);
     // 环形图快照初始化：session 级（压缩后写入）与消息级（最近 run 留下）取最新；
     // 分母统一换成主进程实时解析的窗口容量，避免展示陈旧值。
@@ -869,7 +874,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       ...current,
       [targetMode]: session.workspaceBinding?.displayName,
     }));
-    if (targetMode === activeModeRef.current) void store.setActiveSession(sessionId, targetMode);
+    if (targetMode === activeModeRef.current) void chatStore()?.setActiveSession(sessionId, targetMode);
     // 切到会话即对账队列投影，并尝试消费队列/恢复残留认领
     // （页面刷新、进程重启后队列消费的恢复入口；会话忙或队列空时内部直接返回）
     void queueFlow.syncProjection(sessionId);
@@ -881,32 +886,28 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
    * 不触发页面重新加载。
    */
   async function openSessionById(sessionId: string): Promise<boolean> {
+    const store = chatStore();
+    if (!store) return false;
+    const generation = ++sessionSelectionGeneration.current;
     const opened = await openSessionByIdWithDeps({
       sessionId,
-      getSession: async (id) => {
-        const store = chatStore();
-        if (!store) return null;
-        const result = await store.get(id);
-        return (result ?? null) as { mode?: string } | null;
-      },
-      selectSession: async (id, targetMode) => {
-        await selectSession(id, targetMode as ConversationMode);
+      getSession: (id) => store.get(id),
+      selectSession: (_id, targetMode, session) => {
+        if (generation !== sessionSelectionGeneration.current) return;
+        activeModeRef.current = targetMode;
+        setMode(targetMode);
+        applySessionSelection(session, targetMode);
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set("sessionId", sessionId);
+          window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+        } catch {
+          // 忽略 URL 同步失败，不影响会话切换。
+        }
       },
     });
-    if (opened && typeof window !== "undefined") {
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.set("sessionId", sessionId);
-        window.history.replaceState(
-          null,
-          "",
-          `${url.pathname}${url.search}${url.hash}`,
-        );
-      } catch {
-        // 忽略 URL 同步失败，不影响会话切换
-      }
-    }
-    return opened;
+    // 已有更新的选择时，过期请求无需再回退到列表首项。
+    return opened || generation !== sessionSelectionGeneration.current;
   }
 
   async function refreshSessions(targetMode: ConversationMode, selectCurrent: boolean) {

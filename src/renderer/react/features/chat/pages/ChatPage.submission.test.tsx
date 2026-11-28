@@ -57,19 +57,23 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   localStorage.clear();
+  window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
 
-async function render(activeSession: ChatSession | null) {
+async function render(activeSession: ChatSession | null, otherSessions: ChatSession[] = []) {
   const unsubscribe = () => () => {};
+  const sessions = [...(activeSession ? [activeSession] : []), ...otherSessions];
   const store = {
-    list: vi.fn(async () => activeSession ? [{ ...activeSession, messageCount: 0 }] : []),
-    get: vi.fn(async () => activeSession),
+    list: vi.fn(async (options?: { mode?: string }) => sessions
+      .filter((entry) => !options?.mode || entry.mode === options.mode)
+      .map((entry) => ({ ...entry, messageCount: 0 }))),
+    get: vi.fn(async (id: string) => sessions.find((entry) => entry.id === id) ?? null),
     create: vi.fn<ChatStoreApi["create"]>(),
     getSidebarOrganization: vi.fn(async () => null),
     onChanged: unsubscribe,
     onSidebarOrganizationChanged: unsubscribe,
-    onReactSwitchSession: unsubscribe,
+    onReactSwitchSession: vi.fn<ChatStoreApi["onReactSwitchSession"]>(() => () => {}),
     setActiveSession: vi.fn(),
     pendingList: vi.fn(async () => []),
     pendingClaim: vi.fn<ChatStoreApi["pendingClaim"]>().mockResolvedValue({ ok: true, claimed: false }),
@@ -169,4 +173,19 @@ it.each([false, true])("草稿去重并按序入队，首条失败时可继续�
   } finally {
     await act(async () => claim.resolve({ ok: true, claimed: false }));
   }
+});
+
+it.each(["通知", "冷启动链接"])("%s 打开另一模式的会话后，输入框发送到指定会话", async (entry) => {
+  const newest = { ...session, id: "newer-code", mode: "code" as const };
+  const target = { ...newest, id: "requested-code" };
+  if (entry === "冷启动链接") window.history.replaceState(null, "", `/?sessionId=${target.id}`);
+  const store = await render(session, [newest, target]);
+  if (entry === "通知") {
+    const [open] = store.onReactSwitchSession.mock.calls[0];
+    await act(async () => open(target.id));
+  }
+  expect(new URL(location.href).searchParams.get("sessionId")).toBe(target.id);
+  await click("Send A");
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(target.id, expect.objectContaining({ rawContent: "A" }));
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(target.id, target.mode);
 });
