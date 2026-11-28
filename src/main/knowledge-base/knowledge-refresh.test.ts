@@ -1,4 +1,4 @@
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,7 +19,7 @@ vi.mock("node:worker_threads", async (original) => {
 });
 
 it("a manual refresh reindexes same-size edits with unchanged mtime, even behind a running scan", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "knowledge-refresh-"));
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), "knowledge-refresh-"));
   const store = new KnowledgeBaseService(root);
   try {
     const file = path.join(root, "notes.txt");
