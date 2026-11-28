@@ -114,6 +114,37 @@ describe("external channel settings migration", () => {
     expect(iconLabels).toEqual(["微信", "飞书", "QQ（NapCat）", "QQ 机器人"]);
   });
 
+  it("取消扫码时通知后台并忽略晚到的二维码，关闭登录弹窗也会取消", async () => {
+    let emitQr = (_url: string) => {};
+    const cancel = vi.fn(async () => ({ ok: true }));
+    Object.assign(window, { settings: {
+      getGeneral: async () => ({}),
+      channelsGetConfig: async () => ({}),
+      channelsGetStatus: async () => ({}),
+      channelsLogGet: async () => [],
+      channelsContextBindingsGet: async () => ({ externalChats: [], bindings: [], conversations: [] }),
+      onChannelsStatusChanged: () => () => {},
+      onChannelsWechatQrcode: (callback: typeof emitQr) => { emitQr = callback; return () => {}; },
+      onChannelsWechatLoginDone: () => () => {},
+      channelsWechatLoginStart: async () => ({ ok: true }),
+      channelsWechatLoginCancel: cancel,
+    } });
+    const host = await renderSettings();
+    await act(async () => { buttonByText(host, "连接手机")!.click(); });
+    const wechat = Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.includes("微信"));
+    await act(async () => { wechat!.click(); });
+    await act(async () => { buttonByText(document, "扫码登录")!.click(); });
+    await act(async () => { emitQr("fixture"); });
+    expect(document.querySelector('img[alt="微信登录二维码"]')).not.toBeNull();
+    await act(async () => { document.querySelector<HTMLButtonElement>(".cy-channels-qr button")!.click(); });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await act(async () => { emitQr("obsolete"); });
+    expect(document.querySelector('img[alt="微信登录二维码"]')).toBeNull();
+    await act(async () => { buttonByText(document, "扫码登录")!.click(); });
+    await act(async () => { document.querySelector<HTMLButtonElement>('[role="dialog"] .ant-modal-close')!.click(); });
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
   it("does not send the saved Feishu secret back when saving the channel without replacing it", async () => {
     const saveConfig = vi.fn().mockResolvedValue({});
     Object.assign(window, {

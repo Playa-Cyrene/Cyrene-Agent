@@ -8,7 +8,7 @@
 //
 // 凭据存盘：<userData>/weixin/<botId>.json
 // （首次运行需在 UI 点"扫码登录"生成；之后自动续用）
-import { promises as fs } from "node:fs";
+import { promises as fs, writeFileSync } from "node:fs";
 import path from "node:path";
 import { app } from "electron";
 import { decode, isSilk } from "silk-wasm";
@@ -246,18 +246,20 @@ export class ILinkBotAdapter implements ChannelAdapter {
    *
    * @param qrcode  原始 qrcode 字符串（由 init.ts 传入）
    */
-  async login(qrcode: string): Promise<Credentials> {
+  async login(qrcode: string, signal?: AbortSignal): Promise<Credentials> {
     console.log(LOG_PREFIX, "Waiting for QR scan...");
 
     while (true) {
+      signal?.throwIfAborted();
       let status: Awaited<ReturnType<typeof pollQrStatus>>;
       try {
-        status = await pollQrStatus(qrcode);
+        status = await pollQrStatus(qrcode, signal);
       } catch (err) {
         // timeout 是正常的 long-poll，继续
         if ((err as Error).name === "AbortError") throw new Error("login aborted");
         continue;
       }
+      signal?.throwIfAborted();
       console.log(LOG_PREFIX, "QR status:", status.status);
       if (status.status === "confirmed") {
         if (!status.bot_token || !status.ilink_bot_id) {
@@ -269,7 +271,7 @@ export class ILinkBotAdapter implements ChannelAdapter {
           baseUrl: status.baseurl ?? "https://ilinkai.weixin.qq.com",
           ilinkUserId: status.ilink_user_id ?? "",
         };
-        await saveCredentials(creds);
+        await saveCredentials(creds, signal);
         return creds;
       }
       if (status.status === "expired") {
@@ -729,10 +731,12 @@ export async function loadCredentials(): Promise<Credentials | null> {
   }
 }
 
-async function saveCredentials(creds: Credentials): Promise<void> {
+async function saveCredentials(creds: Credentials, signal?: AbortSignal): Promise<void> {
   const p = credPath();
   await fs.mkdir(path.dirname(p), { recursive: true });
-  await fs.writeFile(p, JSON.stringify(creds, null, 2), "utf8");
+  // 小文件提交与最后一次取消检查同步完成，旧扫码不能覆盖后续凭证。
+  signal?.throwIfAborted();
+  writeFileSync(p, JSON.stringify(creds, null, 2), "utf8");
 }
 
 async function deleteCredentials(): Promise<void> {

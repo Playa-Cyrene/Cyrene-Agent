@@ -51,6 +51,7 @@ export function setChannelsConversationLifecycle(lifecycle: typeof conversationL
 }
 /** 微信 adapter 全局引用（UI 登录按钮需要） */
 let wxAdapter: ILinkBotAdapter | null = null;
+let wechatLogin: AbortController | undefined;
 let qqAdapter: NapCatAdapter | null = null;
 let qqBotAdapter: QqBotAdapter | null = null;
 
@@ -147,6 +148,7 @@ export async function startChannels(signal?: AbortSignal): Promise<void> {
 
 /** app.on('before-quit') 调 */
 export async function shutdownChannels(): Promise<void> {
+  wechatLogin?.abort();
   await channelManager.stopAll();
   await stopInboundServer();
   initialized = false;
@@ -197,6 +199,10 @@ function registerChannelsIpc(
 	  // 扫码登录：Main Process 生成 PNG dataURL，推给 Renderer 显示 <img>
 	  ipc.handle(IPC.CHANNELS_WECHAT_LOGIN_START, async () => {
 	    if (!wxAdapter) return { ok: false, error: "adapter 未初始化" };
+	    wechatLogin?.abort();
+	    wechatLogin = new AbortController();
+	    const { signal } = wechatLogin;
+	    const adapter = wxAdapter;
 	    try {
 	      const { fetchQrCode } = await import("./adapters/wechat/ilink-protocol-client.js");
 	      const { createQrDataUrl } = await import("./adapters/wechat/qr.js");
@@ -204,11 +210,13 @@ function registerChannelsIpc(
 	      // 1. 拿原始 qrcode 字符串 + liteapp 二维码 URL
 	      //    - qrcode: 32 hex ticket（轮询 get_qrcode_status 用）
 	      //    - qrcode_img_content: liteapp.weixin.qq.com/q/... URL（扫了会拉起 iLink 灰度插件）
-	      const { qrcode, qrcode_img_content } = await fetchQrCode();
+	      const { qrcode, qrcode_img_content } = await fetchQrCode(signal);
+	      signal.throwIfAborted();
 
 	      // 2. Main Process 生成 PNG dataURL（用 liteapp URL 而不是裸 ticket，
 	      //    否则微信只识别为纯文本、不会触发 iLink 确认流程）
 	      const dataUrl = await createQrDataUrl(qrcode_img_content, 256);
+	      signal.throwIfAborted();
 
 	      // 3. 推给 Renderer
 	      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
@@ -217,22 +225,29 @@ function registerChannelsIpc(
 	      // 4. 后台轮询扫码状态
 	      void (async () => {
 	        try {
-	          const creds = await wxAdapter!.login(qrcode);
-	          await wxAdapter!.stop();
-	          await wxAdapter!.start();
+	          const creds = await adapter.login(qrcode, signal);
+	          signal.throwIfAborted();
+	          await adapter.stop();
+	          signal.throwIfAborted();
+	          await adapter.start();
+	          signal.throwIfAborted();
 	          win?.webContents.send(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: true, botId: creds.ilinkBotId });
 	        } catch (err) {
-	          win?.webContents.send(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: false, error: String(err) });
+	          if (!signal.aborted) win?.webContents.send(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: false, error: String(err) });
+	        } finally {
+	          if (wechatLogin?.signal === signal) wechatLogin = undefined;
 	        }
 	      })();
 
 	      return { ok: true, hint: "请扫描二维码" };
 	    } catch (err) {
+	      if (wechatLogin?.signal === signal) wechatLogin = undefined;
 	      return { ok: false, error: String(err) };
 	    }
 	  });
 
   ipc.handle(IPC.CHANNELS_WECHAT_LOGIN_CANCEL, () => {
+    wechatLogin?.abort();
     return { ok: true };
   });
 
@@ -254,6 +269,7 @@ function registerChannelsIpc(
   ipc.handle(IPC.CHANNELS_WECHAT_PAIRING_APPROVE, () => ({ ok: false, error: "iLink 模式不支持 pairing" }));
 
   ipc.handle(IPC.CHANNELS_WECHAT_LOGOUT, async () => {
+    wechatLogin?.abort();
     if (!wxAdapter) return { ok: false };
     await wxAdapter.logout();
     return { ok: true };
