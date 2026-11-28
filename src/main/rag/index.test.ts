@@ -110,3 +110,29 @@ describe("user memory retrieval", () => {
     expect(results.some((entry) => entry.id === archivedRagId)).toBe(false);
   });
 });
+
+describe("recall_history date range", () => {
+  it("includes a recent result behind five older matches through the registered tool", async () => {
+    const { JsonVectorStore } = await import("./vectorstore");
+    const { initVectorMemory } = await import("./index");
+    const { registerRecallHistoryTool } = await import("../orchestrator/tools/history-tools");
+    const { toolRegistry } = await import("../orchestrator/tools/registry/tool-registry");
+    const store = new JsonVectorStore(path.join(tmpDir, "rag-data"));
+    const day = 86_400_000;
+    const now = Date.now();
+    const entries = store.addPreparedBatch(Array.from({ length: 6 }, (_, i) => ({
+      text: i === 5 ? "alpha recent" : "alpha old",
+      source: "chat_history", embedding: i === 5 ? [0.5, Math.sqrt(0.75)] : [1, 0],
+    })));
+    for (const entry of entries) entry.createdAt = now - 40 * day;
+    entries[5].createdAt = now - day;
+    await store.flush();
+    await initVectorMemory();
+
+    registerRecallHistoryTool();
+    const tool = toolRegistry.getById("recall_history")!;
+    const result = await tool.execute({ query: "alpha", days: 30 });
+    expect(result).toContain("alpha recent");
+    expect(result).not.toContain("alpha old");
+  });
+});
