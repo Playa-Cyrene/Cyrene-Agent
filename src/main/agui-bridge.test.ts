@@ -1676,9 +1676,10 @@ describe("agui-bridge background shell smoke (mock sessions, isolated SQLite)", 
     const { ShellCompletionDispatcher } = await import("./orchestrator/shell-completion-dispatcher");
     const { createPendingTurnLifecycle } = await import("./plugin-host/pending-turn-lifecycle");
     let release!: () => void;
-    let entered = false;
+    let markEntered!: () => void;
+    const phaseEntered = new Promise<void>(resolve => { markEntered = resolve; });
     const gate = new Promise<void>(resolve => { release = resolve; });
-    const pause = async () => { entered = true; await gate; };
+    const pause = async () => { markEntered(); await gate; };
     const publisher = { publishTurnStarted: vi.fn(), publishTurnFinished: vi.fn() };
     const turns = createPendingTurnLifecycle({ publisher: publisher as never });
     const resume = vi.spyOn(ShellCompletionDispatcher.prototype, "resume");
@@ -1702,9 +1703,11 @@ describe("agui-bridge background shell smoke (mock sessions, isolated SQLite)", 
     }, async () => {}, () => null, undefined, undefined, turns);
     const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false, send: vi.fn() });
     const call = mocks.handlers.get(IPC.AGUI_RUN)!({ sender }, { sessionId: "cancel-preparation", assistantTurnId: "answer", userTurnId: "user", currentUser: { turnId: "user", text: "test", visibleContent: "test" } }) as Promise<unknown>;
-    void call.catch(() => {});
     try {
-      await vi.waitFor(() => expect(entered).toBe(true));
+      await Promise.race([
+        phaseEntered,
+        call.then(() => { throw new Error(`Run finished before entering preparation phase: ${phase}`); }),
+      ]);
       const runId = bridge.__getSessionActiveRunForTest("cancel-preparation")!;
       let acceptedAdjustment = phase.startsWith("build");
       mocks.resetPendingAdjustByRun.mockImplementation(async () => {
