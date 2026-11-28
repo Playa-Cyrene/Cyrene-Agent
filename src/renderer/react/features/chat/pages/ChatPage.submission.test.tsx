@@ -11,14 +11,14 @@ const { alert, notice } = vi.hoisted(() => ({ alert: vi.fn(async () => {}), noti
 vi.mock("../../../components/feedback/FeedbackProvider", () => ({
   useFeedback: () => ({ alert, notice }),
 }));
-vi.mock("../components/ChatPageNavigation", () => ({
-  ChatPageNavigation: ({ onNewTask, onSelectSession }: Pick<React.ComponentProps<
-    typeof import("../components/ChatPageNavigation").ChatPageNavigation
-  >, "onNewTask" | "onSelectSession">) => <>
-    <button onClick={onNewTask}>New chat</button>
-    <button onClick={() => onSelectSession("session-1")}>Existing chat</button>
-  </>,
-}));
+vi.mock("../components/ChatPageNavigation", () => {
+  type Navigation = typeof import("../components/ChatPageNavigation");
+  return {
+    ChatPageNavigation: (props: React.ComponentProps<Navigation["ChatPageNavigation"]>) => (
+      <button onClick={props.onNewTask}>New task</button>
+    ),
+  };
+});
 vi.mock("../components/ChatPagePanelHost", () => ({ ChatPagePanelHost: () => null }));
 vi.mock("../components/ChatMessageList", () => ({ ChatMessageList: () => null }));
 vi.mock("../components/ChatComposer", async (importOriginal) => {
@@ -27,6 +27,8 @@ vi.mock("../components/ChatComposer", async (importOriginal) => {
     ...actual,
     ChatComposer: (props: React.ComponentProps<typeof actual.ChatComposer>) => (
       <>
+        <button onClick={() => props.onChange("unsent draft")}>Type draft</button>
+        <output data-testid="editor">{props.conversationId ?? "new"}:{props.value}</output>
         <button onClick={() => props.onSubmit("A")}>Send A</button>
         <button onClick={() => props.onQueueMessage?.("A")}>Queue A</button>
         <button onClick={() => props.onQueueMessage?.("B")}>Queue B</button>
@@ -34,8 +36,6 @@ vi.mock("../components/ChatComposer", async (importOriginal) => {
         {props.recentProjects?.map((project) => (
           <button key={project} onClick={() => props.onSelectRecentProject?.(project)}>{project}</button>
         ))}
-        <button onClick={() => props.onChange("unsent draft")}>Type draft</button>
-        <output data-testid="editor">{props.conversationId ?? "new"}:{props.value}</output>
         <output data-testid="workspace">{props.workspaceName}</output>
         <output data-testid="waiting">{String(props.waitingToSend)}</output>
       </>
@@ -78,7 +78,7 @@ async function render(activeSession: ChatSession | null) {
     getSidebarOrganization: vi.fn(async () => null),
     onChanged: vi.fn<NonNullable<ChatStoreApi["onChanged"]>>(unsubscribe),
     onSidebarOrganizationChanged: unsubscribe,
-    onReactSwitchSession: unsubscribe,
+    onReactSwitchSession: vi.fn<ChatStoreApi["onReactSwitchSession"]>(() => () => {}),
     setActiveSession: vi.fn(),
     pendingList: vi.fn(async () => []),
     pendingClaim: vi.fn<ChatStoreApi["pendingClaim"]>().mockResolvedValue({ ok: true, claimed: false }),
@@ -98,20 +98,6 @@ async function click(label: string) {
   expect(button, label).toBeDefined();
   await act(async () => button!.click());
 }
-
-it("后台刷新列表时保留新聊天草稿，显式选择仍可打开旧会话", async () => {
-  const store = await render(session);
-  const editor = () => container.querySelector('[data-testid="editor"]')?.textContent;
-  expect(editor()).toBe("session-1:");
-  await click("New chat");
-  await click("Type draft");
-  expect(editor()).toBe("new:unsent draft");
-
-  await act(async () => store.onChanged.mock.calls[0][0]());
-  expect(editor()).toBe("new:unsent draft");
-  await click("Existing chat");
-  expect(editor()).toBe("session-1:");
-});
 
 it("显示等待状态，模型切换提交后才入队及认领", async () => {
   const store = await render(session);
@@ -154,6 +140,21 @@ it("最近项目失效时提示重选，并保持工作区未选中", async () =
   expect(alert).toHaveBeenCalledWith(expect.objectContaining({ tone: "error" }));
   expect(container.querySelector('[data-testid="workspace"]')?.textContent).toBe("");
   expect(store.setWorkspace).not.toHaveBeenCalled();
+});
+
+it("后台刷新列表时保留新聊天草稿，显式选择仍可打开旧会话", async () => {
+  const store = await render(session);
+  const editor = () => container.querySelector('[data-testid="editor"]')?.textContent;
+  expect(editor()).toBe("session-1:");
+  await click("New task");
+  await click("Type draft");
+  expect(editor()).toBe("new:unsent draft");
+
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  expect(editor()).toBe("new:unsent draft");
+  await act(async () => store.onReactSwitchSession.mock.calls[0][0](session.id));
+  window.history.replaceState(null, "", "/");
+  expect(editor()).toBe("session-1:");
 });
 
 it("首条消息绑定工作区失败时清除失效选择并阻止入队", async () => {
