@@ -110,3 +110,31 @@ describe("user memory retrieval", () => {
     expect(results.some((entry) => entry.id === archivedRagId)).toBe(false);
   });
 });
+
+describe("chat history deduplication", () => {
+  it("preserves similar messages from different sessions, roles and turns", async () => {
+    const meta = { sessionId: "A", role: "user", ts: 1 };
+    const first = await addMemory("hello", "chat_history", meta);
+    for (let i = 0; i < 20; i++) await searchMemoryEntries("hello", "chat_history", 1);
+
+    const otherSession = await addMemory("hello", "chat_history", { ...meta, sessionId: "B" });
+    const otherRole = await addMemory("hello", "chat_history", { ...meta, role: "assistant" });
+    const laterTurn = await addMemory("hello", "chat_history", { ...meta, ts: 2 });
+    const otherText = await addMemory("different", "chat_history", meta);
+    expect(new Set([first, otherSession, otherRole, laterTurn, otherText]).size).toBe(5);
+    expect(await addMemory("hello", "chat_history", meta)).toBe(first);
+  });
+
+  it("uses unweighted similarity for semantic duplicates in other sources", async () => {
+    const embed = vi.spyOn(provider, "embed").mockImplementation(async (text) =>
+      text === "different" ? [0.5, Math.sqrt(0.75)] : [1, 0]);
+    try {
+      const first = await addMemory("first", "example");
+      for (let i = 0; i < 35; i++) await searchMemoryEntries("first", "example", 1);
+      expect(await addMemory("different", "example")).not.toBe(first);
+      expect(await addMemory("similar", "example")).toBe(first);
+    } finally {
+      embed.mockRestore();
+    }
+  });
+});

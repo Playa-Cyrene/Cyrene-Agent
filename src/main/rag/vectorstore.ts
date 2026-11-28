@@ -285,17 +285,32 @@ export class JsonVectorStore {
   ): Promise<MemoryEntry> {
     this.validateDimensionsForProvider(provider);
 
-    // 去重检查
-    const existing = await this.search(text, source, provider, 1, 0.95);
-    if (existing.length > 0) {
-      // 更新权重和时间
-      existing[0].entry.weight = Math.min(existing[0].entry.weight + 0.1, 5.0);
-      existing[0].entry.lastRecalledAt = Date.now();
-      this.scheduleSave();
-      return existing[0].entry;
-    }
-
     const embedding = await provider.embed(text);
+    let duplicate: MemoryEntry | undefined;
+    let bestSimilarity = -Infinity;
+    for (const entry of this.entries) {
+      if (entry.source !== source) continue;
+      if (source === "chat_history") {
+        // 历史索引保留每一轮的原文、角色和时间，仅合并同一条消息的重复写入。
+        if (entry.text === text && entry.metadata?.sessionId === metadata?.sessionId
+          && entry.metadata?.role === metadata?.role && entry.metadata?.ts === metadata?.ts) {
+          duplicate = entry;
+          break;
+        }
+        continue;
+      }
+      const similarity = cosineSimilarity(embedding, entry.embedding);
+      if (similarity >= 0.95 && similarity > bestSimilarity) {
+        bestSimilarity = similarity;
+        duplicate = entry;
+      }
+    }
+    if (duplicate) {
+      duplicate.weight = Math.min(duplicate.weight + 0.1, 5.0);
+      duplicate.lastRecalledAt = Date.now();
+      this.scheduleSave();
+      return duplicate;
+    }
     // 首次成功写入后记录索引元数据
     this.ensureIndexMeta(provider, embedding.length);
     const entry: MemoryEntry = {
