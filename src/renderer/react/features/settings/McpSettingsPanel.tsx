@@ -202,11 +202,13 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
   const [unsyncedSource, setUnsyncedSource] = useState<"form" | "json" | null>(null);
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
+  const [addedIds, setAddedIds] = useState<string[]>([]);
 
   // 每次打开时重置（关闭再开不残留上次的输入），支持推荐模板预填
   useEffect(() => {
     if (open) {
       setForm({ ...MCP_FORM_DEFAULTS, ...initialForm });
+      setAddedIds([]);
       setJsonText("");
       setUnsyncedSource(null);
       setError("");
@@ -274,9 +276,11 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
 
     // 本地校验 + 组装配置（多服务器时 id 依次去重）
     const configs: McpServerConfigView[] = [];
+    const sourceEntries = new Map<string, Record<string, unknown>>();
     const addConfig = (name: string, entry: Record<string, unknown>) => {
-      const taken = [...existingIds, ...configs.map((c) => c.id)];
+      const taken = [...existingIds, ...addedIds, ...configs.map((c) => c.id)];
       configs.push(entryToConfig(name, entry, taken));
+      sourceEntries.set(name, entry);
     };
     try {
       if (submitMode === "form") {
@@ -337,30 +341,41 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
     // 逐个连接并保存（addMcpServer 内部先连接成功才持久化）
     setAdding(true);
     try {
-      let added = 0;
-      let lastError = "";
-      let lastAddedName = "";
+      const added: McpServerConfigView[] = [];
+      const failures = new Map<string, string>();
       let toolCount = 0;
       for (const config of configs) {
-        const result = await api.addMcpServer(config);
-        if (result.ok) {
-          added++;
-          lastAddedName = config.name;
-          toolCount = result.toolIds?.length ?? 0;
-        } else {
-          lastError = result.error || "unknown";
+        try {
+          const result = await api.addMcpServer(config);
+          if (result.ok) {
+            added.push(config);
+            toolCount = result.toolIds?.length ?? 0;
+          } else {
+            failures.set(config.name, result.error || "unknown");
+          }
+        } catch (err) {
+          failures.set(config.name, err instanceof Error ? err.message : String(err));
         }
       }
-      if (added > 0) {
-        onAdded(added === 1
-          ? t("settingsPage.mcp.added", { name: lastAddedName, count: toolCount })
-          : t("settingsPage.mcp.addedFromJson", { count: added }));
+      if (added.length > 0) {
+        onAdded(added.length === 1
+          ? t("settingsPage.mcp.added", { name: added[0].name, count: toolCount })
+          : `${t("settingsPage.mcp.addedFromJson", { count: added.length })} ${added.map((config) => config.name).join(", ")}`);
+      }
+      if (failures.size === 0) {
         onClose();
       } else {
-        setError(t("settingsPage.mcp.addFailed", { error: lastError }));
+        if (added.length > 0) {
+          // 列表刷新可能晚于重试，已成功的服务器 ID 立即保留。
+          setAddedIds((previous) => [...previous, ...added.map((config) => config.id)]);
+          const remaining = Object.fromEntries([...sourceEntries].filter(([name]) => failures.has(name)));
+          setJsonText(JSON.stringify({ mcpServers: remaining }, null, 2));
+          setMode("json");
+          setUnsyncedSource(null);
+        }
+        const details = [...failures].map(([name, reason]) => `${name}: ${reason}`).join("\n");
+        setError(t("settingsPage.mcp.addFailed", { error: details }));
       }
-    } catch (err) {
-      setError(t("settingsPage.mcp.addFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setAdding(false);
     }
