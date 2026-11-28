@@ -101,7 +101,7 @@ export class KnowledgeBaseService {
   private workerRequestId = 0;
   private readonly pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   private readonly scanning = new Set<string>();
-  private readonly pendingRefresh = new Set<string>();
+  private readonly pendingRefresh = new Map<string, boolean>();
   private generation = 0;
   private readonly collectionRevisions = new Map<string, number>();
   private manifestQueue: Promise<unknown> = Promise.resolve();
@@ -352,10 +352,13 @@ export class KnowledgeBaseService {
     };
   }
 
-  async refreshCollection(id: string): Promise<KnowledgeState> {
+  async refreshCollection(id: string, { verifyContent = false } = {}): Promise<KnowledgeState> {
     const collection = this.collection(id);
     if (!this.enabled || !collection.enabled) return this.state();
-    if (this.scanning.has(id)) { this.pendingRefresh.add(id); return this.state(); }
+    if (this.scanning.has(id)) {
+      this.pendingRefresh.set(id, verifyContent || this.pendingRefresh.get(id) === true);
+      return this.state();
+    }
     this.scanning.add(id);
     const generation = this.generation;
     const revision = this.collectionRevisions.get(id) ?? 0;
@@ -366,7 +369,7 @@ export class KnowledgeBaseService {
         const { files, warning } = await this.enumerate(collection);
         for (const file of files) {
           if (!isCurrent()) return;
-          await this.request("index", { ...file, collectionId: id });
+          await this.request("index", { ...file, collectionId: id, verifyContent });
           await new Promise<void>((resolve) => setImmediate(resolve));
         }
         if (!isCurrent()) return;
@@ -392,8 +395,9 @@ export class KnowledgeBaseService {
         }).catch((saveError) => console.warn("[KnowledgeBase] failed to save scan error:", saveError));
       } finally {
         this.scanning.delete(id);
+        const queuedVerification = this.pendingRefresh.get(id);
         if (this.pendingRefresh.delete(id) && this.enabled && this.manifest.collections.some((item) => item.id === id && item.enabled)) {
-          void this.refreshCollection(id);
+          void this.refreshCollection(id, { verifyContent: queuedVerification });
         }
       }
     })();
