@@ -1767,8 +1767,11 @@ describe("agui-bridge background shell smoke (mock sessions, isolated SQLite)", 
     const original = await start();
     await expect.poll(() => bridge.__getSessionActiveRunForTest("original")).toBeUndefined();
     mocks.skipDefaultRunFinished = true; mocks.neverComplete = true; mocks.completeOnAbort = true;
+    const continuationStarted = Promise.withResolvers<typeof original>();
+    mocks.runCyreneAgent.mockImplementationOnce(continuationStarted.resolve);
     original.onShellJobComplete!(snapshot("learn-active"));
-    await expect.poll(() => mocks.runCyreneAgent.mock.calls.length).toBe(2);
+    const continuation = await continuationStarted.promise;
+    expect(JSON.stringify(continuation.messages)).toContain("learn-active");
     await expect(mocks.handlers.get(IPC.AGUI_RUN)!({}, { sessionId: "other-vault", assistantTurnId: "other" })).rejects.toThrow("LEARN_RUN_ACTIVE");
     expect(mocks.runCyreneAgent).toHaveBeenCalledTimes(2);
     expect(bridge.__getSessionActiveRunForTest("other-vault")).toBeUndefined();
