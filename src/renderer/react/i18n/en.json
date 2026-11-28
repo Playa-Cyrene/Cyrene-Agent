@@ -1998,6 +1998,7 @@
       "removed": "\"{{name}}\" removed.",
       "removeFailed": "Failed to remove, please retry.",
       "addTitle": "Add MCP Server",
+      "batchJsonOnly": "Edit configurations with multiple servers in JSON mode.",
       "formMode": "Form",
       "jsonMode": "JSON",
       "name": "Name",

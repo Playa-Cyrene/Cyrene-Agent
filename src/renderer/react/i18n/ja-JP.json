@@ -2031,6 +2031,7 @@
       "removed": "「{{name}}」を削除しました。",
       "removeFailed": "削除に失敗しました。再試行してください。",
       "addTitle": "MCP サーバーを追加",
+      "batchJsonOnly": "複数のサーバーを含む設定は JSON モードで編集してください。",
       "formMode": "フォーム",
       "jsonMode": "JSON",
       "name": "名前",
