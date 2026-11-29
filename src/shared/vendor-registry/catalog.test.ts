@@ -36,10 +36,11 @@ describe("内置静态型号目录", () => {
     expect(getBuiltinModels("deepseek", "vision")).toEqual([]);
   });
 
-  it("Gemini 官方转发型号只保留历史名称，推荐仍可用的 Flash-Lite", () => {
+  it("Gemini 2.5 系列保留历史名称，不向新用户推荐受限型号", () => {
     const models = getBuiltinModels("gemini", "chat");
     expect(models).toContain("gemini-3.5-flash-lite");
-    expect(models).toContain("gemini-2.5-flash-lite");
+    expect(models).not.toContain("gemini-2.5-flash-lite");
+    expect(GEMINI_REGISTRY.models.map((item) => item.model)).toContain("gemini-2.5-flash-lite");
     expect(models).not.toContain("gemini-2.5-flash");
     expect(models).not.toContain("gemini-2.5-pro");
     expect(GEMINI_REGISTRY.models.map((item) => item.model)).toContain("gemini-2.5-flash");

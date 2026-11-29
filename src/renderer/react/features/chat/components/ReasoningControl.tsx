@@ -1,11 +1,11 @@
 import { Popover, Segmented } from "antd";
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   computeReasoningDropdown,
   type ReasoningDropdownItem,
   type ReasoningDropdownView,
 } from "../../../../lib/reasoning-dropdown";
-import { type ReasoningEffort, type ReasoningPreference } from "../../../../../shared/reasoning";
+import { GEMINI_LEGACY_FLASH_CUTOVER_UTC, type ReasoningEffort, type ReasoningPreference } from "../../../../../shared/reasoning";
 import { resolveConfiguredReasoningCapability, type ManualReasoningConfig } from "../../../../../shared/manual-reasoning";
 import { ReasoningEffortSlider } from "./ReasoningEffortSlider";
 import thinkingIconUrl from "../../../assets/status-moods/思考强度.png?url";
@@ -79,22 +79,76 @@ export function ReasoningControl({ sessionId, modelProfileId, model }: { session
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  async function refresh() {
-    const api = reasoningApi();
-    if (!api) return;
-    try {
-      const state = await api.getReasoningState({ sessionId, modelProfileId });
-      setProviderKey(state.providerKey);
-      setResolvedProfileId(state.modelProfileId ?? null);
-      const reasoningModel = state.reasoningModel ?? state.model;
-      setDefaultEffort(resolveConfiguredReasoningCapability(state.providerId, reasoningModel, state.manualReasoning).defaultEffort);
-      setView(computeReasoningDropdown(state.providerId, reasoningModel, state.preference, state.thinkingOverride, state.transport, state.manualReasoning));
-    } catch {
-      setView(undefined);
-    }
-  }
+  const refreshScope = useRef<{ refresh: () => Promise<void> } | null>(null);
 
-  useEffect(() => { void refresh(); }, [sessionId, modelProfileId, model]);
+  useLayoutEffect(() => {
+    let active = true;
+    let latestRequest = 0;
+    let loadedModel: string | undefined;
+    let refreshFailed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let observedAfterCutover = Date.now() >= GEMINI_LEGACY_FLASH_CUTOVER_UTC;
+
+    async function refresh() {
+      const api = reasoningApi();
+      if (!active || !api) return;
+      const request = ++latestRequest;
+      try {
+        const state = await api.getReasoningState({ sessionId, modelProfileId });
+        // 不让上一个会话或迟到的切换前响应覆盖新视图。
+        if (!active || request !== latestRequest) return;
+        refreshFailed = false;
+        loadedModel = state.model;
+        setProviderKey(state.providerKey);
+        setResolvedProfileId(state.modelProfileId ?? null);
+        const reasoningModel = state.reasoningModel ?? state.model;
+        setDefaultEffort(resolveConfiguredReasoningCapability(state.providerId, reasoningModel, state.manualReasoning).defaultEffort);
+        setView(computeReasoningDropdown(state.providerId, reasoningModel, state.preference, state.thinkingOverride, state.transport, state.manualReasoning));
+      } catch {
+        if (active && request === latestRequest) {
+          refreshFailed = true;
+          setView(undefined);
+        }
+      }
+    }
+
+    function checkCutover() {
+      clearTimeout(timer);
+      const now = Date.now();
+      const afterCutover = now >= GEMINI_LEGACY_FLASH_CUTOVER_UTC;
+      if (afterCutover !== observedAfterCutover) {
+        observedAfterCutover = afterCutover;
+        if (loadedModel === "gemini-2.5-flash" || model === "gemini-2.5-flash") setView(undefined);
+        // 主进程决定是否属于官方端点；只刷新有效视图，不保存偏好。
+        void refresh();
+      } else if (refreshFailed) {
+        // 切换时 IPC 暂时失败，下次获得焦点时重试。
+        void refresh();
+      }
+      if (!afterCutover) {
+        // 限制重新检查的间隔；系统休眠或时钟跳变即使没有焦点事件也能恢复。
+        timer = setTimeout(checkCutover, Math.min(GEMINI_LEGACY_FLASH_CUTOVER_UTC - now, 60_000));
+      }
+    }
+
+    const scope = { refresh };
+    refreshScope.current = scope;
+    setView(undefined);
+    setProviderKey("");
+    setSaving(false);
+    setSaveError(null);
+    void refresh();
+    checkCutover();
+    window.addEventListener("focus", checkCutover);
+    document.addEventListener("visibilitychange", checkCutover);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      window.removeEventListener("focus", checkCutover);
+      document.removeEventListener("visibilitychange", checkCutover);
+      refreshScope.current = null;
+    };
+  }, [sessionId, modelProfileId, model]);
 
   const label = `thinking · ${view ? (view.disabled ? view.statusText : preferenceLabel(view.activePreference)) : "载入中"}`;
   const sliderItems = view?.items.filter((item) => item.preference.mode === "off"
@@ -103,19 +157,20 @@ export function ReasoningControl({ sessionId, modelProfileId, model }: { session
 
   async function select(item: ReasoningDropdownItem): Promise<boolean> {
     const api = reasoningApi();
-    if (item.disabled || !api || !providerKey || saving) return false;
+    const scope = refreshScope.current;
+    if (item.disabled || !api || !scope || !providerKey || saving) return false;
     setSaving(true);
     setSaveError(null);
     try {
       const preference = mergeIndependentReasoningSettings(item.preference, view?.activePreference, defaultEffort);
       await api.setReasoning({ sessionId, modelProfileId: resolvedProfileId, providerKey, preference });
-      await refresh();
+      await scope.refresh();
       return true;
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : String(error));
+      if (refreshScope.current === scope) setSaveError(error instanceof Error ? error.message : String(error));
       return false;
     } finally {
-      setSaving(false);
+      if (refreshScope.current === scope) setSaving(false);
     }
   }
 
@@ -178,7 +233,7 @@ export function ReasoningControl({ sessionId, modelProfileId, model }: { session
       open={open}
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen);
-        if (nextOpen) void refresh();
+        if (nextOpen) void refreshScope.current?.refresh();
       }}
       rootClassName="cy-composer-menu-popover cy-reasoning-popover"
     >

@@ -40,6 +40,8 @@ import { resolveApiEndpoint } from "./api-endpoint";
 export { MODEL_REASONING_RULES } from "./vendor-registry";
 export { UNKNOWN_REASONING_CAPABILITY } from "./vendor-registry/fallback";
 
+export const GEMINI_LEGACY_FLASH_CUTOVER_UTC = Date.UTC(2026, 11, 1);
+
 /**
  * 仅为官方 Gemini OpenAI 兼容端点解析已公告的型号转发后的推理能力。
  * 不改写请求 model 或保存的档案；中转站仍按原型号及手动配置工作。
@@ -51,7 +53,7 @@ export function resolveReasoningModel(
   transport: "openai" | "anthropic" | "responses",
   now = Date.now(),
 ): string {
-  if (transport !== "openai" || now < Date.UTC(2026, 11, 1) || model !== "gemini-2.5-flash") return model;
+  if (transport !== "openai" || now < GEMINI_LEGACY_FLASH_CUTOVER_UTC || model !== "gemini-2.5-flash") return model;
   try {
     const endpoint = new URL(resolveApiEndpoint(baseUrl, transport).url);
     if (endpoint.origin === "https://generativelanguage.googleapis.com"

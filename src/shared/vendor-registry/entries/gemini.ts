@@ -95,8 +95,8 @@ export const GEMINI_REGISTRY = defineVendor({
     },
     {
       model: "gemini-2.5-flash-lite",
-      recommendedFor: ["chat"],
-      note: "不属于 2026-12-01 的官方转发范围，仍可关闭思考。",
+      recommendedFor: [],
+      note: "不属于 2026-12-01 的官方转发范围，仍可关闭思考；官方仅向过去活跃使用 2.5 系列的用户开放。",
       unknownCapabilities: [
         { feature: "sampling", transport: "openai", note: "现有采样白名单未覆盖该型号。" },
         { feature: "structuredOutput", transport: "openai", note: "预设协议没有专用结构化输出规则，保留提示词 JSON 回退。" },
