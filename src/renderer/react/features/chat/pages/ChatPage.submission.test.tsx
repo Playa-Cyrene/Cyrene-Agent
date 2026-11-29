@@ -73,7 +73,7 @@ async function render(activeSession: ChatSession | null, otherSessions: ChatSess
     get: vi.fn(async (id: string) => sessions.find((entry) => entry.id === id) ?? null),
     create: vi.fn<ChatStoreApi["create"]>(),
     getSidebarOrganization: vi.fn(async () => null),
-    onChanged: unsubscribe,
+    onChanged: vi.fn<NonNullable<ChatStoreApi["onChanged"]>>(unsubscribe),
     onSidebarOrganizationChanged: unsubscribe,
     onReactSwitchSession: vi.fn<ChatStoreApi["onReactSwitchSession"]>(() => () => {}),
     setActiveSession: vi.fn(),
@@ -203,4 +203,39 @@ it("冷启动跨模式链接加载目标列表，迟到的列表响应保留指�
   expect(store.list).toHaveBeenCalledWith({ mode: "learn" });
   expect(store.setActiveSession).toHaveBeenLastCalledWith(target.id, target.mode);
   expect(store.get).not.toHaveBeenCalledWith(newest.id);
+});
+
+it.each([false, true])("列表返回时保留仍在加载的新外部会话（同时收到会话列表变更=%s）", async (notifyChange) => {
+  const first = { ...session, id: "first-learn", mode: "learn" as const };
+  const second = { ...first, id: "second-learn" };
+  const store = await render(session, [first, second]);
+  const [open] = store.onReactSwitchSession.mock.calls[0];
+  const listGate = Promise.withResolvers<void>();
+  const listSessions = store.list.getMockImplementation()!;
+  store.list.mockImplementation(async (options) => {
+    if (options?.mode === first.mode) await listGate.promise;
+    return listSessions(options);
+  });
+  const secondSessionGate = Promise.withResolvers<void>();
+  const getSession = store.get.getMockImplementation()!;
+  store.get.mockImplementation(async (id) => {
+    if (id === second.id) await secondSessionGate.promise;
+    return getSession(id);
+  });
+
+  await act(async () => open(first.id));
+  expect(store.list).toHaveBeenCalledWith({ mode: first.mode });
+  await act(async () => open(second.id));
+  expect(store.get).toHaveBeenCalledWith(second.id);
+  if (notifyChange) {
+    const [onChanged] = store.onChanged.mock.calls[0];
+    await act(async () => onChanged());
+  }
+  await act(async () => listGate.resolve());
+  await act(async () => secondSessionGate.resolve());
+
+  expect(new URL(location.href).searchParams.get("sessionId")).toBe(second.id);
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(second.id, second.mode);
+  await click("Send A");
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(second.id, expect.objectContaining({ rawContent: "A" }));
 });

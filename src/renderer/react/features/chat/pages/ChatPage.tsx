@@ -292,6 +292,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   // bootstrap 标志：只由 cold-start finally 写入；模式切换 effect 仅检查
   const [bootstrapCompleted, setBootstrapCompleted] = useState(false);
   const observedModeRef = useRef(mode);
+  const pendingExternalSelection = useRef<number | null>(null);
   // 长期持有的刷新操作 ref：供 IPC 回调读取当前实现
   const refreshSessionsRef = useRef<
     (targetMode: ConversationMode, selectCurrent: boolean) => Promise<void>
@@ -889,6 +890,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const store = chatStore();
     if (!store) return false;
     const generation = ++sessionSelectionGeneration.current;
+    pendingExternalSelection.current = generation;
     const opened = await openSessionByIdWithDeps({
       sessionId,
       getSession: (id) => store.get(id),
@@ -905,6 +907,8 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
           // 忽略 URL 同步失败，不影响会话切换。
         }
       },
+    }).finally(() => {
+      if (pendingExternalSelection.current === generation) pendingExternalSelection.current = null;
     });
     // 已有更新的选择时，过期请求无需再回退到列表首项。
     return opened || generation !== sessionSelectionGeneration.current;
@@ -913,6 +917,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   async function refreshSessions(targetMode: ConversationMode, selectCurrent: boolean) {
     const store = chatStore();
     if (!store) return;
+    const selectionGeneration = sessionSelectionGeneration.current;
     const listed = await store.list({ mode: targetMode });
     void refreshSidebarData();
     // 内容未变时返回原引用：React 对同引用 state 会 bailout，导航/侧栏 memo 不再被重复刷新穿透
@@ -924,6 +929,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     if (!selectCurrent) return;
     const currentId = activeSessionIdsRef.current[targetMode];
     const nextId = listed.some((session) => session.id === currentId) ? currentId : listed[0]?.id;
+    if (selectionGeneration !== sessionSelectionGeneration.current
+      || pendingExternalSelection.current === selectionGeneration
+      || targetMode !== activeModeRef.current) return;
     if (nextId) {
       await selectSession(nextId, targetMode);
       return;
