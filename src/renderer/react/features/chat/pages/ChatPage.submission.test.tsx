@@ -15,7 +15,11 @@ vi.mock("../components/ChatPageNavigation", () => {
   type Navigation = typeof import("../components/ChatPageNavigation");
   return {
     ChatPageNavigation: (props: React.ComponentProps<Navigation["ChatPageNavigation"]>) => (
-      <button onClick={props.onNewTask}>New task</button>
+      <>
+        <button onClick={props.onNewTask}>New task</button>
+        <button onClick={() => props.onModeChange("work")}>Work mode</button>
+        <button onClick={() => props.onModeChange("chat")}>Chat mode</button>
+      </>
     ),
   };
 });
@@ -146,7 +150,11 @@ it("后台刷新列表时保留新聊天草稿，显式选择仍可打开旧会�
   const store = await render(session);
   const editor = () => container.querySelector('[data-testid="editor"]')?.textContent;
   expect(editor()).toBe("session-1:");
+  const loading = Promise.withResolvers<ChatSession | null>();
+  store.get.mockReturnValueOnce(loading.promise);
   await click("New task");
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  await act(async () => loading.resolve(session));
   await click("Type draft");
   expect(editor()).toBe("new:unsent draft");
 
@@ -155,6 +163,24 @@ it("后台刷新列表时保留新聊天草稿，显式选择仍可打开旧会�
   await act(async () => store.onReactSwitchSession.mock.calls[0][0](session.id));
   window.history.replaceState(null, "", "/");
   expect(editor()).toBe("session-1:");
+});
+
+it("新建请求被模式切换取消后，回到原模式会重新选取有效会话", async () => {
+  const store = await render(session);
+  const loading = Promise.withResolvers<ChatSession | null>();
+  store.get.mockReturnValueOnce(loading.promise);
+  await click("New task");
+  const workSession = { ...session, id: "work-session", mode: "work" as const };
+  store.list.mockResolvedValue([{ ...workSession, messageCount: 0 }]);
+  store.get.mockResolvedValue(workSession);
+  await click("Work mode");
+  expect(container.querySelector('[data-testid="editor"]')?.textContent).toBe("work-session:");
+  await act(async () => loading.resolve(session));
+  const replacement = { ...session, id: "replacement" };
+  store.list.mockResolvedValue([{ ...replacement, messageCount: 0 }]);
+  store.get.mockResolvedValue(replacement);
+  await click("Chat mode");
+  expect(container.querySelector('[data-testid="editor"]')?.textContent).toBe("replacement:");
 });
 
 it("首条消息绑定工作区失败时清除失效选择并阻止入队", async () => {
