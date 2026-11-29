@@ -4,6 +4,7 @@ import {
   normalizeReasoningPreference,
   resolveEffectiveReasoning,
   resolveReasoningCapability,
+  resolveReasoningModel,
   type ReasoningCapability,
   type ReasoningPreference,
 } from "./reasoning";
@@ -733,5 +734,28 @@ describe("resolveReasoningCapability — 厂商/模型家族错配时按模型�
     expect(cap.requestStyle).toBe("thinking-type");
     expect(cap.supportedEfforts).toEqual(["low", "high", "max"]);
     expect(cap.supportsDisable).toBe(false);
+  });
+});
+
+
+describe("Gemini 2.5 Flash 官方转发", () => {
+  const base = "https://generativelanguage.googleapis.com/v1beta/openai";
+  const cutoff = Date.UTC(2026, 11, 1);
+  test("转发前保留旧型号能力，转发后只更改官方端点的推理能力解析", () => {
+    expect(resolveReasoningModel("gemini-2.5-flash", base, "openai", cutoff - 1)).toBe("gemini-2.5-flash");
+    const model = resolveReasoningModel("gemini-2.5-flash", base, "openai", cutoff);
+    expect(model).toBe("gemini-3.5-flash-lite");
+    expect(resolveEffectiveReasoning({ mode: "off" }, resolveReasoningCapability("gemini", model)))
+      .toEqual({ mode: "on", effort: "minimal" });
+    expect(resolveReasoningModel("gemini-2.5-flash", base + "/chat/completions", "openai", cutoff)).toBe(model);
+  });
+  test("中转站、不同协议、Flash-Lite 与 Pro 保留原来的型号解析", () => {
+    for (const endpoint of ["https://relay.example/v1", base + "/other", "https://generativelanguage.googleapis.com.example/v1beta/openai"]) {
+      expect(resolveReasoningModel("gemini-2.5-flash", endpoint, "openai", cutoff)).toBe("gemini-2.5-flash");
+    }
+    expect(resolveReasoningModel("gemini-2.5-flash", base, "responses", cutoff)).toBe("gemini-2.5-flash");
+    expect(resolveReasoningModel("gemini-2.5-flash-lite", base, "openai", cutoff)).toBe("gemini-2.5-flash-lite");
+    expect(resolveReasoningModel("gemini-2.5-pro", base, "openai", cutoff)).toBe("gemini-2.5-pro");
+    expect(resolveReasoningCapability("gemini", "gemini-2.5-flash-lite").supportsDisable).toBe(true);
   });
 });

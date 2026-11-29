@@ -44,6 +44,10 @@ const TRANSPORT_NAMES_EN: Readonly<Record<Transport, string>> = {
 // The registry is the source of truth for runtime declarations. Keep these
 // translations here so both generated catalogs describe the same declarations.
 const NOTES_EN: Readonly<Record<string, string>> = {
+  "官方推荐的 2.5 Flash 后继型号；默认最低思考档，不支持关闭。": "Official successor to 2.5 Flash; defaults to minimal reasoning and cannot disable reasoning.",
+  "不属于 2026-12-01 的官方转发范围，仍可关闭思考。": "Not affected by the official 2026-12-01 redirect; reasoning can still be disabled.",
+  "官方已弃用；2026-12-01 起转发至 gemini-3.5-flash-lite 并按新型号计费；官方 OpenAI 端点按 UTC 日期切换推理能力，旧关闭偏好仅在运行时回退最低档；保留名称和中转站原推理规则。": "Deprecated by Google; from 2026-12-01 official requests route to gemini-3.5-flash-lite at its rates. The official OpenAI endpoint uses the UTC date for switching reasoning capabilities; an old off preference falls back to minimal at runtime only. The model name and relay reasoning rules are preserved.",
+  "官方已弃用；2026-12-01 起转发至 gemini-3.8-flash 并按新型号计费；保留名称，不改写用户请求。": "Deprecated by Google; from 2026-12-01 official requests route to gemini-3.8-flash at its rates; the model name is sent as provided.",
   "历史清单保留名称；不改写用户请求。": "Legacy catalog entry; the model name is sent as provided.",
   "现有采样白名单未覆盖该型号。": "The existing sampling allowlist does not cover this model.",
   "2026-10 发布的快速款；Chat Completions 下不支持工具调用，需走 Responses（预设默认）。": "Fast model released 2026-10; tool calling is unavailable over Chat Completions and requires Responses (the preset default).",

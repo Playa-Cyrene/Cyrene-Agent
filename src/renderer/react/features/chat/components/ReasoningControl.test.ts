@@ -52,6 +52,28 @@ afterEach(async () => {
 });
 
 describe("ReasoningControl 模型切换", () => {
+  it("官方旧 Flash 转发后 UI 用有效能力显示最低档，不覆盖保存的 off", async () => {
+    const preference = { mode: "off" as const };
+    const setReasoning = vi.fn();
+    Object.assign(window, {
+      chat: {
+        getReasoningState: vi.fn(async () => ({
+          providerKey: "Gemini（Google）",
+          providerId: "gemini",
+          model: "gemini-2.5-flash",
+          reasoningModel: "gemini-3.5-flash-lite",
+          preference,
+          transport: "openai",
+        })),
+        setReasoning,
+      },
+    });
+    const rendered = await renderControl("gemini-2.5-flash");
+    expect(rendered.querySelector(".cy-reasoning-control")?.textContent).toContain("minimal");
+    expect(preference).toEqual({ mode: "off" });
+    expect(setReasoning).not.toHaveBeenCalled();
+  });
+
   it("同一会话和档案内从 M2.7 切到 M3 后重新启用 thinking", async () => {
     getReasoningState = vi.fn(async () => ({
       providerKey: "MiniMax",

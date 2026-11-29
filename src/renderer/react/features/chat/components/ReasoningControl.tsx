@@ -14,6 +14,7 @@ interface ReasoningState {
   providerKey: string;
   providerId: string;
   model: string;
+  reasoningModel?: string;
   preference?: ReasoningPreference;
   thinkingOverride?: -1 | 0 | 1;
   /** 当前档案解析出的协议（PRO 档仅 Responses 协议显示） */
@@ -85,8 +86,9 @@ export function ReasoningControl({ sessionId, modelProfileId, model }: { session
       const state = await api.getReasoningState({ sessionId, modelProfileId });
       setProviderKey(state.providerKey);
       setResolvedProfileId(state.modelProfileId ?? null);
-      setDefaultEffort(resolveConfiguredReasoningCapability(state.providerId, state.model, state.manualReasoning).defaultEffort);
-      setView(computeReasoningDropdown(state.providerId, state.model, state.preference, state.thinkingOverride, state.transport, state.manualReasoning));
+      const reasoningModel = state.reasoningModel ?? state.model;
+      setDefaultEffort(resolveConfiguredReasoningCapability(state.providerId, reasoningModel, state.manualReasoning).defaultEffort);
+      setView(computeReasoningDropdown(state.providerId, reasoningModel, state.preference, state.thinkingOverride, state.transport, state.manualReasoning));
     } catch {
       setView(undefined);
     }
