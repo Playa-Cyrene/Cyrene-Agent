@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -28,8 +29,9 @@ vi.mock("./manager", async (original) => ({
 vi.mock("./inbound-server", () => ({ startInboundServer: vi.fn().mockResolvedValue({ port: 0 }), stopInboundServer: vi.fn() }));
 
 const polling = ILinkBotAdapter.prototype as unknown as { startPolling(): Promise<void>; stopPolling(): Promise<void> };
-const handlers = new Map<string, () => Promise<unknown>>();
-const invoke = (channel: string) => handlers.get(channel)!();
+const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
+const sender = Object.assign(new EventEmitter(), { id: 17, send, isDestroyed: () => false });
+const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender }, ...args);
 const confirmed = (bot: string) => ({ status: "confirmed" as const, bot_token: "fixture", ilink_bot_id: bot });
 
 beforeEach(() => {
@@ -40,8 +42,10 @@ beforeEach(() => {
   vi.mocked(pollQrStatus).mockReset();
   vi.mocked(channelManager.register).mockClear();
   handlers.clear();
-  const ipc = { handle: (name, handler) => handlers.set(name, async () => handler(null)) } satisfies Pick<IpcScope, "handle">;
+  const ipc = { handle: (name, handler) => handlers.set(name, async (...args) => handler(...args)) } satisfies Pick<IpcScope, "handle">;
   initializeChannels({ ipc: ipc as IpcScope, handleIncoming: vi.fn(), reloadDispatcherSettings: vi.fn() });
+  vi.spyOn(ILinkClient.prototype, "getUpdates").mockImplementation((_buf, signal) =>
+    new Promise((_, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true })));
   vi.spyOn(polling, "stopPolling").mockResolvedValue();
   vi.spyOn(polling, "startPolling").mockResolvedValue();
 });
@@ -64,7 +68,7 @@ it("取消或重新扫码后，晚到的确认都不能写入旧凭证、重启�
     } else {
       vi.mocked(pollQrStatus).mockResolvedValueOnce(confirmed("current"));
       await invoke(IPC.CHANNELS_WECHAT_LOGIN_START);
-      await login.mock.results.at(-1)!.value;
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: true, botId: "current" }));
     }
     late.resolve(confirmed("obsolete"));
     await Promise.allSettled([previous]);
@@ -72,7 +76,7 @@ it("取消或重新扫码后，晚到的确认都不能写入旧凭证、重启�
   }
   await vi.waitFor(() => expect(send.mock.calls.filter(([channel]) => channel === IPC.CHANNELS_WECHAT_LOGIN_DONE))
     .toEqual([[IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: true, botId: "current" }]]));
-  expect(polling.startPolling).toHaveBeenCalledTimes(1);
+  expect(ILinkClient.prototype.getUpdates).toHaveBeenCalledTimes(1);
 });
 
 it("获取二维码期间取消，旧请求不会再显示二维码或开始登录轮询", async () => {
@@ -89,21 +93,61 @@ it("获取二维码期间取消，旧请求不会再显示二维码或开始登�
   expect(pollQrStatus).not.toHaveBeenCalled();
 });
 
-it("已确认扫码正在切换连接时取消，仍完成切换并抑制已关闭弹窗的成功通知", async () => {
-  const stopping = Promise.withResolvers<void>();
-  const stopped = Promise.withResolvers<void>();
-  vi.mocked(polling.stopPolling).mockImplementationOnce(() => {
-    stopping.resolve();
-    return stopped.promise;
+it.each(["cancel", "window-destroyed"])("连接切换期间放弃扫码，继续使用原账号（%s）", async (action) => {
+  const previous = { botToken: "old-test", ilinkBotId: "old-account", baseUrl: "https://example.invalid", ilinkUserId: "user" };
+  mkdirSync(path.join(userData, "weixin"));
+  writeFileSync(path.join(userData, "weixin", "credentials.json"), JSON.stringify(previous));
+  const adapter = vi.mocked(channelManager.register).mock.calls.map(([item]) => item).find(item => item.id === "wechat") as ILinkBotAdapter;
+  vi.mocked(polling.startPolling).mockRestore();
+  const active: string[] = [];
+  vi.spyOn(ILinkClient.prototype, "getUpdates").mockImplementation((_buf, signal) => {
+    active.push(adapter.currentCredentials!.ilinkBotId);
+    return new Promise((_, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
   });
-  vi.mocked(pollQrStatus).mockResolvedValueOnce(confirmed("accepted"));
-  await invoke(IPC.CHANNELS_WECHAT_LOGIN_START);
+  await adapter.start();
+  const confirmation = vi.spyOn(adapter, "confirmLogin");
+  const stopping = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.mocked(polling.stopPolling).mockRestore();
+  const stop = polling.stopPolling;
+  vi.spyOn(polling, "stopPolling").mockImplementationOnce(async function (this: typeof polling) {
+    await stop.call(this);
+    stopping.resolve();
+    await release.promise;
+  });
+  vi.mocked(pollQrStatus).mockResolvedValueOnce(confirmed("unapproved"));
+  await invoke(IPC.CHANNELS_WECHAT_LOGIN_START, "candidate");
   await stopping.promise;
-  await invoke(IPC.CHANNELS_WECHAT_LOGIN_CANCEL);
-  stopped.resolve();
-  await new Promise<void>(resolve => setImmediate(resolve));
-  expect(polling.startPolling).toHaveBeenCalledTimes(1);
+  try {
+    if (action === "cancel") expect(await invoke(IPC.CHANNELS_WECHAT_LOGIN_CANCEL, "candidate")).toEqual({ ok: true });
+    else sender.emit("destroyed");
+  } finally {
+    release.resolve();
+  }
+  await expect(confirmation.mock.results[0].value).rejects.toThrow();
+  expect(adapter.getStatus().phase).toBe("running");
+  expect(await loadCredentials()).toEqual(previous);
+  expect(active).toEqual(["old-account", "old-account"]);
   expect(send.mock.calls.filter(([name]) => name === IPC.CHANNELS_WECHAT_LOGIN_DONE)).toEqual([]);
+  await adapter.stop();
+});
+
+it("旧取消不能终止新扫码，提交完成后取消返回已连接的账号", async () => {
+  const scan = Promise.withResolvers<Awaited<ReturnType<typeof pollQrStatus>>>();
+  vi.mocked(pollQrStatus).mockReturnValueOnce(scan.promise);
+  await invoke(IPC.CHANNELS_WECHAT_LOGIN_START, "new");
+  await invoke(IPC.CHANNELS_WECHAT_LOGIN_CANCEL, "old");
+  scan.resolve(confirmed("new-account"));
+  await vi.waitFor(() => expect(send).toHaveBeenCalledWith(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: true, botId: "new-account", attemptId: "new" }));
+  expect(await invoke(IPC.CHANNELS_WECHAT_LOGIN_CANCEL, "new")).toEqual({ ok: false, connected: true, botId: "new-account" });
+  expect((await loadCredentials())?.ilinkBotId).toBe("new-account");
+
+  const next = Promise.withResolvers<Awaited<ReturnType<typeof pollQrStatus>>>();
+  vi.mocked(pollQrStatus).mockReturnValueOnce(next.promise);
+  await invoke(IPC.CHANNELS_WECHAT_LOGIN_START, "next");
+  expect(await invoke(IPC.CHANNELS_WECHAT_LOGIN_CANCEL, "new")).toEqual({ ok: false, connected: true, botId: "new-account" });
+  next.resolve(confirmed("next-account"));
+  await vi.waitFor(() => expect(send).toHaveBeenCalledWith(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: true, botId: "next-account", attemptId: "next" }));
 });
 
 it("切换微信账号期间注销，最后一次连接操作为注销", async () => {
@@ -122,7 +166,7 @@ it("切换微信账号期间注销，最后一次连接操作为注销", async (
   const logout = invoke(IPC.CHANNELS_WECHAT_LOGOUT);
   stopped.resolve();
   await logout;
-  expect(changes).toEqual(["start", "logout"]);
+  expect(changes).toEqual(["logout"]);
   expect(await loadCredentials()).toBeNull();
   expect(send.mock.calls.filter(([name]) => name === IPC.CHANNELS_WECHAT_LOGIN_DONE)).toEqual([]);
 });
@@ -195,7 +239,7 @@ it("已确认的扫码在等待管理器时注销，不会在注销后重开连�
   await entered.promise;
   await invoke(IPC.CHANNELS_WECHAT_LOGOUT);
   expect(await loadCredentials()).toBeNull();
-  const reconnect = vi.spyOn(ILinkBotAdapter.prototype, "restart");
+  const reconnect = vi.spyOn(ILinkBotAdapter.prototype, "confirmLogin");
   release.resolve();
   await new Promise<void>(resolve => setImmediate(resolve));
   await reconnect.mock.results[0]?.value;

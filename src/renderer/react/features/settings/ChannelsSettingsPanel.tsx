@@ -19,6 +19,7 @@ type ChannelStatus = { phase?: string; message?: string; detail?: Record<string,
 type ChannelStatuses = Partial<Record<ChannelId, ChannelStatus>>;
 type LogEntry = { at: string; dir: "incoming" | "outgoing"; channel: string; senderId: string; senderName?: string; chatId: string; text: string; hasAttachments?: boolean };
 type ContextSnapshot = Awaited<ReturnType<SettingsApi["channelsContextBindingsGet"]>>;
+type WechatLoginAttempt = { id: string; cancelling: boolean; closeOnCancel: boolean };
 
 const defaultValues: ChannelValues = {
   wechat: { enabled: false }, feishu: { enabled: false },
@@ -86,7 +87,7 @@ export function ChannelsSettingsPanel() {
   const [dialog, setDialog] = useState<ChannelId | null>(null);
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [qrCode, setQrCode] = useState("");
-  const wechatLogin = useRef<object | null>(null);
+  const wechatLogin = useRef<WechatLoginAttempt | null>(null);
   const [secretDrafts, setSecretDrafts] = useState({ feishu: "", qq: "", qqbot: "" });
   const [qqToken, setQqToken] = useState("");
   const debounce = useRef<number | undefined>(undefined);
@@ -112,6 +113,17 @@ export function ChannelsSettingsPanel() {
     catch { /* status is secondary; connection forms remain usable */ }
   }, [api]);
 
+  const finishWechatLogin = useCallback((result: { ok: boolean; botId?: string; error?: string; attemptId?: string }) => {
+    const attempt = wechatLogin.current;
+    if (!attempt || (result.attemptId !== undefined && result.attemptId !== attempt.id)) return;
+    wechatLogin.current = null;
+    setBusy((current) => current === "wechat-login" ? "" : current);
+    const success = t("settingsPage.channels.wechat.loginSuccess");
+    setFeedback(result.ok ? [success, result.botId].filter(Boolean).join(" · ") : result.error ?? t("settingsPage.channels.wechat.loginFailed"));
+    setQrCode("");
+    if (result.ok) void refreshStatus();
+  }, [refreshStatus, t]);
+
   useEffect(() => {
     let active = true;
     if (!api) { setLoading(false); setFeedback(t("settingsPage.channels.unavailable")); return; }
@@ -123,22 +135,19 @@ export function ChannelsSettingsPanel() {
       })
       .catch(() => { if (active) { setFeedback(t("settingsPage.channels.loadFailed")); setLoading(false); } });
     const offStatus = api.onChannelsStatusChanged((next) => setStatuses(next as ChannelStatuses));
-    const offQr = api.onChannelsWechatQrcode((dataUrl) => { if (wechatLogin.current) setQrCode(dataUrl); });
-    const offLogin = api.onChannelsWechatLoginDone((result) => {
-      if (!wechatLogin.current) return;
-      wechatLogin.current = null;
-      setBusy((current) => current === "wechat-login" ? "" : current);
-      setFeedback(result.ok ? t("settingsPage.channels.wechat.loginSuccess") : result.error ?? t("settingsPage.channels.wechat.loginFailed"));
-      setQrCode("");
-      if (result.ok) void refreshStatus();
+    const offQr = api.onChannelsWechatQrcode((dataUrl, attemptId) => {
+      const attempt = wechatLogin.current;
+      if (attempt && (attemptId === undefined || attemptId === attempt.id)) setQrCode(dataUrl);
     });
+    const offLogin = api.onChannelsWechatLoginDone(finishWechatLogin);
     return () => { active = false; if (typeof offStatus === "function") offStatus(); if (typeof offQr === "function") offQr(); if (typeof offLogin === "function") offLogin(); };
-  }, [api, refreshStatus, t]);
+  }, [api, finishWechatLogin, t]);
 
   useEffect(() => () => {
-    if (wechatLogin.current) {
+    const attempt = wechatLogin.current;
+    if (attempt) {
       wechatLogin.current = null;
-      void api?.channelsWechatLoginCancel().catch(() => {});
+      void api?.channelsWechatLoginCancel(attempt.id).catch(() => {});
     }
     if (debounce.current !== undefined) window.clearTimeout(debounce.current);
     if (api && Object.keys(pendingGlobalPatch.current).length) void api.channelsSaveConfig(pendingGlobalPatch.current).catch(() => {});
@@ -229,16 +238,16 @@ export function ChannelsSettingsPanel() {
 
   const startWechatLogin = async () => {
     if (!api) return;
-    const attempt = {};
+    const attempt: WechatLoginAttempt = { id: crypto.randomUUID(), cancelling: false, closeOnCancel: false };
     wechatLogin.current = attempt;
     setQrCode("");
     setBusy("wechat-login");
     setFeedback(t("settingsPage.channels.wechat.waitingQr"));
     try {
-      const result = await api.channelsWechatLoginStart();
+      const result = await api.channelsWechatLoginStart(attempt.id);
       if (!result.ok) throw new Error(result.error ?? t("settingsPage.channels.wechat.loginFailed"));
     } catch (error) {
-      if (wechatLogin.current === attempt) {
+      if (wechatLogin.current === attempt && !attempt.cancelling) {
         setFeedback(error instanceof Error ? error.message : t("settingsPage.channels.wechat.loginFailed"));
         wechatLogin.current = null;
       }
@@ -249,25 +258,49 @@ export function ChannelsSettingsPanel() {
     }
   };
 
-  const cancelWechatLogin = () => {
-    if (!wechatLogin.current) return;
-    wechatLogin.current = null;
-    setQrCode("");
-    setBusy((current) => current === "wechat-login" ? "" : current);
-    setFeedback("");
-    void api?.channelsWechatLoginCancel().catch(() => setFeedback(t("settingsPage.channels.saveFailed")));
+  const closeChannelDialog = () => {
+    setDialog(null); setQrCode(""); setFeedback("");
+  };
+
+  const cancelWechatLogin = async (closeOnCancel = false) => {
+    const attempt = wechatLogin.current;
+    if (!attempt || !api) {
+      if (closeOnCancel) closeChannelDialog();
+      return;
+    }
+    attempt.closeOnCancel ||= closeOnCancel;
+    if (attempt.cancelling) return;
+    attempt.cancelling = true;
+    try {
+      const result = await api.channelsWechatLoginCancel(attempt.id);
+      if (wechatLogin.current !== attempt) return;
+      if (result.connected) {
+        finishWechatLogin({ ok: true, botId: result.botId, attemptId: attempt.id });
+        return;
+      }
+      if (!result.ok) throw new Error(result.error ?? t("settingsPage.channels.saveFailed"));
+      wechatLogin.current = null;
+      setBusy((current) => current === "wechat-login" ? "" : current);
+      setQrCode(""); setFeedback("");
+      if (attempt.closeOnCancel) setDialog(null);
+    } catch (error) {
+      if (wechatLogin.current !== attempt) return;
+      attempt.cancelling = false;
+      attempt.closeOnCancel = false;
+      setFeedback(error instanceof Error ? error.message : t("settingsPage.channels.saveFailed"));
+    }
   };
 
   const renderChannelDialog = (id: ChannelId) => {
     const config = values[id];
     const enabled = Boolean(config.enabled);
     const title = channelName(t, id);
-    return <Modal key={id} className="cy-settings-theme-modal cy-channels-dialog" open={dialog === id} title={title} onCancel={() => { if (id === "wechat") cancelWechatLogin(); setDialog(null); setQrCode(""); setFeedback(""); }} footer={null} destroyOnHidden>
+    return <Modal key={id} className="cy-settings-theme-modal cy-channels-dialog" open={dialog === id} title={title} onCancel={() => { if (id === "wechat") void cancelWechatLogin(true); else closeChannelDialog(); }} footer={null} destroyOnHidden>
       <div className="cy-channels-dialog__body">
         <div className="cy-settings-row"><div className="cy-settings-row__copy"><strong>{t("settingsPage.channels.enableChannel")}</strong><span>{statusLabel(statuses[id])}</span></div><SettingsSwitch ariaLabel={t("settingsPage.channels.enableChannel")} checked={enabled} onChange={(checked) => changeChannelSwitch(id, checked)} /></div>
         {id === "wechat" && <>
           <p className="cy-channels-hint">{t("settingsPage.channels.wechat.description")}</p>
-          {qrCode && <div className="cy-channels-qr"><img src={qrCode} alt={t("settingsPage.channels.wechat.qrAlt")} /><Button onClick={cancelWechatLogin}>{t("settingsPage.channels.cancel")}</Button></div>}
+          {qrCode && <div className="cy-channels-qr"><img src={qrCode} alt={t("settingsPage.channels.wechat.qrAlt")} /><Button onClick={() => void cancelWechatLogin()}>{t("settingsPage.channels.cancel")}</Button></div>}
           <div className="cy-channels-actions"><Button loading={busy === "wechat-login"} onClick={() => void startWechatLogin()}>{t("settingsPage.channels.wechat.login")}</Button><Button onClick={async () => { setBusy("wechat"); try { await api?.channelsRestart(); setFeedback(t("settingsPage.channels.wechat.restarted")); await refreshStatus(); } catch { setFeedback(t("settingsPage.channels.saveFailed")); } finally { setBusy(""); } }}>{t("settingsPage.channels.wechat.restart")}</Button></div>
         </>}
         {id === "feishu" && <>

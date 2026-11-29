@@ -6,9 +6,10 @@
 //           └─ adapter.onMessage() → dispatcher → buildAndRunAgent → OutgoingMessage
 //                 └─ ILinkClient.sendText() → POST /sendmessage → 微信
 //
-// 凭据存盘：<userData>/weixin/<botId>.json
+// 凭据存盘：<userData>/weixin/credentials.json
 // （首次运行需在 UI 点"扫码登录"生成；之后自动续用）
-import { promises as fs, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { promises as fs, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { app } from "electron";
 import { decode, isSilk } from "silk-wasm";
@@ -132,16 +133,30 @@ export class ILinkBotAdapter implements ChannelAdapter {
     return this.changeConnection(() => this.stopPolling());
   }
 
-  restart(confirmed?: Credentials): Promise<void> {
+  restart(): Promise<void> {
     return this.changeConnection(async () => {
-      if (confirmed) {
-        // 注销或另一账号可能在等待管理器期间完成。
-        if (!sameConnection(await loadCredentials(), confirmed)) return;
-        // 首次单渠道启动可能已使用本次扫码凭证。
-        if (this.status.phase === "running" && sameConnection(this.currentCredentials, confirmed)) return;
-      }
       await this.stopPolling();
       await this.startPolling();
+    });
+  }
+
+  confirmLogin(confirmed: Credentials, signal: AbortSignal): Promise<void> {
+    return this.changeConnection(async () => {
+      signal.throwIfAborted();
+      await fs.mkdir(path.dirname(credPath()), { recursive: true });
+      signal.throwIfAborted();
+      const previous = this.status.phase === "running" ? this.currentCredentials : null;
+      if (sameConnection(previous, confirmed)) return;
+      await this.stopPolling();
+      try {
+        // 落盘和安装新轮询之间没有 await；此前取消仍只涉及候选凭证。
+        signal.throwIfAborted();
+        saveCredentials(confirmed);
+      } catch (error) {
+        if (previous) this.activateCredentials(previous);
+        throw error;
+      }
+      this.activateCredentials(confirmed);
     });
   }
 
@@ -162,6 +177,10 @@ export class ILinkBotAdapter implements ChannelAdapter {
       return;
     }
 
+    this.activateCredentials(creds);
+  }
+
+  private activateCredentials(creds: Credentials): void {
     this.currentCredentials = creds;
     this.client = new ILinkClient(creds);
     this.isLoggedIn = true;
@@ -300,14 +319,12 @@ export class ILinkBotAdapter implements ChannelAdapter {
         if (!status.bot_token || !status.ilink_bot_id) {
           throw new Error("confirmed but missing bot_token or ilink_bot_id");
         }
-        const creds: Credentials = {
+        return {
           botToken: status.bot_token,
           ilinkBotId: status.ilink_bot_id,
           baseUrl: status.baseurl ?? "https://ilinkai.weixin.qq.com",
           ilinkUserId: status.ilink_user_id ?? "",
         };
-        await saveCredentials(creds, signal);
-        return creds;
       }
       if (status.status === "expired") {
         throw new Error("二维码已过期，请重新扫码");
@@ -768,12 +785,15 @@ export async function loadCredentials(): Promise<Credentials | null> {
   }
 }
 
-async function saveCredentials(creds: Credentials, signal?: AbortSignal): Promise<void> {
-  const p = credPath();
-  await fs.mkdir(path.dirname(p), { recursive: true });
-  // 小文件提交与最后一次取消检查同步完成，旧扫码不能覆盖后续凭证。
-  signal?.throwIfAborted();
-  writeFileSync(p, JSON.stringify(creds, null, 2), "utf8");
+function saveCredentials(creds: Credentials): void {
+  const file = credPath();
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(creds, null, 2), { flag: "wx", mode: 0o600 });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 
 async function deleteCredentials(): Promise<void> {
