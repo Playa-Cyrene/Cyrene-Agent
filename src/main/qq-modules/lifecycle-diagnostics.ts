@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, resolve } from "node:path";
+import type { QqDriverOwnershipSupervisor } from "./driver-ownership";
 import { QqAdoptionIntentStore } from "./adoption-intent";
 import { qqFirstSetupLockPath, qqLifecyclePaths } from "./startup-recovery";
 import { validateQqMigrationRecord } from "./migration-store";
@@ -24,7 +25,7 @@ function file(path: string, limit: number): string {
   if (b.length > limit) throw new Error("unsafe");
   return b.toString("utf8");
 }
-function inspect(root: string, kind: keyof QqLifecycleDiagnostics["stores"]): QqLifecycleStoreDiagnostic {
+function inspect(root: string, kind: keyof QqLifecycleDiagnostics["stores"], currentOwner?: QqDriverOwnershipSupervisor): QqLifecycleStoreDiagnostic {
   try {
     if (kind === "firstSetup") {
       try { lstatSync(qqFirstSetupLockPath(root)); return { status: "locked" }; }
@@ -42,7 +43,13 @@ function inspect(root: string, kind: keyof QqLifecycleDiagnostics["stores"]): Qq
     const lock = owner ? "owner.lock" : kind === "migration" ? "migration-lock" : kind === "firstSetup" ? "setup-lock" : "recovery-lock";
     const names = readdirSync(root);
     // A lock is evidence only: no PID probes, expiration assumptions or cleanup.
-    if (names.includes(lock)) return { status: "locked" };
+    if (names.includes(lock)) {
+      // A known supervisor can recognize its live lease only when the expected
+      // durable state also matches. This is display-only and not stop proof.
+      if (owner && names.length === 2 && names.includes("ownership.json")
+        && currentOwner?.observesCurrentLease(root)) return { status: "held-current-host" };
+      return { status: "locked" };
+    }
     const state = owner ? "ownership.json" : "state.json";
     if (names.some(n => n.startsWith(".state-") || /^ownership-.*\.tmp$/.test(n))) return { status: "incomplete" };
     if (names.some(n => ![state, ...(owner ? [] : ["marker"])].includes(n))) return { status: "corrupt" };
@@ -74,7 +81,7 @@ function inspect(root: string, kind: keyof QqLifecycleDiagnostics["stores"]): Qq
 }
 /** Host-only fixed profile input. Observational snapshot, NEVER an ownership or startup grant.
  * No returned filesystem paths, identities, credential revisions or raw error strings. */
-export function readQqLifecycleDiagnostics(userDataPath: string): QqLifecycleDiagnostics {
+export function readQqLifecycleDiagnostics(userDataPath: string, currentOwner?: QqDriverOwnershipSupervisor): QqLifecycleDiagnostics {
   const stores = {} as QqLifecycleDiagnostics["stores"];
   let safe = false;
   try {
@@ -82,7 +89,7 @@ export function readQqLifecycleDiagnostics(userDataPath: string): QqLifecycleDia
     safeParents(userDataPath); safe = true;
   } catch { /* fail closed without disclosing filesystem errors */ }
   const paths = qqLifecyclePaths(userDataPath);
-  for (const kind of Object.keys(paths) as (keyof typeof paths)[]) stores[kind] = safe ? inspect(paths[kind], kind) : { status: "unavailable" };
+  for (const kind of Object.keys(paths) as (keyof typeof paths)[]) stores[kind] = safe ? inspect(paths[kind], kind, currentOwner) : { status: "unavailable" };
   const blocked = Object.values(stores).some(s => s.status !== "absent");
   return { schemaVersion: 1, startupMode: blocked ? "blocked" : "legacy", manualReviewRequired: Object.values(stores).some(s => ["dirty", "locked", "incomplete", "corrupt", "unavailable"].includes(s.status)), stores };
 }

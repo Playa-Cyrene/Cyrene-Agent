@@ -6,10 +6,11 @@ import type { QqModuleActionPort } from "../qq-modules/action-gateway";
 import { QqModuleManager } from "../qq-modules/manager";
 import { FakeTransport, configuration, inbound } from "../../../scripts/verify/qq-module/fixtures";
 const state = vi.hoisted(() => ({ mode: "legacy" as "legacy" | "blocked", adapters: [] as any[], legacy: undefined as any,
-  manager: undefined as ChannelManager | undefined, stopAll: vi.fn(async () => {}),
+  manager: undefined as ChannelManager | undefined, stopAll: vi.fn(async (_preserve?: Parameters<ChannelManager["stopAll"]>[0]) => {}),
+  broadcast: vi.fn(),
   restartAll: vi.fn(async (_preserve: (id: any) => boolean, _signal?: AbortSignal): Promise<ReadonlySet<string>> => new Set()),
   stopInboundServer: vi.fn(async () => {}), handlers: new Map<string, (...args: any[]) => any>() }));
-vi.mock("electron", () => ({ app: { getPath: () => "/synthetic-user-data" }, BrowserWindow: { getAllWindows: () => [] } }));
+vi.mock("electron", () => ({ app: { getPath: () => "/synthetic-user-data" }, BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: state.broadcast } }] } }));
 vi.mock("../qq-modules/startup-recovery", () => ({ getQqStartupMode: () => state.mode }));
 vi.mock("../application/ipc-scope", () => ({ createIpcScope: () => ({ handle: (key: string, fn: any) => state.handlers.set(key, fn) }) }));
 vi.mock("./manager", () => ({ channelManager: {
@@ -17,7 +18,7 @@ vi.mock("./manager", () => ({ channelManager: {
   stopAll: state.stopAll, restartAll: state.restartAll, startAll: () => state.manager?.startAll(),
   hasLiveDispatcher: (a: QqRoutingAdapter) => state.manager?.hasLiveDispatcher(a),
   register: (...args: Parameters<ChannelManager["register"]>) => { state.adapters.push(args[0]); state.manager?.register(...args); },
-  getAllStatus: () => ({}), listChannels: () => state.adapters.map(a => a.id),
+  getAllStatus: () => ({ qq: state.adapters.find(a => a.id === "qq")?.getStatus() }), listChannels: () => state.adapters.map(a => a.id),
 } }));
 vi.mock("./adapters/qq/napcat-adapter", () => ({ NapCatAdapter: class {
   id = "qq"; displayName = "QQ"; onMessage = null; capability = {};
@@ -39,7 +40,8 @@ vi.mock("../logger", () => ({ logger: { info: vi.fn() }, LogTag: { Channels: "Ch
 import { IPC } from "../../shared/ipc-channels";
 beforeEach(() => {
   vi.resetModules(); state.adapters = []; state.manager = undefined;
-  state.stopAll.mockReset().mockImplementation(async () => state.manager?.stopAll());
+  state.stopAll.mockReset().mockImplementation(async preserve => state.manager?.stopAll(preserve));
+  state.broadcast.mockClear();
   state.restartAll.mockReset().mockImplementation(async (preserve, signal) => (await state.manager?.restartAll(preserve, signal)) ?? new Set());
   state.stopInboundServer.mockClear(); state.handlers.clear(); state.mode = "legacy";
 });
@@ -69,15 +71,26 @@ it("does not let a host option override durable startup blocking or bypass it th
   expect(state.legacy.start).not.toHaveBeenCalled(); expect(state.legacy.testConnection).not.toHaveBeenCalled();
 });
 
-it("waits for trusted binding shutdown before adapter teardown and reinitialization", async () => {
+it("stops independent channels during trusted QQ shutdown and waits for QQ before final teardown", async () => {
+  const manager = await useRealManager();
   const { initializeChannels, shutdownChannels } = await import("./init");
   let release!: () => void;
   const binding = { port: {} as any, isTrustedSender: () => false, shutdown: vi.fn(() => new Promise<void>(resolve => { release = resolve; })) };
   const options = { handleIncoming: async () => null, reloadDispatcherSettings: vi.fn(), configureQqRouting: () => binding };
-  initializeChannels(options); const stopped = shutdownChannels();
-  expect(binding.shutdown).toHaveBeenCalledOnce(); expect(state.stopAll).not.toHaveBeenCalled();
-  initializeChannels(options); expect(state.adapters).toHaveLength(4);
-  release(); await stopped; expect(state.stopAll).toHaveBeenCalledOnce();
+  initializeChannels(options); await manager.startAll();
+  const stopped = shutdownChannels();
+  expect(binding.shutdown).toHaveBeenCalledOnce(); expect(state.stopAll).toHaveBeenCalledOnce();
+  try {
+    await vi.waitFor(() => expect(state.adapters.find(a => a.id === "qqbot").stop).toHaveBeenCalledOnce());
+    for (const id of ["wechat", "feishu"]) expect(state.adapters.find(a => a.id === id).stop).toHaveBeenCalledOnce();
+    expect(state.legacy.stop).not.toHaveBeenCalled();
+    expect(state.stopInboundServer).not.toHaveBeenCalled();
+    initializeChannels(options); expect(state.adapters).toHaveLength(4);
+  } finally { release(); await stopped; }
+  expect(state.stopAll).toHaveBeenCalledTimes(2);
+  expect(state.legacy.stop).toHaveBeenCalledOnce();
+  expect(state.stopInboundServer).toHaveBeenCalledOnce();
+  state.manager = undefined; // production reinitialization owns a fresh registration scope
   initializeChannels(options); expect(state.adapters).toHaveLength(8);
 });
 it("keeps action IPC unconfigured when no trusted binding is supplied", async () => {
@@ -359,4 +372,41 @@ it("reports QQ cannot be applied to a blocked route, but an ordinary restart rem
     expect(await restart(null)).toEqual({ ok: true });
     expect(state.legacy.start).not.toHaveBeenCalled();
   } finally { await shutdownChannels(); }
+});
+
+it("broadcasts managed QQ activation, disconnect, reconnect and crash; releases old route observers", async () => {
+  await useRealManager();
+  const { initializeChannels, shutdownChannels } = await import("./init");
+  let route!: QqRoutingAdapter;
+  initializeChannels({ qqStartupMode: "blocked", handleIncoming: async () => null, reloadDispatcherSettings: vi.fn(),
+    configureQqRouting(router) { route = router; return { port: { execute: async () => ({ ok: false, error: "unconfigured" }) }, isTrustedSender: () => true, shutdown: () => router.shutdown() }; } });
+  const makeModule = () => {
+    const peer = new FakeTransport();
+    peer.terminate = async () => { peer.killed = true; peer.crash(); };
+    return { peer, module: new QqModuleManager({ getConfiguration: configuration, createTransport: () => peer }) };
+  };
+  const lastPhase = (phase: string) => expect(state.broadcast).toHaveBeenLastCalledWith(IPC.CHANNELS_STATUS_CHANGED, { qq: expect.objectContaining({ phase }) });
+  const old = makeModule(), replacement = makeModule();
+  try {
+    expect(await route.prepareFirstSetup(async () => true)).toBe(true);
+    route.attachModule(old.module);
+    await old.module.stageForMigration();
+    lastPhase("starting");
+    expect(old.module.activateMigration()).toBe(true);
+    lastPhase("running");
+    old.peer.event("status", { phase: "waiting-backend" }); lastPhase("starting");
+    old.peer.event("status", { phase: "running", selfId: "10000", connectionEpoch: 2 }); lastPhase("running");
+    old.peer.crash(); lastPhase("error");
+    expect(await route.prepareReactivation(async () => true)).toBe(true);
+    route.attachModule(replacement.module);
+    await replacement.module.stageForMigration(); expect(replacement.module.activateMigration()).toBe(true);
+    lastPhase("running");
+    state.broadcast.mockClear();
+    await old.module.start(); // detached synthetic manager can change state without touching active route
+    expect(state.broadcast).not.toHaveBeenCalled();
+  } finally { await shutdownChannels(); await old.module.stop(); }
+  state.broadcast.mockClear();
+  await replacement.module.start();
+  expect(state.broadcast).not.toHaveBeenCalled();
+  await replacement.module.stop();
 });

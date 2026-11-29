@@ -33,6 +33,8 @@ export interface QqMigrationOptions {
   createModule(input: QqInitialize, packageId: string): QqModuleManager;
   interfaces?: Parameters<typeof buildQqMigrationPlan>[2];
   backendReconnectTimeoutMs?: number;
+  /** Host shutdown cancels identity waiting; the transaction still owns rollback. */
+  shutdownSignal?: AbortSignal;
 }
 /** committed describes an observed live activation, never a disk marker alone. */
 export interface QqMigrationOutcome {
@@ -129,7 +131,7 @@ export class QqMigrationCoordinator {
         token = "";
         await this.module.stageForMigration();
         const runtimeEpoch = this.module.getState().runtimeEpoch;
-        const identity = await this.module.waitForMigrationIdentity(this.options.backendReconnectTimeoutMs);
+        const identity = await this.module.waitForMigrationIdentity(this.options.backendReconnectTimeoutMs, this.options.shutdownSignal);
         if (!isQqLegacyIdentity(identity) || identity.selfId !== record.plan.identity.selfId) migrationFail("module-account-unverified");
         record.phase = "module-staged"; save(record);
         if (qqMigrationDigest(this.options.readLegacySettings()) !== record.plan.sourceDigest) migrationFail("settings-changed");
@@ -138,6 +140,7 @@ export class QqMigrationCoordinator {
         this.options.verifyCandidate(preview.packageId);
         // Commit the local choice while the module is still quarantined. The
         // disk cannot prove activation (or a live process after a host restart).
+        if (this.options.shutdownSignal?.aborted) migrationFail("host-shutting-down");
         record.phase = "selected"; save(record);
         if (!this.module.activateMigration()) migrationFail("module-disconnected-before-activation");
         const active = this.module.getActiveMigrationIdentity();

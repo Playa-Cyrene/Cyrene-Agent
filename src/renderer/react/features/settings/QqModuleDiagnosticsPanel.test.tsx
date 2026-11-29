@@ -62,3 +62,15 @@ it("highlights an interrupted migration without offering an unsafe recovery acti
  expect(host.textContent).toContain("发现需要人工核查");
  expect(host.querySelectorAll("button")).toHaveLength(1);
 });
+
+it("labels the current host's own lease without a spurious manual-review warning", async () => {
+ const report = { ...diagnostics, startupMode: "blocked", manualReviewRequired: false,
+  stores: { ...diagnostics.stores, driverOwnership: { status: "held-current-host" }, recovery: { status: "recorded", phase: "disabled" } } };
+ const action = vi.fn().mockResolvedValue({ ok: true, state: "diagnostics", diagnostics: report });
+ await act(async () => root.render(<QqModuleDiagnosticsPanel action={action} disabled={false} />));
+ await act(async () => host.querySelector("button")!.click());
+ expect(host.textContent).toContain("当前宿主已确认持有锁（非退出或启用证明）");
+ expect(host.textContent).not.toContain("发现需要人工核查");
+ expect(host.textContent).toContain("不证明进程已停止");
+ expect(host.querySelectorAll("button")).toHaveLength(1);
+});

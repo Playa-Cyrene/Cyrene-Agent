@@ -64,6 +64,7 @@ export class QqModuleHostService {
   private pending?: { kind: "install" | "migration" | "setup" | "recovery" | "reconfigure"; id: string; accountId?: string; retry?: boolean };
   private operation?: Promise<QqModuleActionResult>;
   private closing = false;
+  private readonly shutdownController = new AbortController();
   private disabledThisSession = false;
   constructor(private readonly options: QqModuleHostOptions) {
     const paths = qqLifecyclePaths(options.userDataPath);
@@ -89,13 +90,13 @@ export class QqModuleHostService {
         secureStorage: options.secureStorage, verifyCandidate: this.factory.verifyCandidate,
         prepareAllDriversStopped: (snapshot) => options.router.prepareReactivation(() => lifecycle.verifyAllDriversStopped(snapshot), { allowAttach: snapshot.enabled }),
         verifyNoOtherDrivers: lifecycle.verifyNoOtherDrivers, createModule: this.factory.createModule,
-        backendReconnectTimeoutMs: options.backendReconnectTimeoutMs });
+        backendReconnectTimeoutMs: options.backendReconnectTimeoutMs, shutdownSignal: this.shutdownController.signal });
     }
     const migration = new QqMigrationCoordinator({ store: this.migrationStore, readLegacySettings: options.readLegacySettings,
       legacy: options.migrationLegacy ?? options.router, secureStorage: options.secureStorage,
       prepareConfirmedMigration: options.prepareConfirmedMigration,
       legacyMachine: { userDataPath: options.userDataPath, appName: options.appName },
-      ...this.factory, backendReconnectTimeoutMs: options.backendReconnectTimeoutMs });
+      ...this.factory, backendReconnectTimeoutMs: options.backendReconnectTimeoutMs, shutdownSignal: this.shutdownController.signal });
     this.installation = new QqInstallationController({ packages: this.packages, verificationContext: options.verificationContext, migration });
   }
   execute(command: QqModuleActionCommand): Promise<QqModuleActionResult> {
@@ -215,7 +216,7 @@ export class QqModuleHostService {
             }
             return retry ? this.options.lifecycle!.verifyNoOtherDrivers() : this.options.verifyNoLegacyDriver();
           }, ...this.factory,
-          backendReconnectTimeoutMs: this.options.backendReconnectTimeoutMs });
+          backendReconnectTimeoutMs: this.options.backendReconnectTimeoutMs, shutdownSignal: this.shutdownController.signal });
         const preview = this.setup.previewSetup(selected.packageId);
         this.pending = { kind: "setup", id: preview.previewId, accountId: preview.accountId, retry };
         return { ok: true, state: "preview-setup", preview: { operationId: preview.previewId, packageId: preview.packageId, accountId: preview.accountId, configuration: preview.config } };
@@ -231,11 +232,16 @@ export class QqModuleHostService {
       }
     }
   }
-  /** Application shutdown first disallows new actions and waits for the already
-   * confirmed operation, then stops its single route. Never let a late factory
-   * attach/start after shutdown completed. No automatic operation replay. */
-  async shutdown(): Promise<void> {
+  /** Synchronously stop admission and cancel only the identity wait before
+   * the production wrapper joins the confirmed transaction. */
+  requestShutdown(): void {
     this.closing = true;
+    this.shutdownController.abort();
+  }
+  /** Wait for the confirmed operation to settle/roll back before stopping the
+   * single route. No late factory attach/start and no automatic operation replay. */
+  async shutdown(): Promise<void> {
+    this.requestShutdown();
     await this.operation?.catch(() => {});
     this.cancelPending();
     await this.options.router.shutdown();

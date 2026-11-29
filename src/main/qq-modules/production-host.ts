@@ -202,7 +202,7 @@ export class QqProductionHost {
     return operation;
   }
   private async perform(command: QqModuleActionCommand): Promise<QqModuleActionResult> {
-    if (command.action === "read-diagnostics") return { ok: true, state: "diagnostics", diagnostics: readQqLifecycleDiagnostics(this.options.userDataPath) };
+    if (command.action === "read-diagnostics") return { ok: true, state: "diagnostics", diagnostics: readQqLifecycleDiagnostics(this.options.userDataPath, this.adoptionHeld() ? this.owner : undefined) };
     if (command.action === "status") {
       const status = await this.service.execute(command);
       return status.ok && status.state === "ready" ? { ...status, canMigrate: !!this.options.legacyUpgrade && this.options.router.getDriver() === "legacy", canConfigure: this.options.router.getDriver() !== "legacy" } : status;
@@ -269,6 +269,7 @@ export class QqProductionHost {
   }
   shutdown(): Promise<void> {
     this.closing = true;
+    this.service.requestShutdown();
     return this.stopping ??= (async () => {
       await this.operation?.catch(() => {});
       await this.service.shutdown();

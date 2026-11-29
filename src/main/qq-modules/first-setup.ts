@@ -29,6 +29,8 @@ export interface QqFirstSetupOptions {
    * No competing start is permitted between the absence checks and activation. */
   createModule(input: QqInitialize, packageId: string): QqModuleManager;
   backendReconnectTimeoutMs?: number;
+  /** Host shutdown cancels identity waiting; the transaction still owns rollback. */
+  shutdownSignal?: AbortSignal;
 }
 /** First-time setup, independent of legacy migration. No production IPC registration.
  * Durable records always gate startup: never auto-replay or infer a live activation. */
@@ -95,12 +97,13 @@ export class QqFirstSetupCoordinator {
           this.module = this.options.createModule(initialize, preview.packageId);
           token = "";
           await this.module.stageForMigration();
-          const identity = await this.module.waitForMigrationIdentity(this.options.backendReconnectTimeoutMs);
+          const identity = await this.module.waitForMigrationIdentity(this.options.backendReconnectTimeoutMs, this.options.shutdownSignal);
           const epoch = this.module.getState().runtimeEpoch;
           if (!identity || identity.selfId !== preview.accountId) firstSetupFail("module-account-unverified");
           record.phase = "module-staged"; save(record);
           if (!await this.options.verifyNoLegacyDriver()) firstSetupFail("legacy-driver-not-confirmed-absent");
           checkInputs();
+          if (this.options.shutdownSignal?.aborted) firstSetupFail("host-shutting-down");
           record.phase = "selected"; save(record);
           if (!this.module.activateMigration()) firstSetupFail("module-disconnected-before-activation");
           const live = this.module.getActiveMigrationIdentity();

@@ -1068,6 +1068,7 @@
           "store-adoption": "首次纳管",
           "status-absent": "未观察到记录",
           "status-locked": "锁存在，需要核查",
+          "status-held-current-host": "当前宿主已确认持有锁（非退出或启用证明）",
           "status-incomplete": "未完成记录",
           "status-corrupt": "记录格式异常",
           "status-unavailable": "无法安全读取",

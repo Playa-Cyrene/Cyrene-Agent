@@ -15,7 +15,7 @@ import type { QqAdoptionContext } from "./adoption-proof";
 import type { QqModuleActionResult } from "../../shared/qq-module-actions";
 const roots: string[] = [], services: QqProductionHost[] = [];
 afterEach(async () => { for (const s of services.splice(0)) await s.shutdown().catch(() => {}); for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
-function fixture() {
+function fixture(backendReconnectTimeoutMs = 100) {
   const root = mkdtempSync(join(tmpdir(), "qq-production-upgrade-")); roots.push(root);
   const aes = randomBytes(32);
   const secure = { isSecureAvailable: () => true, encryptString: vi.fn((value: string) => {
@@ -48,7 +48,7 @@ function fixture() {
   const peers: FakeTransport[] = [];
   const createTransport = vi.fn(() => { const peer = new FakeTransport(); peer.terminate = async () => { peer.killed = true; peer.crash(); }; peers.push(peer); return peer; });
   const options = { userDataPath: root, router: new QqRoutingAdapter(legacy as any), secureStorage: secure, releasePolicy, ownership: { scopeId: context.scopeId },
-    legacyUpgrade: { readLegacySettings: () => Buffer.from(settings), adoption: { readContext: () => ({ ...context }), reviewedPolicy: { approve: () => approved }, exclusiveScope: { freezeAndProve: freeze } } }, createTransport, backendReconnectTimeoutMs: 100 };
+    legacyUpgrade: { readLegacySettings: () => Buffer.from(settings), adoption: { readContext: () => ({ ...context }), reviewedPolicy: { approve: () => approved }, exclusiveScope: { freezeAndProve: freeze } } }, createTransport, backendReconnectTimeoutMs };
   const service = createQqProductionHost(options)!; services.push(service);
   const gateway = new QqModuleActionGateway(service), owner = { key: {}, isAuthorized: () => true };
   const extract = (r: QqModuleActionResult) => { if (!r.ok || !("preview" in r)) throw Error(JSON.stringify(r)); return r.preview; };
@@ -162,4 +162,26 @@ it("rechecks release expiry after asynchronous staging before committing", async
   const s = fixture(), p = await s.preview(); const create = s.options.createTransport.getMockImplementation()!;
   s.options.createTransport.mockImplementation(() => { const peer = create(); s.expire(); return peer; });
   expect(await s.confirm(p)).toMatchObject({ ok: true, state: "rolled-back" }); expect(s.peers[0].killed).toBe(true);
+});
+
+it("shutdown cancels migration identity wait and preserves rollback before retiring the host", async () => {
+  const s = fixture(30_000), preview = await s.preview();
+  const create = s.createTransport.getMockImplementation()!;
+  s.createTransport.mockImplementationOnce(() => {
+    const peer = create(), normal = peer.behavior;
+    peer.behavior = request => request.method === "start" ? peer.reply(request, { phase: "waiting-backend" }) : normal(request);
+    return peer;
+  });
+  const confirming = s.confirm(preview);
+  await vi.waitFor(() => expect(s.options.router.getStatus()).toMatchObject({ phase: "starting", message: "QQ_MODULE_WAITING_BACKEND" }));
+  const start = Date.now(), shutdown = s.service.shutdown();
+  expect(await confirming).toEqual({ ok: true, state: "rolled-back" });
+  await shutdown;
+  expect(Date.now() - start).toBeLessThan(3000);
+  expect(s.peers[0].killed).toBe(true);
+  expect(JSON.parse(readFileSync(join(s.root, "qq-module-migration/state.json"), "utf8")).phase).toBe("rolled-back");
+  expect(existsSync(join(s.root, "qq-module-migration/migration-lock"))).toBe(false);
+  expect(existsSync(join(s.root, "qq-module-driver-ownership/owner.lock"))).toBe(false);
+  expect(JSON.parse(readFileSync(join(s.root, "qq-module-driver-ownership/ownership.json"), "utf8")).phase).toBe("clean-retired");
+  expect(getQqStartupMode(s.root)).toBe("blocked");
 });

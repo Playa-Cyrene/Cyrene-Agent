@@ -231,12 +231,13 @@ export class ChannelManager {
     return canRestart() ? restarted : new Set();
   }
 
-  /** 关闭所有已启动的 adapter；应用退出不采用普通重启的保留策略。 */
-  async stopAll(): Promise<void> {
+  /** 关闭已启动的 adapter。退出时只有可信宿主仍在收尾的独立路由可以暂时保留，
+   * 待其收尾完成后再执行无保留的 stopAll。 */
+  async stopAll(preserve?: (id: ChannelId) => boolean): Promise<void> {
     // An ordinary restart may already be stopping one adapter. Join the same
     // work without calling stop twice or holding up cancellation of other starts.
     const stopping = [...this.stoppingAdapters.values()];
-    await Promise.all([this.stopAdapters(), Promise.allSettled(stopping)]);
+    await Promise.all([this.stopAdapters(preserve), Promise.allSettled(stopping)]);
   }
 
   private stopAdapter(adapter: ChannelAdapter): Promise<void> {

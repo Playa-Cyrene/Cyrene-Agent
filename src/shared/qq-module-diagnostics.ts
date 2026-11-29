@@ -1,6 +1,6 @@
 import { isBoundedJson, strictObject } from "./qq-module/validation";
 
-export type QqLifecycleDiagnosticStatus = "absent" | "locked" | "incomplete" | "corrupt" | "unavailable" | "dirty" | "clean-retired" | "recorded";
+export type QqLifecycleDiagnosticStatus = "absent" | "locked" | "held-current-host" | "incomplete" | "corrupt" | "unavailable" | "dirty" | "clean-retired" | "recorded";
 export interface QqLifecycleStoreDiagnostic { status: QqLifecycleDiagnosticStatus; phase?: "prepared" | "legacy-stopped" | "module-staged" | "selected" | "committed" | "rolled-back" | "disabled" }
 export interface QqLifecycleDiagnostics {
   schemaVersion: 1;
@@ -8,7 +8,7 @@ export interface QqLifecycleDiagnostics {
   manualReviewRequired: boolean;
   stores: Record<"migration" | "firstSetup" | "recovery" | "driverOwnership" | "adoption", QqLifecycleStoreDiagnostic>;
 }
-const statuses = ["absent", "locked", "incomplete", "corrupt", "unavailable", "dirty", "clean-retired", "recorded"];
+const statuses = ["absent", "locked", "held-current-host", "incomplete", "corrupt", "unavailable", "dirty", "clean-retired", "recorded"];
 type StoreKind = keyof QqLifecycleDiagnostics["stores"];
 /** Only phases that do not themselves call for manual review in this store.
  * A recorded choice still does not prove that any driver is safe to start. */
@@ -30,7 +30,7 @@ export function validateQqLifecycleDiagnostics(value: unknown): value is QqLifec
   const item = (kind: StoreKind) => (v: unknown): boolean => {
     if (!v || typeof v !== "object" || Array.isArray(v)) return false;
     const r = v as Record<string, unknown>;
-    return strictObject(v, { status: s => statuses.includes(s as string) }, { phase: p => isRecordedQqLifecyclePhase(kind, p) })
+    return strictObject(v, { status: s => statuses.includes(s as string) && (s !== "held-current-host" || kind === "driverOwnership") }, { phase: p => isRecordedQqLifecyclePhase(kind, p) })
       && (r.status === "recorded" ? r.phase !== undefined : r.phase === undefined);
   };
   if (!strictObject(value, { schemaVersion: v => v === 1, startupMode: v => v === "legacy" || v === "blocked", manualReviewRequired: v => typeof v === "boolean",

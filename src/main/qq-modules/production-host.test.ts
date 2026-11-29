@@ -139,6 +139,13 @@ it("uses durable ownership and actual exit proof for setup/reconfigure/disable t
   const d = s.extract(await gateway.execute({ action: "preview-reconfigure" }, s.owner)); const reads = s.secure.decryptString.mock.calls.length;
   expect(await gateway.execute({ action: "confirm-reconfigure", operationId: d.operationId, accountId: "10000", userConfirmed: true }, s.owner)).toEqual({ ok: true, state: "disabled" });
   expect(s.secure.decryptString).toHaveBeenCalledTimes(reads); expect(s.peers.length).toBe(3);
+  const report = await gateway.execute({ action: "read-diagnostics" }, s.owner);
+  expect(report).toMatchObject({ ok: true, state: "diagnostics", diagnostics: { startupMode: "blocked", manualReviewRequired: false,
+    stores: { driverOwnership: { status: "held-current-host" }, recovery: { status: "recorded", phase: "disabled" } } } });
+  expect(existsSync(join(s.root, "qq-module-driver-ownership/owner.lock"))).toBe(true);
+  const { readQqLifecycleDiagnostics } = await import("./lifecycle-diagnostics");
+  // The exact same durable record without this trusted live supervisor is not an all-clear.
+  expect(readQqLifecycleDiagnostics(s.root)).toMatchObject({ startupMode: "blocked", manualReviewRequired: true, stores: { driverOwnership: { status: "locked" } } });
 });
 it("refuses restart when terminate resolves without an observed child exit", async () => {
   const s = fixture(); await s.activate(); s.peers[0].terminate = async () => { s.peers[0].killed = true; };
@@ -245,4 +252,40 @@ it("does not certify disabled after adoption proof is lost across the activation
     expect(r.ok && r.state).toBe("recovery-required"); expect(s.peers).toHaveLength(1);
     expect(s.peers[0].killed).toBe(true);
   } finally { spy.mockRestore(); }
+});
+
+it.each(["setup", "recovery", "reconfigure"] as const)("shutdown cancels a pending backend identity wait for %s and completes orderly rollback", async action => {
+  const s = fixture(options => ({ ...options, backendReconnectTimeoutMs: 30_000 }));
+  if (action === "setup") {
+    s.seed();
+    expect((await s.gateway.execute({ action: "propose-configuration", expectedRevision: null, config: configuration().config, enabled: true }, s.owner)).ok).toBe(true);
+    const install = s.extract(await s.gateway.execute({ action: "preview-install" }, s.owner));
+    expect(await s.gateway.execute({ action: "confirm-install", operationId: install.operationId, userConfirmed: true }, s.owner)).toEqual({ ok: true, state: "installed" });
+  } else {
+    await s.activate();
+    if (action === "reconfigure") {
+      expect((await s.gateway.execute({ action: "propose-configuration", expectedRevision: 1, config: configuration().config, enabled: true }, s.owner)).ok).toBe(true);
+    }
+  }
+  const original = s.createTransport.getMockImplementation()!;
+  s.createTransport.mockImplementationOnce(() => {
+    const peer = original(); const normal = peer.behavior;
+    peer.behavior = request => request.method === "start" ? peer.reply(request, { phase: "waiting-backend" }) : normal(request);
+    return peer;
+  });
+  const p = s.extract(await s.gateway.execute(action === "setup" ? { action: "preview-setup", accountId: "10000" } : { action: action === "recovery" ? "preview-recovery" : "preview-reconfigure" }, s.owner));
+  const pending = s.gateway.execute({ action: `confirm-${action}`, operationId: p.operationId, accountId: "10000", userConfirmed: true }, s.owner);
+  await vi.waitFor(() => expect(s.options.router.getStatus()).toMatchObject({ phase: "starting", message: "QQ_MODULE_WAITING_BACKEND" }));
+  const start = Date.now();
+  const shutdown = s.service.shutdown();
+  expect(await pending).toEqual({ ok: true, state: "rolled-back" });
+  await shutdown;
+  expect(Date.now() - start).toBeLessThan(3000);
+  expect(s.peers.every(peer => peer.killed)).toBe(true);
+  const dir = join(s.root, action === "setup" ? "qq-module-first-setup" : "qq-module-recovery");
+  expect(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).phase).toBe("rolled-back");
+  expect(existsSync(join(dir, action === "setup" ? "setup-lock" : "recovery-lock"))).toBe(false);
+  expect(existsSync(join(s.root, "qq-module-first-setup.lock"))).toBe(false);
+  expect(existsSync(join(s.root, "qq-module-driver-ownership/owner.lock"))).toBe(false);
+  expect(JSON.parse(readFileSync(join(s.root, "qq-module-driver-ownership/ownership.json"), "utf8")).phase).toBe("clean-retired");
 });

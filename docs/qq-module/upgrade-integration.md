@@ -25,7 +25,7 @@ node_modules/electron/dist/electron --headless --ozone-platform=headless \
 - `wrong-account`：新真实 child 接到错误身份后不能激活/出站，实际退出，旧 listener 不恢复。
 - `lost-proof`：新 child 身份探测挂起时撤销模拟历史 scope，放行后回滚、实际 child exit，保留 dirty lock，不能宣称 clean retirement。
 - `shutdown-drain`：真实旧 turn 挂起时请求 shutdown，等待在途事务，关闭 listener，不允许晚 fork。取消后的 adoption 证据仍不可信；允许 shutdown 返回 ADOPTION_LOST，而非假称 clean retirement。
-- `shutdown-stage`：真实 child 身份探测挂起时 shutdown，已接受事务收尾后才完成实际 child exit，不允许 shutdown 完成后再 fork。
+- `shutdown-stage`：真实 child 身份探测挂起时 shutdown，无需身份回复即可取消 30 秒等待；确认事务完成回滚、释放事务锁、实际 child exit 和所有权清洁退役，整体耗时小于 10 秒，不允许 shutdown 完成后再 fork。
 
 成功标识为 `ALL_REAL_UPGRADE_ELECTRON_PASS scenario=...`，退出码 0。任何非预期清理失败都会输出 `CLEANUP_INCOMPLETE` 并失败，不能把资源未停当作验收通过。
 

@@ -1092,6 +1092,7 @@
           "store-adoption": "adoption",
           "status-absent": "absent",
           "status-locked": "locked",
+          "status-held-current-host": "現在のホストが保持するロック（停止・有効化の証明ではない）",
           "status-incomplete": "incomplete",
           "status-corrupt": "corrupt",
           "status-unavailable": "unavailable",

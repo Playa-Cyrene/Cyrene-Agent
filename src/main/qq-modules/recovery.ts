@@ -71,6 +71,8 @@ export interface QqRecoveryOptions {
   verifyNoOtherDrivers(): Promise<boolean>;
   createModule(input: QqInitialize, packageId: string): QqModuleManager;
   backendReconnectTimeoutMs?: number;
+  /** Host shutdown cancels identity waiting; the transaction still owns rollback. */
+  shutdownSignal?: AbortSignal;
 }
 const equal = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 function changes(a: QqRecoveryBaseline, b: QqRecoveryDesired): QqRecoveryPreview["changes"] {
@@ -167,12 +169,13 @@ export class QqRecoveryCoordinator {
           candidate = this.options.createModule(initialize, p.origin.packageId);
           this.module = candidate;
           await candidate.stageForMigration();
-          const identity = await candidate.waitForMigrationIdentity(this.options.backendReconnectTimeoutMs);
+          const identity = await candidate.waitForMigrationIdentity(this.options.backendReconnectTimeoutMs, this.options.shutdownSignal);
           const epoch = candidate.getState().runtimeEpoch;
           if (!identity || identity.selfId !== p.preview.accountId) recoveryFail("module-account-unverified");
           record.phase = "module-staged"; save(record);
           if (!await this.options.verifyNoOtherDrivers()) recoveryFail("other-driver-stop-unconfirmed");
           check();
+          if (this.options.shutdownSignal?.aborted) recoveryFail("host-shutting-down");
           record.phase = "selected"; save(record);
           if (!candidate.activateMigration()) recoveryFail("module-disconnected-before-activation");
           const live = candidate.getActiveMigrationIdentity();

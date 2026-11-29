@@ -134,7 +134,7 @@ const outgoing = text => ({ channel: "qq", chatType: "private", targetId: "30000
       // Only this fresh fixture's processes are owned by this script. This is NOT
       // the missing production installer/history-proof implementation.
       exclusiveScope: { freezeAndProve: async () => ({ isHeld: () => scopeHeld, release: () => { scopeHeld = false; } }) },
-    } }, backendReconnectTimeoutMs: 4000,
+    } }, backendReconnectTimeoutMs: scenario === "shutdown-stage" ? 30000 : 4000,
     createTransport: (directory, entry) => {
       assert.ok(timeline.includes("legacy-listener-close"), "real listener close must precede fork");
       assert.ok(timeline.includes("legacy-turn-finished"), "accepted turn drain must precede fork");
@@ -180,16 +180,20 @@ const outgoing = text => ({ channel: "qq", chatType: "private", targetId: "30000
   if (scenario === "lost-proof") { await wait(() => modulePeer.loginRequested, "held module identity request"); scopeHeld = false; modulePeer.releaseLogin(); }
   if (scenario === "shutdown-stage") {
     await wait(() => modulePeer.loginRequested, "held stage identity request");
-    let shutdownSettled = false;
-    const closing = service.shutdown().finally(() => { shutdownSettled = true; });
+    const shutdownStarted = Date.now(), closing = service.shutdown();
     assert.ok(["busy", "recovery-required"].includes((await gateway.execute({ action: "status" }, owner)).error));
-    await pause(75); assert.equal(shutdownSettled, false);
-    modulePeer.releaseLogin(); await confirmation; await closing;
+    // Leave the synthetic backend's identity response held: shutdown should
+    // interrupt the 30s wait, not require a successful login to proceed.
+    const result = await confirmation; assert.equal(result.state, "rolled-back", JSON.stringify(result));
+    await closing; assert.ok(Date.now() - shutdownStarted < 10000, "identity wait must not exhaust the global quit budget");
+    assert.equal(JSON.parse(fs.readFileSync(join(root, "qq-module-migration/state.json"), "utf8")).phase, "rolled-back");
+    assert.equal(fs.existsSync(join(root, "qq-module-migration/migration-lock")), false);
+    assert.equal(fs.existsSync(join(root, "qq-module-driver-ownership/owner.lock")), false);
     await wait(() => timeline.includes("child-1-exit"), "shutdown child exit");
     await pause(100); assert.equal(transports.length, 1); assert.equal(listener.listening, false);
     assert.equal(manager.getActiveMigrationIdentity(), null); await assert.rejects(route.start());
     assert.equal((await route.send(outgoing("must-not-send-after-shutdown"))).ok, false);
-    console.log("PASS shutdown during actual child identity staging drains admitted operation then observes child exit; no post-shutdown spawn");
+    console.log("PASS shutdown cancels held child identity wait, rolls back, observes child exit and releases ownership; no post-shutdown spawn");
     return;
   }
   const outcome = await confirmation;

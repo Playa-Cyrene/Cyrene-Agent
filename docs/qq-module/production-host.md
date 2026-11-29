@@ -17,7 +17,7 @@
 
 恢复先停止当前实例，只有登记的全部受管实例实际退出后才能签发新 grant。激活前只能豁免本事务创建的那个实例。裸 manager.restart 不获新 grant，必须走显式恢复。禁用不保留可被工厂使用的 grant。
 
-shutdown 先停止新请求、等待已确认操作、真实停止路由，随后写 clean-retired 并释放 lease。新主机仅能继承符合相同 scope 的 clean-retired 链；dirty/残锁/损坏/未知来源都保持阻断。任一生命周期或 ownership 目录存在都会阻止自动 fallback legacy。
+shutdown 先停止新请求并通知已确认操作取消后端身份等待，事务自身完成原有失败回滚、释放事务锁；宿主仍等待事务真实收尾后停止路由，在实际子进程退出且所有权证明有效的前提下才写 clean-retired 并释放 lease。此阶段其余渠道可并行退出，无需等待 QQ 后端重连。新主机仅能继承符合相同 scope 的 clean-retired 链；dirty/残锁/损坏/未知来源都保持阻断。任一生命周期或 ownership 目录存在都会阻止自动 fallback legacy。
 
 这里的 driver 仅指该受管 Cyrene profile 的适配器/QFCA，不包括用户的 QQ 或 NapCat 客户端。代码不扫描或终止任意外部 QQ 进程，也不构成 OS sandbox。
 

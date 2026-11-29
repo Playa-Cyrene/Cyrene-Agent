@@ -14,6 +14,7 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
   readonly displayName = "QQ";
   onMessage: MessageHandler | null = null;
   private module?: QqModuleAdapter;
+  private unsubscribeModuleStatus?: () => void;
   private mode: "legacy" | "blocked" | "module";
   private generation = 0;
   private stoppedForSwitch: boolean;
@@ -26,7 +27,7 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
   private protectedOperations = 0;
   private moduleDraining = false;
   private readonly turns = new AsyncLocalStorage<number>();
-  constructor(private readonly legacy: Legacy, initial: "legacy" | "blocked" = "legacy") {
+  constructor(private readonly legacy: Legacy, initial: "legacy" | "blocked" = "legacy", private readonly onStatusChanged?: () => void) {
     this.mode = initial;
     this.stoppedForSwitch = false;
     this.wire(legacy, 0, "legacy");
@@ -38,6 +39,16 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
         || (driver === "module" && (this.moduleDraining || !this.module?.manager.getActiveMigrationIdentity()))) return Promise.resolve(null);
       return this.turns.run(generation, () => this.onMessage?.(message) ?? Promise.resolve(null));
     };
+  }
+  private notifyStatus(): void {
+    if (!this.closed) try { this.onStatusChanged?.(); } catch { /* broadcast is observational */ }
+  }
+  private blockRoute(): void {
+    const changed = this.mode !== "blocked";
+    this.unsubscribeModuleStatus?.();
+    this.unsubscribeModuleStatus = undefined;
+    this.mode = "blocked"; this.generation++;
+    if (changed) this.notifyStatus();
   }
   isLegacyBlocked(): boolean { return this.mode !== "legacy"; }
   /** Ordinary settings changes must not interrupt the an approved QQ lifecycle operation. */
@@ -77,7 +88,7 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
         if (this.module) await this.module.stop();
         else await this.legacy.stop();
       } catch (error) {
-        if (this.mode === "legacy") { this.mode = "blocked"; this.generation++; }
+        if (this.mode === "legacy") this.blockRoute();
         throw error;
       } finally { this.busy = false; }
       // Ordinary legacy stop is not independently verified listener-exit proof.
@@ -86,7 +97,12 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
   }
   /** Application/service teardown is terminal for this route instance. Ordinary
    * stop remains recoverable only through a new explicit all-driver proof. */
-  shutdown(): Promise<void> { this.closed = true; return this.stop(); }
+  shutdown(): Promise<void> {
+    this.closed = true;
+    this.unsubscribeModuleStatus?.();
+    this.unsubscribeModuleStatus = undefined;
+    return this.stop();
+  }
   async send(message: OutgoingMessage): Promise<{ ok: boolean; error?: string }> {
     const turn = this.turns.getStore();
     if ((this.closed && turn === undefined) || message.channel !== "qq" || (turn !== undefined && turn !== this.generation)
@@ -110,14 +126,14 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
       return result;
     } finally {
       // A failed/uncertain stop also blocks restart. Never revive a quiesced legacy driver.
-      this.mode = "blocked"; this.generation++;
+      this.blockRoute();
     } });
   }
   /** First setup/recovery must prove the old runtime absent independently. Blocking
    * survives verification failure and does not itself constitute stop proof. */
   async prepareFirstSetup(verifyStopped: () => Promise<boolean>): Promise<boolean> {
     if (this.busy || this.stopping || this.stopRequested || this.closed || this.module || this.stoppedForSwitch) throw new Error("QQ_ROUTING_BUSY");
-    this.mode = "blocked"; this.generation++;
+    this.blockRoute();
     return this.runOperation(async () => { this.stoppedForSwitch = await verifyStopped(); return this.stoppedForSwitch; });
   }
   /** Explicit recovery/reconfiguration, never generic startAll. Existing module
@@ -134,7 +150,7 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
           await this.module.stop();
           if (!this.module.manager.isStoppedForMigration()) return false;
         }
-        this.mode = "blocked"; this.generation++;
+        this.blockRoute();
         if (!await verifyAllDriversStopped() || this.stopRequested) return false;
         if (this.module) this.module.onMessage = null;
         this.module = undefined;
@@ -143,7 +159,7 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
       } finally {
         // A failed stop/proof cannot fall back to either old driver. Keep the old
         // manager reference until proof succeeds, so later shutdown still stops it.
-        this.mode = "blocked"; this.generation++; this.moduleDraining = false;
+        this.blockRoute(); this.moduleDraining = false;
       }
     });
   }
@@ -154,6 +170,11 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
     if (!["disabled", "stopped"].includes(manager.getState().phase)) throw new Error("QQ_ROUTING_MODULE_ALREADY_STARTED");
     this.module = new QqModuleAdapter(manager);
     this.mode = "module"; this.generation++; this.stoppedForSwitch = false;
-    this.wire(this.module, this.generation, "module");
+    const generation = this.generation;
+    this.wire(this.module, generation, "module");
+    this.unsubscribeModuleStatus = manager.subscribeState(() => {
+      if (this.mode === "module" && this.generation === generation && this.module?.manager === manager) this.notifyStatus();
+    });
+    this.notifyStatus();
   }
 }

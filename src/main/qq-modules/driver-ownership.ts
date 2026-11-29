@@ -79,6 +79,18 @@ export class QqDriverOwnershipSupervisor {
     const stat = lstatSync(this.lease);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size !== this.epoch.length || readFileSync(this.lease, "utf8") !== this.epoch) fail();
   }
+  /** Observational check for diagnostics only. No activation or exit proof. */
+  observesCurrentLease(directory: string): boolean {
+    try {
+      if (resolve(directory) !== this.directory || this.busy) return false;
+      this.assertOwned();
+      const stat = lstatSync(this.state);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 4096) return false;
+      const value = JSON.parse(readFileSync(this.state, "utf8"));
+      return !!value && Object.keys(value).sort().join(",") === "epoch,phase,schema,scopeId"
+        && value.schema === 1 && value.scopeId === this.options.scopeId && value.epoch === this.epoch && value.phase === "dirty";
+    } catch { return false; }
+  }
   private persist(phase: "dirty" | "clean-retired"): void {
     this.assertOwned();
     const temp = join(this.directory, `ownership-${this.epoch}.tmp`);

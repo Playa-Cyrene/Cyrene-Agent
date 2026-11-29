@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { readQqLifecycleDiagnostics } from "./lifecycle-diagnostics";
 import { validateQqLifecycleDiagnostics } from "../../shared/qq-module-diagnostics";
 import { configuration } from "../../../scripts/verify/qq-module/fixtures";
+import { QqDriverOwnershipSupervisor } from "./driver-ownership";
 import { QqFirstSetupStore } from "./first-setup-store";
 import { QqMigrationStore, type QqMigrationRecord } from "./migration-store";
 import { readQqRecoveryOrigin } from "./recovery";
@@ -104,3 +105,21 @@ it.each(["prepared", "legacy-stopped", "module-staged", "committed", "rolled-bac
     expect(readFileSync(path)).toEqual(before);
   },
 );
+
+it("recognizes the active supervisor's matching lease only for its own store and never clears it", () => {
+  const r = root(), d = join(r, "qq-module-driver-ownership");
+  const supervisor = QqDriverOwnershipSupervisor.open({ directory: d, scopeId: "synthetic-scope", bootstrap: { verifyInitialScope: () => true } });
+  try {
+    const before = readFileSync(join(d, "owner.lock"));
+    const v = readQqLifecycleDiagnostics(r, supervisor);
+    expect(v).toMatchObject({ startupMode: "blocked", manualReviewRequired: false, stores: { driverOwnership: { status: "held-current-host" } } });
+    expect(validateQqLifecycleDiagnostics(v)).toBe(true);
+    expect(validateQqLifecycleDiagnostics({ ...v, stores: { ...v.stores, recovery: { status: "held-current-host" } } })).toBe(false);
+    expect(readFileSync(join(d, "owner.lock"))).toEqual(before);
+    expect(readQqLifecycleDiagnostics(r)).toMatchObject({ manualReviewRequired: true, stores: { driverOwnership: { status: "locked" } } });
+    const other = root(), otherDir = ownership(other);
+    writeFileSync(join(otherDir, "owner.lock"), "synthetic-other");
+    expect(readQqLifecycleDiagnostics(other, supervisor)).toMatchObject({ manualReviewRequired: true, stores: { driverOwnership: { status: "locked" } } });
+  } finally { supervisor.retire(); }
+  expect(readQqLifecycleDiagnostics(r, supervisor).stores.driverOwnership.status).toBe("clean-retired");
+});

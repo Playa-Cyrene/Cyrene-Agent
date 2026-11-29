@@ -125,12 +125,13 @@ function registerAdapters(options: InitializeChannelsOptions): void {
   channelManager.register(wxAdapter);
 
   qqAdapter = new NapCatAdapter(broadcastChannelsStatus);
-  const router = new QqRoutingAdapter(qqAdapter, options.qqStartupMode === "blocked" ? "blocked" : getQqStartupMode(app.getPath("userData")));
+  const lifetime = channelsLifetime.signal;
+  const router = new QqRoutingAdapter(qqAdapter, options.qqStartupMode === "blocked" ? "blocked" : getQqStartupMode(app.getPath("userData")),
+    () => { if (!lifetime.aborted && qqRouting === router) broadcastChannelsStatus(); });
   qqRouting = router;
   // Trusted QQ actions can start a quarantined module before background startAll.
   channelManager.register(router, { bindBeforeStart: true });
   const binding = options.configureQqRouting?.(router);
-  const lifetime = channelsLifetime.signal;
   qqModuleActions = binding ? {
     isTrustedSender: (event) => binding.isTrustedSender(event),
     shutdown: () => binding.shutdown(),
@@ -183,7 +184,18 @@ export async function shutdownChannels(): Promise<void> {
   channelsLifetime.abort();
   // Confirmed lifecycle work must settle before channel teardown can finish.
   // The trusted binding prevents a late candidate start after shutdown.
-  try { await qqModuleActions?.shutdown(); }
+  try {
+    if (qqModuleActions) {
+      const binding = qqModuleActions;
+      // The host must own QQ rollback/stop; independent channels need not wait
+      // for it under application's overall quit budget.
+      const results = await Promise.allSettled([
+        (async () => binding.shutdown())(),
+        channelManager.stopAll(id => id === "qq"),
+      ]);
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+    }
+  }
   finally {
     await channelManager.stopAll();
     await stopInboundServer();
