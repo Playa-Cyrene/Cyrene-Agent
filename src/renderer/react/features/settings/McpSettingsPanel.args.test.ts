@@ -269,6 +269,20 @@ describe("MCP 参数在模式切换和提交时保留边界", () => {
     expect(addMcpServer.mock.calls.map(([config]) => config.id)).toEqual(["two", "two-2", "three", "two-2", "three"]);
   });
 
+  it("部分失败后重试时保留超大数值参数和环境变量", async () => {
+    await openJson([]);
+    await setText("cy-mcp-json", '{"mcpServers":{"first":{"command":"first"},"retry":{"command":"second","args":[1e400,-1e400,42,false],"env":{"LIMIT":1e400}}}}');
+    addMcpServer.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, error: "offline" });
+    await clickControl("confirm");
+    const original = addMcpServer.mock.calls[1][0];
+    expect(original).toMatchObject({ args: ["Infinity", "-Infinity", "42", "false"], env: { LIMIT: "Infinity" } });
+    const draft = JSON.parse(document.querySelector<HTMLTextAreaElement>("#cy-mcp-json")!.value);
+    expect(draft.mcpServers.retry.args).toEqual(["Infinity", "-Infinity", 42, false]);
+    await clickControl("confirm");
+    expect(addMcpServer).toHaveBeenCalledTimes(3);
+    expect(addMcpServer).toHaveBeenLastCalledWith(original);
+  });
+
   it("多服务器 JSON 中后一个参数无效时，前一个服务器也不会提前提交", async () => {
     await openJson([]);
     const input = String.raw`{"mcpServers":{"first":{"command":"node","args":["server.js"]},"second":{"command":"node","args":["C:\new\tool.js"]}}}`;
