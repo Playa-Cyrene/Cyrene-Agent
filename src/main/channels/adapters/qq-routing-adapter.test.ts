@@ -1,4 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getQqStartupMode } from "../../qq-modules/startup-recovery";
 import { QqRoutingAdapter } from "./qq-routing-adapter";
 import type { ChannelAdapter } from "./base";
 import { QqModuleManager } from "../../qq-modules/manager";
@@ -6,11 +10,11 @@ import { FakeTransport, capabilities, configuration, inbound } from "../../../..
 import type { IncomingMessage, OutgoingMessage } from "../types";
 const managers: QqModuleManager[] = [];
 afterEach(async () => { await Promise.all(managers.splice(0).map(m => m.stop())); });
-function setup(initial: "legacy" | "blocked" = "legacy") {
+function setup(initial: "legacy" | "blocked" = "legacy", legacyStartupMode?: () => "legacy" | "blocked") {
   const legacy = { id: "qq" as const, displayName: "legacy", capability: capabilities.messages, onMessage: null as ChannelAdapter["onMessage"],
     start: vi.fn(async () => {}), stop: vi.fn(async () => {}), send: vi.fn(async () => ({ ok: true })), getStatus: () => ({ enabled: true, phase: "running" as const }),
     getMigrationIdentity: () => ({ accountId: "10000", connectionEpoch: 1 }), prepareMigrationStop: vi.fn(async () => ({ safeToSwitch: true, drained: true, stopped: true })) };
-  const router = new QqRoutingAdapter(legacy, initial);
+  const router = new QqRoutingAdapter(legacy, initial, undefined, legacyStartupMode);
   const peer = new FakeTransport(); const manager = new QqModuleManager({ getConfiguration: configuration, createTransport: () => peer }); managers.push(manager);
   return { legacy, router, peer, manager };
 }
@@ -146,4 +150,20 @@ it("terminal shutdown during recovery revokes proof and all later recovery attem
   await Promise.resolve(); const shutdown = s.router.shutdown(); release(); expect(await preparing).toBe(false); await shutdown;
   await expect(s.router.prepareReactivation(async () => true)).rejects.toThrow("BUSY");
   expect(() => s.router.attachModule(s.manager)).toThrow("SWITCH_UNCONFIRMED");
+});
+
+it.each(["qq-module-migration", "qq-module-adoption"] as const)("rechecks new durable %s on the actual ordinary start boundary", async marker => {
+  const root = mkdtempSync(join(tmpdir(), "qq-restart-durable-"));
+  const s = setup("legacy", () => getQqStartupMode(root));
+  try {
+    await s.router.start(); await s.router.stop();
+    const restarting = s.router.start();
+    // The marker can appear after the restart was requested but before its
+    // deferred legacy start. The trusted startup gate observes it here.
+    mkdirSync(join(root, marker));
+    await expect(restarting).rejects.toThrow("EXPLICIT_ACTIVATION_REQUIRED");
+    expect(s.legacy.start).toHaveBeenCalledOnce();
+    expect(s.router.getDriver()).toBe("blocked");
+    expect(() => s.router.attachModule(s.manager)).toThrow("SWITCH_UNCONFIRMED");
+  } finally { await s.router.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });

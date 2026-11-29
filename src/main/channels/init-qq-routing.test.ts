@@ -410,3 +410,46 @@ it("broadcasts managed QQ activation, disconnect, reconnect and crash; releases 
   expect(state.broadcast).not.toHaveBeenCalled();
   await replacement.module.stop();
 });
+
+it("ordinary restart after a failed confirmed migration honors new durable intent and still restarts unrelated channels", async () => {
+  const manager = await useRealManager();
+  const { initializeChannels, shutdownChannels } = await import("./init");
+  const settings = await import("./settings-store");
+  vi.mocked(settings.loadChannelsSettings).mockReturnValue({ qq: {}, qqbot: {} } as any);
+  vi.mocked(settings.saveChannelsSettings).mockClear();
+  let route!: QqRoutingAdapter;
+  initializeChannels({ handleIncoming: async () => null, reloadDispatcherSettings: vi.fn(),
+    configureQqRouting(router) {
+      route = router;
+      const port: QqModuleActionPort = { async execute(command) {
+        if (command.action === "preview-migration") return { ok: true, state: "preview-migration", preview: firstSetupPreview };
+        // Represents durable intent written before an unsuccessful legacy drain.
+        state.mode = "blocked";
+        return { ok: true, state: "recovery-required" };
+      } };
+      return { port, isTrustedSender: () => true, shutdown: () => router.shutdown() };
+    },
+  });
+  await manager.startAll();
+  const invoke = trustedAction(), restart = state.handlers.get(IPC.CHANNELS_RESTART)!;
+  const save = state.handlers.get(IPC.CHANNELS_SAVE_CONFIG)!;
+  try {
+    expect(await invoke({ action: "preview-migration" })).toMatchObject({ ok: true });
+    expect(await invoke({ action: "confirm-migration", operationId: "setup", accountId: "10000", userConfirmed: true })).toEqual({ ok: true, state: "recovery-required" });
+    expect(route.getDriver()).toBe("legacy"); // old listener was not yet stopped
+    expect(() => save(null, { qq: { port: 6300 } })).toThrow("EXPLICIT_RECONFIGURATION");
+    expect(settings.saveChannelsSettings).not.toHaveBeenCalled();
+    save(null, { feishu: { enabled: false } });
+    expect(settings.saveChannelsSettings).toHaveBeenCalledOnce();
+    expect(await restart(null, "qq")).toEqual({ ok: false, error: "QQ_MODULE_SETTINGS_REQUIRE_EXPLICIT_RECONFIGURATION" });
+    expect(route.getDriver()).toBe("blocked");
+    expect(state.legacy.start).toHaveBeenCalledOnce(); expect(state.legacy.stop).toHaveBeenCalledOnce();
+    for (const id of ["feishu", "wechat", "qqbot"]) {
+      const channel = state.adapters.find(a => a.id === id);
+      expect(channel.start).toHaveBeenCalledTimes(2);
+      expect(channel.stop).toHaveBeenCalledOnce();
+    }
+    expect(await restart(null)).toEqual({ ok: true });
+    expect(state.legacy.start).toHaveBeenCalledOnce();
+  } finally { await shutdownChannels(); }
+});

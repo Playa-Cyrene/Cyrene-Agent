@@ -5,7 +5,10 @@ import type { QqMigrationLegacyPort } from "../../qq-modules/migration";
 import type { QqModuleManager } from "../../qq-modules/manager";
 import { QqModuleAdapter } from "./qq-module-adapter";
 
-type Legacy = ChannelAdapter & QqMigrationLegacyPort;
+type Legacy = ChannelAdapter & QqMigrationLegacyPort & {
+  /** Trusted legacy-only proof; never supplied by an incoming message or renderer. */
+  captureAdmittedInboundForDrain?(): () => boolean;
+};
 /** Register exactly this adapter under qq. The coordinator owns module staging and
  * activation; attaching a manager never starts it. No persisted choice is live proof.
  * `blocked` is a trusted host startup decision (recovery/first setup), not renderer input. */
@@ -24,10 +27,12 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
   private stopRequested = false;
   private closed = false;
   private legacyDraining = false;
+  private legacyDrainAdmission?: () => boolean;
   private protectedOperations = 0;
   private moduleDraining = false;
   private readonly turns = new AsyncLocalStorage<number>();
-  constructor(private readonly legacy: Legacy, initial: "legacy" | "blocked" = "legacy", private readonly onStatusChanged?: () => void) {
+  constructor(private readonly legacy: Legacy, initial: "legacy" | "blocked" = "legacy", private readonly onStatusChanged?: () => void,
+    private readonly legacyStartupMode?: () => "legacy" | "blocked") {
     this.mode = initial;
     this.stoppedForSwitch = false;
     this.wire(legacy, 0, "legacy");
@@ -35,7 +40,7 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
   private wire(adapter: ChannelAdapter, generation: number, driver: "legacy" | "module"): void {
     adapter.onMessage = (message) => {
       if (this.closed || this.mode !== driver || this.generation !== generation || message.channel !== "qq"
-        || (driver === "legacy" && this.legacyDraining)
+        || (driver === "legacy" && this.legacyDraining && this.legacyDrainAdmission?.() !== true)
         || (driver === "module" && (this.moduleDraining || !this.module?.manager.getActiveMigrationIdentity()))) return Promise.resolve(null);
       return this.turns.run(generation, () => this.onMessage?.(message) ?? Promise.resolve(null));
     };
@@ -48,9 +53,18 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
     this.unsubscribeModuleStatus?.();
     this.unsubscribeModuleStatus = undefined;
     this.mode = "blocked"; this.generation++;
+    this.legacyDrainAdmission = undefined;
     if (changed) this.notifyStatus();
   }
   isLegacyBlocked(): boolean { return this.mode !== "legacy"; }
+  /** The current live route and the durable permission to start a new legacy
+   * listener are different. A failed confirmed transaction may have left intent
+   * on disk before the old route was stopped. Never auto-start through it. */
+  isLegacyStartBlocked(): boolean {
+    if (this.isLegacyBlocked()) return true;
+    try { return !!this.legacyStartupMode && this.legacyStartupMode() !== "legacy"; }
+    catch { return true; }
+  }
   /** Ordinary settings changes must not interrupt the an approved QQ lifecycle operation. */
   shouldPreserveForSettingsRestart(): boolean {
     return this.isLegacyBlocked() || this.legacyDraining || this.protectedOperations > 0;
@@ -62,10 +76,20 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
   }
   getDriver(): "legacy" | "blocked" | "module" { return this.mode; }
   get capability(): ChannelCapability { return this.module?.capability ?? this.legacy.capability; }
-  private runOperation<T>(work: () => Promise<T>): Promise<T> {
+  private runOperation<T>(work: () => Promise<T>, immediate = false): Promise<T> {
     this.busy = true;
-    const operation = Promise.resolve().then(work);
-    this.operation = operation;
+    let operation: Promise<T>;
+    if (immediate) {
+      // Install the operation lock before calling the legacy stop code, which
+      // cuts off new admissions synchronously. Deferring it opens a microtask gap.
+      let resolve!: (value: T | PromiseLike<T>) => void, reject!: (reason: unknown) => void;
+      operation = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+      this.operation = operation;
+      try { void work().then(resolve, reject); } catch (error) { reject(error); }
+    } else {
+      operation = Promise.resolve().then(work);
+      this.operation = operation;
+    }
     return operation.finally(() => {
       if (this.operation === operation) { this.operation = undefined; this.busy = false; }
     });
@@ -75,7 +99,17 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
     // startAll / settings restart must not replay a migration or silently fall back.
     if (this.mode !== "legacy") throw new Error("QQ_ROUTING_EXPLICIT_ACTIVATION_REQUIRED");
     this.stopRequested = false;
-    await this.runOperation(() => this.legacy.start());
+    await this.runOperation(async () => {
+      if (this.closed || this.stopRequested) throw new Error("QQ_ROUTING_BUSY");
+      // Re-read durable state at the actual start boundary, not only when the
+      // app constructs the router or the ordinary restart is first requested.
+      if (this.isLegacyStartBlocked()) {
+        this.stoppedForSwitch = false;
+        this.blockRoute();
+        throw new Error("QQ_ROUTING_EXPLICIT_ACTIVATION_REQUIRED");
+      }
+      await this.legacy.start();
+    });
   }
   stop(): Promise<void> {
     this.stopRequested = true; // Revoke attachment before waiting for in-flight work.
@@ -120,6 +154,10 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
   async prepareMigrationStop(input: Parameters<QqMigrationLegacyPort["prepareMigrationStop"]>[0]): ReturnType<QqMigrationLegacyPort["prepareMigrationStop"]> {
     if (this.mode !== "legacy" || this.busy || this.stopping || this.stopRequested || this.closed) throw new Error("QQ_ROUTING_BUSY");
     this.legacyDraining = true; this.stoppedForSwitch = false;
+    // The legacy adapter owns admission before asynchronous parsing. Snapshot
+    // it now, then seal the underlying admission path in this same call.
+    try { this.legacyDrainAdmission = this.legacy.captureAdmittedInboundForDrain?.(); }
+    catch { this.legacyDrainAdmission = undefined; } // Missing proof never grants admission.
     return this.runOperation(async () => { try {
       const result = await this.legacy.prepareMigrationStop(input);
       this.stoppedForSwitch = result.safeToSwitch && result.drained && result.stopped;
@@ -127,7 +165,7 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
     } finally {
       // A failed/uncertain stop also blocks restart. Never revive a quiesced legacy driver.
       this.blockRoute();
-    } });
+    } }, true);
   }
   /** First setup/recovery must prove the old runtime absent independently. Blocking
    * survives verification failure and does not itself constitute stop proof. */

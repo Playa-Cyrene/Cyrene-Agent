@@ -126,8 +126,10 @@ function registerAdapters(options: InitializeChannelsOptions): void {
 
   qqAdapter = new NapCatAdapter(broadcastChannelsStatus);
   const lifetime = channelsLifetime.signal;
-  const router = new QqRoutingAdapter(qqAdapter, options.qqStartupMode === "blocked" ? "blocked" : getQqStartupMode(app.getPath("userData")),
-    () => { if (!lifetime.aborted && qqRouting === router) broadcastChannelsStatus(); });
+  const userDataPath = app.getPath("userData");
+  const legacyStartupMode = (): "legacy" | "blocked" => options.qqStartupMode === "blocked" ? "blocked" : getQqStartupMode(userDataPath);
+  const router = new QqRoutingAdapter(qqAdapter, legacyStartupMode(),
+    () => { if (!lifetime.aborted && qqRouting === router) broadcastChannelsStatus(); }, legacyStartupMode);
   qqRouting = router;
   // Trusted QQ actions can start a quarantined module before background startAll.
   channelManager.register(router, { bindBeforeStart: true });
@@ -222,6 +224,7 @@ function registerChannelsIpc(
       // During the confirmed handoff the old route may still be serving its
       // existing listener. Do not persist settings that ordinary restart must skip.
       if (qqRouting.shouldPreserveForSettingsRestart()) throw new Error(CHANNEL_RESTART_ERROR.qqBusy);
+      if (qqRouting.isLegacyStartBlocked()) throw new Error(CHANNEL_RESTART_ERROR.qqManaged);
     }
     saveChannelsSettings(patch as Parameters<typeof saveChannelsSettings>[0]);
     reloadDispatcherSettings();
@@ -258,6 +261,7 @@ function registerChannelsIpc(
     broadcastChannelsStatus();
     if (requiredTarget === "qq") {
       if (qqSkipped) return { ok: false, error: qqSkipped };
+      if (qqRouting?.isLegacyStartBlocked()) return { ok: false, error: CHANNEL_RESTART_ERROR.qqManaged };
       if (!restarted.has("qq")) return { ok: false, error: CHANNEL_RESTART_ERROR.qqNotApplied };
     }
     return { ok: true };
