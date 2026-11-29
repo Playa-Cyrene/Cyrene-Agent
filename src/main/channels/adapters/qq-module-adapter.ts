@@ -22,10 +22,12 @@ export class QqModuleAdapter implements ChannelAdapter {
   }
   getStatus(): ChannelStatus {
     const state = this.manager.getState();
-    const phase = state.phase === "running" ? "running"
-      : ["starting", "waiting-backend", "draining"].includes(state.phase) ? "starting"
-        : ["module-missing", "config-missing"].includes(state.phase) ? "config_missing"
-          : ["disabled", "stopped"].includes(state.phase) ? "offline" : "error";
-    return { enabled: state.enabled, phase, message: `QQ_MODULE_${state.phase.toUpperCase().replaceAll("-", "_")}` };
+    // A connected but quarantined candidate is not yet an active QQ channel.
+    const visiblePhase = state.phase === "running" && !this.manager.getActiveMigrationIdentity() ? "starting" : state.phase;
+    const phase = visiblePhase === "running" ? "running"
+      : ["starting", "waiting-backend", "draining"].includes(visiblePhase) ? "starting"
+        : ["module-missing", "config-missing"].includes(visiblePhase) ? "config_missing"
+          : ["disabled", "stopped"].includes(visiblePhase) ? "offline" : "error";
+    return { enabled: state.enabled, phase, message: `QQ_MODULE_${visiblePhase.toUpperCase().replaceAll("-", "_")}` };
   }
 }

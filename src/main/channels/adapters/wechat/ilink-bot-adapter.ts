@@ -81,6 +81,12 @@ const CAPABILITY: ChannelCapability = {
 // Adapter
 // ─────────────────────────────────────────────────────────────────────────────
 
+function sameConnection(active: Credentials | null, confirmed: Credentials): boolean {
+  return active !== null && active.botToken === confirmed.botToken &&
+    active.ilinkBotId === confirmed.ilinkBotId && active.baseUrl === confirmed.baseUrl &&
+    active.ilinkUserId === confirmed.ilinkUserId;
+}
+
 export class ILinkBotAdapter implements ChannelAdapter {
   readonly id: ChannelId = "wechat";
   readonly displayName = "微信";
@@ -89,6 +95,7 @@ export class ILinkBotAdapter implements ChannelAdapter {
   /** 由 ChannelManager.setDispatcher 注入 */
   onMessage: MessageHandler | null = null;
 
+  private connectionChange: Promise<void> = Promise.resolve();
   private client: ILinkClient | null = null;
   private pollAbort: AbortController | null = null;
   private pollLoopPromise: Promise<void> | null = null;
@@ -111,7 +118,35 @@ export class ILinkBotAdapter implements ChannelAdapter {
 
   // ── ChannelAdapter ────────────────────────────────────────────────────────
 
-  async start(): Promise<void> {
+  private changeConnection(change: () => Promise<void>): Promise<void> {
+    const next = this.connectionChange.then(change);
+    this.connectionChange = next.catch(() => {});
+    return next;
+  }
+
+  start(): Promise<void> {
+    return this.changeConnection(() => this.startPolling());
+  }
+
+  stop(): Promise<void> {
+    return this.changeConnection(() => this.stopPolling());
+  }
+
+  restart(confirmed?: Credentials): Promise<void> {
+    return this.changeConnection(async () => {
+      if (confirmed) {
+        // 注销或另一账号可能在等待管理器期间完成。
+        if (!sameConnection(await loadCredentials(), confirmed)) return;
+        // 首次单渠道启动可能已使用本次扫码凭证。
+        if (this.status.phase === "running" && sameConnection(this.currentCredentials, confirmed)) return;
+      }
+      await this.stopPolling();
+      await this.startPolling();
+    });
+  }
+
+  private async startPolling(): Promise<void> {
+    if (this.status.phase === "running") return;
     this.status = { enabled: true, phase: "starting" };
     logger.info(LogTag.Wechat, "Starting...");
 
@@ -139,7 +174,7 @@ export class ILinkBotAdapter implements ChannelAdapter {
     logger.info(LogTag.Wechat, `Connected as botId=${creds.ilinkBotId}`);
   }
 
-  async stop(): Promise<void> {
+  private async stopPolling(): Promise<void> {
     console.log(LOG_PREFIX, "Stopping...");
     this.pollAbort?.abort();
     if (this.pollLoopPromise) {
@@ -282,12 +317,14 @@ export class ILinkBotAdapter implements ChannelAdapter {
   }
 
   /** 注销（删除凭证文件） */
-  async logout(): Promise<void> {
-    await this.stop();
-    await deleteCredentials();
-    this.currentCredentials = null;
-    this.isLoggedIn = false;
-    this.status = { enabled: false, phase: "offline", message: "已登出" };
+  logout(): Promise<void> {
+    return this.changeConnection(async () => {
+      await this.stopPolling();
+      await deleteCredentials();
+      this.currentCredentials = null;
+      this.isLoggedIn = false;
+      this.status = { enabled: false, phase: "offline", message: "已登出" };
+    });
   }
 
   // ── Internal: poll loop ──────────────────────────────────────────────────

@@ -52,8 +52,24 @@ export class QqModuleManager {
   private migrationQuarantine = false;
   private sequence = Promise.resolve();
   private readonly context = new AsyncLocalStorage<TurnLease>();
+  private readonly stateListeners = new Set<() => void>();
   constructor(private readonly options: QqModuleManagerOptions) {}
   getState(): QqModuleState { return { ...this.state }; }
+  /** Observational only; listener failures cannot interrupt runtime state transitions. */
+  subscribeState(listener: () => void): () => void {
+    this.stateListeners.add(listener);
+    return () => { this.stateListeners.delete(listener); };
+  }
+  private notifyState(): void {
+    for (const listener of this.stateListeners) {
+      try { listener(); } catch { /* status observers do not control the driver */ }
+    }
+  }
+  private setState(next: QqModuleState): void {
+    const previous = this.state;
+    this.state = next;
+    if (next.phase !== previous.phase || next.enabled !== previous.enabled || next.runtimeEpoch !== previous.runtimeEpoch) this.notifyState();
+  }
   getCapabilities(): QqCapabilitySnapshot {
     const cap = this.current?.capabilities ?? NO_CAPABILITIES;
     const media = Boolean(this.options.mediaBroker);
@@ -87,11 +103,12 @@ export class QqModuleManager {
     return gen && !this.migrationQuarantine && gen.accepting && identity
       ? { ...identity, runtimeEpoch: gen.runtime.runtimeEpoch } : null;
   }
-  /** Reverse-WS backends reconnect asynchronously after the old listener closes. */
-  async waitForMigrationIdentity(timeoutMs = 30_000): Promise<{ selfId: string; connectionEpoch: number } | null> {
+  /** Reverse-WS backends reconnect asynchronously after the old listener closes.
+   * Shutdown only interrupts this wait; the coordinator still owns rollback. */
+  async waitForMigrationIdentity(timeoutMs = 30_000, signal?: AbortSignal): Promise<{ selfId: string; connectionEpoch: number } | null> {
     if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) return null;
     const deadline = Date.now() + timeoutMs;
-    while (this.migrationQuarantine) {
+    while (this.migrationQuarantine && !signal?.aborted) {
       const identity = this.getMigrationIdentity();
       if (identity) return identity;
       if (!["starting", "waiting-backend"].includes(this.state.phase) || Date.now() >= deadline) return null;
@@ -104,6 +121,7 @@ export class QqModuleManager {
     if (!this.migrationQuarantine || !gen || !this.getMigrationIdentity()) return false;
     this.migrationQuarantine = false;
     gen.accepting = true;
+    this.notifyState(); // A verified staged connection becomes usable only here.
     return true;
   }
   isStoppedForMigration(): boolean { return !this.current && this.state.phase === "stopped"; }
@@ -115,7 +133,7 @@ export class QqModuleManager {
       if (!this.current) await this.startInternal();
     });
   }
-  private setPhase(phase: QqModulePhase): void { this.state = { ...this.state, phase }; }
+  private setPhase(phase: QqModulePhase): void { this.setState({ ...this.state, phase }); }
   private async startInternal(): Promise<void> {
     if (this.current) {
       if (!this.current.runtime.isClosed) return;
@@ -123,11 +141,10 @@ export class QqModuleManager {
       if (this.current) return;
     }
     const input = this.options.getConfiguration();
-    this.state = { ...this.state, enabled: input !== null };
-    if (input === null) { this.setPhase("disabled"); return; }
-    if (!validateRequestPayload("initialize", input) || !isQqModuleLoopbackHost(input.config.listen.host) || !input.credentials.accessToken.trim()) { this.setPhase("config-missing"); return; }
-    if (!this.options.createTransport) { this.setPhase("module-missing"); return; }
-    this.state = { enabled: true, phase: "starting", runtimeEpoch: this.state.runtimeEpoch + 1 };
+    if (input === null) { this.setState({ ...this.state, enabled: false, phase: "disabled" }); return; }
+    if (!validateRequestPayload("initialize", input) || !isQqModuleLoopbackHost(input.config.listen.host) || !input.credentials.accessToken.trim()) { this.setState({ ...this.state, enabled: true, phase: "config-missing" }); return; }
+    if (!this.options.createTransport) { this.setState({ ...this.state, enabled: true, phase: "module-missing" }); return; }
+    this.setState({ enabled: true, phase: "starting", runtimeEpoch: this.state.runtimeEpoch + 1 });
     let gen: Generation | undefined;
     try {
       // Snapshot host policy before invoking untrusted/async process work.
@@ -160,12 +177,15 @@ export class QqModuleManager {
       if (!agreement.ok) { this.setPhase("incompatible"); runtime.close(); return; }
       const initialized = await runtime.request("initialize", initialize);
       instance.capabilities = initialized.capabilities;
-      const status = await runtime.request("start", {});
-      if (this.current === instance && instance.authorized) {
-        instance.startComplete = true;
-        this.applyStatus(instance, instance.pendingStatus ?? status);
-        instance.pendingStatus = undefined;
-      }
+      await runtime.request("start", {}, undefined, undefined, (status) => {
+        // Authorize only after a validated start reply, but before a following
+        // inbound event in the same IPC batch. An await here loses that event.
+        if (this.current === instance && instance.authorized) {
+          instance.startComplete = true;
+          this.applyStatus(instance, instance.pendingStatus ?? status);
+          instance.pendingStatus = undefined;
+        }
+      });
     } catch {
       if (!["incompatible", "account-mismatch", "crashed"].includes(this.state.phase)) this.setPhase("failed");
       gen?.runtime.close();
@@ -382,7 +402,7 @@ export class QqModuleManager {
 
   private async stopInternal(): Promise<void> {
     const gen = this.current;
-    if (!gen) { this.state = { ...this.state, enabled: false, phase: "stopped" }; return; }
+    if (!gen) { this.setState({ ...this.state, enabled: false, phase: "stopped" }); return; }
     gen.accepting = false; gen.mediaEpoch++; gen.mediaAbort.abort();
     this.setPhase("draining");
     // One overall deadline covers quiesce, active turns/sends and graceful stop.
@@ -411,10 +431,10 @@ export class QqModuleManager {
     gen.authorized = false;
     const exited = await gen.runtime.close();
     if ((!exited && !gen.runtime.hasExited) || gen.mediaPreparations.size > 0 || this.options.mediaBroker?.hasPendingCleanup) {
-      this.state = { ...this.state, enabled: false, phase: "failed" };
+      this.setState({ ...this.state, enabled: false, phase: "failed" });
       return;
     }
     if (this.current === gen) this.current = undefined;
-    this.state = { ...this.state, enabled: false, phase: "stopped" };
+    this.setState({ ...this.state, enabled: false, phase: "stopped" });
   }
 }
