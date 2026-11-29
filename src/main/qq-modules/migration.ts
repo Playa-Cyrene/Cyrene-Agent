@@ -63,11 +63,12 @@ export class QqMigrationCoordinator {
     if (!account) migrationFail("confirmed-live-account-required");
     const identity = { selfId: account.accountId, connectionEpoch: account.connectionEpoch };
     const plan = buildQqMigrationPlan(this.options.readLegacySettings(), identity, this.options.interfaces);
-    if (plan.credentialKind !== "none" && !this.options.secureStorage.isSecureAvailable()) migrationFail("secure-storage-unavailable");
+    if (plan.credentialKind === "none") migrationFail("credential-required");
+    if (!this.options.secureStorage.isSecureAvailable()) migrationFail("secure-storage-unavailable");
     const id = randomUUID();
     this.preview = { id, packageId, plan };
     return { previewId: id, channelId: "qq", accountId: identity.selfId, targetPackageId: packageId,
-      config: structuredClone(plan.config), credentialAction: plan.credentialKind === "none" ? "none" : "host-decrypt-in-memory",
+      config: structuredClone(plan.config), credentialAction: "host-decrypt-in-memory",
       legacyCredentialProtection: plan.credentialKind, preserved: ["settings", "history", "bindings"],
       rollback: "original-data-unchanged-legacy-runtime-not-guaranteed" };
   }

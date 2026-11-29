@@ -361,3 +361,15 @@ it("holds preview consent and blocks confirm/cancel/close during read-only diagn
  await click(button("明确确认"));
  expect(action).toHaveBeenLastCalledWith({ action: "confirm-install", operationId: "diagnostics-preview", userConfirmed: true });
 });
+
+it("shows the localized token requirement for a refused migration preview without offering confirmation", async () => {
+  const action = vi.fn().mockResolvedValueOnce({ ok: true, state: "ready", canMigrate: true, canConfigure: false })
+    .mockResolvedValueOnce({ ok: false, error: "credential-required" })
+    .mockResolvedValueOnce({ ok: true, state: "ready", canMigrate: true, canConfigure: false });
+  await configured(action);
+  await click(button("预览迁移原账号"));
+  expect(document.body.textContent).toContain("当前已保存的 Token 缺失或仅含空白");
+  expect(button("明确确认")).toBeUndefined();
+  expect(button("预览迁移原账号").disabled).toBe(false);
+  expect(action.mock.calls.map(([command]) => command.action)).toEqual(["status", "preview-migration", "status"]);
+});

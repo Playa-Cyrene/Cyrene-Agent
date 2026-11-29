@@ -115,7 +115,7 @@ describe("QQ legacy credential boundary", () => {
 });
 
 describe("QQ migration coordinator and recovery", () => {
-  it.each([undefined, "", "  ", "\t\u00a0", "plain:", "plain:  ", "enc:YWJj", "obf:Iw=="])("rejects absent/decoded blank credentials before stopping or persisting intent: %s", async (accessToken) => {
+  it.each(["enc:YWJj", "obf:Iw=="])("rejects decoded blank credentials at confirmation before stopping or persisting intent: %s", async (accessToken) => {
     const s = setup();
     // Obfuscate actual whitespace with the original machine key, not an envelope sentinel.
     if (accessToken?.startsWith("obf:")) {
@@ -140,6 +140,18 @@ describe("QQ migration coordinator and recovery", () => {
     expect(s.peer.messages.find((m) => m.method === "initialize")?.payload).toMatchObject({ credentials: { accessToken: "  test-only-secret  " } });
     expect(readFileSync(s.path)).toEqual(before);
   });
+  it.each([undefined, "", "   ", "\t\u00a0", "plain:", "plain:  "])("refuses a known missing legacy credential at preview (%j)", accessToken => {
+    const s = setup();
+    writeFileSync(s.path, settings({ accessToken }));
+    const before = [s.path, s.history, s.binding].map((file) => readFileSync(file));
+    expect(() => s.preview()).toThrow("credential-required");
+    expect(s.legacy.prepareMigrationStop).not.toHaveBeenCalled();
+    expect(s.options.secureStorage.decryptString).not.toHaveBeenCalled();
+    expect(s.options.createModule).not.toHaveBeenCalled();
+    expect(s.store.read()).toBeNull();
+    expect([s.path, s.history, s.binding].map((file) => readFileSync(file))).toEqual(before);
+  });
+
   it("preview is read-only and redacts credentials; cancellation makes no changes", () => {
     const s = setup(); writeFileSync(s.path, settings({ accessToken: "plain:test-only-secret" }));
     const before = readFileSync(s.path); const preview = s.preview();

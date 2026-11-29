@@ -65,6 +65,7 @@ function fixture(backendReconnectTimeoutMs = 100) {
     original, readSettings: () => settings,
     changeUnrelatedSettings: (value: number) => { const parsed = JSON.parse(settings.toString()); settings = Buffer.from(JSON.stringify({ ...parsed, feishu: { enabled: true, appId: `other-${value}` } }, null, 2)); },
     changeCredential: () => { const parsed = JSON.parse(settings.toString()); parsed.qq.accessToken = "plain:synthetic-changed"; settings = Buffer.from(JSON.stringify(parsed)); },
+    setStoredCredential: (token: string | undefined) => { const parsed = JSON.parse(settings.toString()); parsed.qq.accessToken = token; settings = Buffer.from(JSON.stringify(parsed)); },
     changeSettings: () => { settings = Buffer.from(settings.toString().replace("6200", "6201")); }, expire: () => { verificationNow = 3000; }, lose: () => { held = false; }, deny: () => { approved = false; } };
 }
 it("previews without touching secrets or stopping; confirms actual migration and preserves legacy source", async () => {
@@ -222,4 +223,45 @@ it("still refuses a changed actual QQ credential during the confirmed lifecycle"
   expect(s.createTransport).not.toHaveBeenCalled();
   expect(s.options.router.getDriver()).toBe("blocked");
   expect(JSON.parse(readFileSync(join(s.root, "qq-module-migration/state.json"), "utf8")).phase).toBe("rolled-back");
+});
+
+it.each([undefined, "", "  ", "plain:", "plain:  "])("returns a bounded missing-credential preview error without writing or stopping legacy (%j)", async token => {
+  const s = fixture();
+  s.setStoredCredential(token);
+  const before = Buffer.from(s.readSettings());
+  const install = s.extract(await s.gateway.execute({ action: "preview-install" }, s.owner));
+  expect(await s.gateway.execute({ action: "confirm-install", operationId: install.operationId, userConfirmed: true }, s.owner)).toEqual({ ok: true, state: "installed" });
+  expect(await s.gateway.execute({ action: "preview-migration" }, s.owner)).toEqual({ ok: false, error: "credential-required" });
+  expect(s.readSettings()).toEqual(before);
+  expect(s.secure.decryptString).not.toHaveBeenCalled(); expect(s.secure.encryptString).not.toHaveBeenCalled();
+  expect(s.legacy.prepareMigrationStop).not.toHaveBeenCalled(); expect(s.createTransport).not.toHaveBeenCalled();
+  for (const sidecar of ["qq-module-adoption", "qq-module-migration", "qq-module-credentials", "qq-module-driver-ownership"]) expect(existsSync(join(s.root, sidecar))).toBe(false);
+  expect(await s.gateway.execute({ action: "status" }, s.owner)).toMatchObject({ ok: true, state: "ready" });
+});
+
+it("a one-time legacy plaintext envelope upgrade requires fresh preview, never silently rebinding old consent", async () => {
+  const s = fixture();
+  s.setStoredCredential("plain:synthetic-upgrade-secret");
+  const stale = await s.preview();
+  // The ordinary settings save upgraded the wrapper without changing the token.
+  const wrapped = s.secure.encryptString("synthetic-upgrade-secret");
+  s.setStoredCredential(`enc:${wrapped.toString("base64")}`);
+  s.secure.encryptString.mockClear(); s.secure.decryptString.mockClear();
+  expect((await s.confirm(stale)).ok).toBe(false);
+  expect(s.legacy.prepareMigrationStop).not.toHaveBeenCalled(); expect(s.createTransport).not.toHaveBeenCalled();
+  expect(s.secure.decryptString).not.toHaveBeenCalled(); expect(s.secure.encryptString).not.toHaveBeenCalled();
+  expect(existsSync(join(s.root, "qq-module-migration"))).toBe(false);
+  const fresh = s.extract(await s.gateway.execute({ action: "preview-migration" }, s.owner));
+  expect(fresh.operationId).not.toBe(stale.operationId);
+  expect(await s.confirm(fresh)).toEqual({ ok: true, state: "committed" });
+});
+
+it("keeps encrypted credentials opaque at preview and reports a blank decrypted token at strict confirmation", async () => {
+  const s = fixture();
+  const preview = await s.preview();
+  expect(s.secure.decryptString).not.toHaveBeenCalled();
+  s.secure.decryptString.mockReturnValueOnce("   ");
+  expect(await s.confirm(preview)).toEqual({ ok: false, error: "credential-required" });
+  expect(s.legacy.prepareMigrationStop).not.toHaveBeenCalled(); expect(s.createTransport).not.toHaveBeenCalled();
+  expect(existsSync(join(s.root, "qq-module-migration"))).toBe(false);
 });

@@ -67,8 +67,12 @@ export function buildQqMigrationPlan(bytes: Uint8Array, identity: QqLegacyIdenti
     allowedGroupIds: legacy.allowedGroupIds ?? [], groupRequireMention: true };
   if (!validateRuntimeConfig(config)) migrationFail("unsupported-legacy-settings");
   const token = legacy.accessToken ?? "";
-  return { schemaVersion: 1, channelId: "qq", config, sourceDigest: digestLegacyQq(legacy), identity: { ...identity },
-    credentialKind: !token ? "none" : token.startsWith("enc:") ? "encrypted" : token.startsWith("obf:") ? "obfuscated" : "plaintext" };
+  // An absent, blank or explicit plaintext wrapper with no token is known
+  // unusable without decrypting anything. Opaque envelopes are still only
+  // opened and fully validated in the confirmation path.
+  const credentialKind = token.startsWith("enc:") ? "encrypted" : token.startsWith("obf:") ? "obfuscated"
+    : (token.startsWith("plain:") ? token.slice(6) : token).trim() ? "plaintext" : "none";
+  return { schemaVersion: 1, channelId: "qq", config, sourceDigest: digestLegacyQq(legacy), identity: { ...identity }, credentialKind };
 }
 /** Reads the original credential only after confirmation. Never returns a stored enc:/obf:
  * envelope as a token, never uses the legacy loader's empty-string error fallback. */

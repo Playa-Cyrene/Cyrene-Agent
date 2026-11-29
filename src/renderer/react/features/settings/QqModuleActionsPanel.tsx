@@ -73,7 +73,7 @@ export function QqModuleActionsPanel({ action, onBusy, onReady }: {
       const r = await invoke(command);
       if (!alive.current || gen !== generation.current) { if (r.ok && "preview" in r) cancelQuietly(r); return; }
       if (!r.ok) {
-        setResult(r.error === "recovery-required" ? "recovery-required" : "failed");
+        setResult(r.error === "recovery-required" || r.error === "credential-required" ? r.error : "failed");
         if (r.error === "unauthorized") { setReady(false); onReady(false); }
         else refreshStatus(gen, false);
         return;
@@ -108,7 +108,7 @@ export function QqModuleActionsPanel({ action, onBusy, onReady }: {
   if (editingAction === action) return <QqModuleConfigurationEditor action={action} onBusy={onBusy} onClose={closeEditor} onSaved={() => setResult("configuration-saved")} />;
   return <div aria-label={t(`${key}.title`)}>
     <p>{t(`${key}.separation`)}</p>
-    {result && <Alert role="status" type={result === "committed" || result === "installed" ? "success" : "warning"} title={t(`${key}.${["installed", "committed", "cancelled", "rolled-back", "recovery-required", "disabled", "configuration-saved"].includes(result) ? result : "failed"}`)} />}
+    {result && <Alert role="status" type={result === "committed" || result === "installed" ? "success" : "warning"} title={result === "credential-required" ? t("settingsPage.channels.qqModule.tokenRequired") : t(`${key}.${["installed", "committed", "cancelled", "rolled-back", "recovery-required", "disabled", "configuration-saved"].includes(result) ? result : "failed"}`)} />}
     <QqModuleDiagnosticsPanel action={invoke} disabled={busy || loading} onBusy={value => { locked.current = value; setBusy(value); onBusy(value); }} />
     {preview ? <>
       <p>{t(`${key}.${preview.state}`)} {preview.preview.version ?? ""}</p>

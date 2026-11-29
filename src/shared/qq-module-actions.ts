@@ -17,7 +17,7 @@ export type QqModuleActionCommand =
   | { action: "preview-reconfigure" }
   | { action: "confirm-reconfigure"; operationId: string; accountId: string; userConfirmed: true }
   | { action: "cancel"; operationId: string };
-export type QqModuleActionError = "unconfigured" | "unauthorized" | "busy" | "invalid" | "stale" | "operation-failed" | "recovery-required";
+export type QqModuleActionError = "unconfigured" | "unauthorized" | "busy" | "invalid" | "stale" | "operation-failed" | "recovery-required" | "credential-required";
 export type QqModuleConfigurationChange = "allowlist" | "enabled" | "account" | "credential" | "listen" | "configuration";
 export interface QqModuleActionPreview {
   operationId: string; packageId: string; accountId?: string; version?: string;

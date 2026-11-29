@@ -152,18 +152,51 @@ describe("channels/settings-store", () => {
     expect(loadChannelsSettings().qq.accessToken).toBe("synthetic-only");
   });
 
-  it("preserves sparse legacy QQ fields during unrelated saves, but still applies explicit QQ edits", () => {
+  it.each(["synthetic-only", "plain:synthetic-only", "plain:enc:literal-token"])("upgrades a legacy plaintext fixture on an unrelated save without normalizing sparse QQ fields (%s)", stored => {
+    const file = path.join(os.tmpdir(), "channels-settings.json");
+    const qq = { enabled: true, listenMode: "loopback", accessToken: stored };
+    fs.writeFileSync(file, JSON.stringify({ qq }), "utf8");
+    const originalDigest = qqMigrationDigest(fs.readFileSync(file));
+    const runtime = saveChannelsSettings({ mirrorToDesktop: false });
+    const after = JSON.parse(fs.readFileSync(file, "utf8")).qq;
+    expect(after).toEqual({ ...qq, accessToken: expect.stringMatching(/^enc:/) });
+    expect(encryptCalls).toBe(1);
+    const plaintext = stored.startsWith("plain:") ? stored.slice(6) : stored;
+    expect(runtime.qq.accessToken).toBe(plaintext);
+    expect(loadChannelsSettings().qq.accessToken).toBe(plaintext);
+    const upgradedDigest = qqMigrationDigest(fs.readFileSync(file));
+    expect(upgradedDigest).not.toBe(originalDigest); // an old exact-envelope preview must be refreshed
+    saveChannelsSettings({ inboundPort: 3200 });
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).qq).toEqual(after);
+    expect(qqMigrationDigest(fs.readFileSync(file))).toBe(upgradedDigest);
+    expect(encryptCalls).toBe(1);
+    // An actual QQ setting edit still goes through the usual save path.
+    saveChannelsSettings({ qq: { ...runtime.qq, port: 6201, accessToken: "synthetic-new-token" } });
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).qq.port).toBe(6201);
+    expect(qqMigrationDigest(fs.readFileSync(file))).not.toBe(upgradedDigest);
+  });
+
+  it.each(["qq-module-migration", "qq-module-adoption"])("preserves an admitted legacy credential envelope while durable %s evidence exists", marker => {
     const file = path.join(os.tmpdir(), "channels-settings.json");
     const qq = { enabled: true, listenMode: "loopback", accessToken: "plain:synthetic-only" };
     fs.writeFileSync(file, JSON.stringify({ qq }), "utf8");
-    const digest = qqMigrationDigest(fs.readFileSync(file));
-    saveChannelsSettings({ mirrorToDesktop: false });
+    const digest = qqMigrationDigest(fs.readFileSync(file)), root = path.join(os.tmpdir(), marker);
+    fs.mkdirSync(root); // synthetic marker; do not overwrite any existing directory
+    try {
+      const saved = saveChannelsSettings({ feishu: { enabled: false }, inboundPort: 3200 });
+      expect(JSON.parse(fs.readFileSync(file, "utf8")).qq).toEqual(qq);
+      expect(qqMigrationDigest(fs.readFileSync(file))).toBe(digest);
+      expect(saved.qq.accessToken).toBe("synthetic-only");
+      expect(encryptCalls).toBe(0);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it.each(["", "   ", "plain:", "plain:  "])("does not turn a known missing token into an opaque envelope (%j)", accessToken => {
+    const file = path.join(os.tmpdir(), "channels-settings.json");
+    const qq = { enabled: true, listenMode: "loopback", accessToken };
+    fs.writeFileSync(file, JSON.stringify({ qq }), "utf8");
+    saveChannelsSettings({ inboundPort: 3200 });
     expect(JSON.parse(fs.readFileSync(file, "utf8")).qq).toEqual(qq);
-    expect(qqMigrationDigest(fs.readFileSync(file))).toBe(digest);
-    const runtime = loadChannelsSettings();
-    expect(runtime.qq.port).toBe(6200);
-    saveChannelsSettings({ qq: { ...runtime.qq, port: 6201 } });
-    expect(JSON.parse(fs.readFileSync(file, "utf8")).qq.port).toBe(6201);
-    expect(qqMigrationDigest(fs.readFileSync(file))).not.toBe(digest);
+    expect(encryptCalls).toBe(0);
   });
 });

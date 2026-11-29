@@ -33,7 +33,7 @@ shutdown 先停止新请求并通知已确认操作取消后端身份等待，�
 
 `legacyUpgrade` 是 MAIN-only 组合，包含只读旧 settings reader 和 adoption 的精确 context、reviewed policy、exclusive historical scope provider。不接受 renderer 路径、版本白名单、信任根、token 或历史证明。
 
-1. preview 只读取旧设置和已验证的当前账号/连接 epoch，绑定旧 host、新 host、模块 manifest SHA256、scope/session 及 settings digest。包 ID 必须与 context 的 module SHA256 对应。不会读出 token、冻结、停机或写 sidecar。
+1. preview 只读取旧设置和已验证的当前账号/连接 epoch，绑定旧 host、新 host、模块 manifest SHA256、scope/session 及 settings digest。包 ID 必须与 context 的 module SHA256 对应。缺失、空白或空的明文包装 Token 在预览阶段直接提示原 QQ 与后端先设置一致 Token；不读取出封装的 token、不冻结、不停机、不写 sidecar。
 2. 明确账号确认后，先只读复核当前已选包及签名期限/信任、绑定的旧设置、账号/连接 epoch 和监听配置。包过期或预检拒绝时不写生命周期标记、凭据或提案，不停止旧驱动，可以安装新的有效包后重新预览。通过预检后在迁移锁内先持久化固定 `qq-module-adoption` 的意图，再写入新的凭据 envelope 和对应配置提案。已有新凭据或提案拒绝覆盖。旧 settings/history/bindings 保持不变。
 3. 通用迁移协调器持久化 migration prepared，再调用受控 adoption wrapper。经审查的外部 scope 被冻结并证明历史未纳管 driver 缺席；同一个实际 router 完成 legacy listener close 与工作 drain，随后取得 ownership epoch 和一次性启动 grant。停收时 router 仅允许此前由 NapCat 实际准入、仍持有原连接上下文的在途入站继续完成引用/附件解析及分发；新入站及主动发送保持拒绝。旧停收超时、失联、关闭或 route 代次变化均撤销该权限。
 4. 已验证包以隔离消息接收状态启动，核验实际账号与连接；在保存 selected 前重查旧 QQ source、新提案/凭据代次、外部 lease 和已安装包的完整性/期限/信任。保存 selected 后才激活。
@@ -50,4 +50,4 @@ shutdown 先停止新请求并通知已确认操作取消后端身份等待，�
 
 `production-upgrade.test.ts` 覆盖真实 store/router/manager 的显式迁移组合，旧凭据为随机 AES 合成 fixture、模块边界为 FakeTransport；不能声称 Windows DPAPI 或真实历史进程证明已通过。`adoption-legacy-integration.test.ts` 另外覆盖真实 loopback listener 和合成 OneBot 的 current-host drain。
 
-迁移 source digest 只绑定严格校验后的原 QQ 字段及其保存的凭据封装，忽略其他渠道和 JSON 属性顺序，不解密或记录原凭据。其他渠道或全局设置的保存保留 QQ 原有序列化字段和凭据封装（不顺便规范化或重新加密）。旧的全文件 digest 仍作为历史记录读取，不作为新事务凭据或重放授权；所选原始配置及原有恢复门槛不变。实际 QQ 字段或凭据发生变化必须按原流程拒绝/回滚。
+迁移 source digest 只绑定严格校验后的原 QQ 字段及其保存的凭据封装，忽略其他渠道和 JSON 属性顺序，不解密或记录原凭据。其他渠道或全局设置的保存保留 QQ 原有序列化字段及已有 enc/obf 封装（不顺便规范化或重复加密）。普通 legacy 模式下，旧裸明文或 plain: Token 仍按现有 safeStorage 优先策略一次性升级封装；此变化不得静默替换已打开预览的精确绑定，确认必须拒绝旧预览、重新预览后才能继续。一旦存在持久生命周期证据，即保留原始凭据封装，不在已确认迁移期间或故障后改写旧源。旧的全文件 digest 仍作为历史记录读取，不作为新事务凭据或重放授权；所选原始配置及原有恢复门槛不变。实际 QQ 字段或凭据发生变化必须按原流程拒绝/回滚。

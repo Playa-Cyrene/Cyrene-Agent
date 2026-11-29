@@ -8,7 +8,7 @@ import { QqInstallationController } from "./installation-controller";
 import { QqPackageStore } from "./package-store";
 import type { QqPackageVerificationContext, QqSignedPackage } from "./package-verifier";
 import { QqMigrationCoordinator, type QqMigrationLegacyPort } from "./migration";
-import type { QqMigrationPlan, QqMigrationSecretStorage } from "./migration-plan";
+import { QqMigrationError, type QqMigrationPlan, type QqMigrationSecretStorage } from "./migration-plan";
 import { QqMigrationStore } from "./migration-store";
 import { QqFirstSetupCoordinator } from "./first-setup";
 import { QqAdoptionIntentStore } from "./adoption-intent";
@@ -189,15 +189,27 @@ export class QqModuleHostService {
         return { ok: true, state: "installed" };
       }
       case "preview-migration": {
-        const preview = this.installation.previewMigration();
-        this.pending = { kind: "migration", id: preview.previewId };
-        return { ok: true, state: "preview-migration", preview: { operationId: preview.previewId, packageId: preview.targetPackageId, accountId: preview.accountId } };
+        try {
+          const preview = this.installation.previewMigration();
+          this.pending = { kind: "migration", id: preview.previewId };
+          return { ok: true, state: "preview-migration", preview: { operationId: preview.previewId, packageId: preview.targetPackageId, accountId: preview.accountId } };
+        } catch (error) {
+          // Only the bounded, known absent-credential condition is exposed;
+          // underlying decryption errors and source details stay host-local.
+          if (error instanceof QqMigrationError && error.code === "credential-required") return { ok: false, error: "credential-required" };
+          throw error;
+        }
       }
       case "confirm-migration": {
         if (this.pending?.kind !== "migration" || this.pending.id !== command.operationId) return { ok: false, error: "stale" };
         this.pending = undefined;
-        const result = await this.installation.confirmMigration({ previewId: command.operationId, accountId: command.accountId, userConfirmed: command.userConfirmed });
-        return { ok: true, state: result.outcome };
+        try {
+          const result = await this.installation.confirmMigration({ previewId: command.operationId, accountId: command.accountId, userConfirmed: command.userConfirmed });
+          return { ok: true, state: result.outcome };
+        } catch (error) {
+          if (error instanceof QqMigrationError && error.code === "credential-required") return { ok: false, error: "credential-required" };
+          throw error;
+        }
       }
       case "preview-setup": {
         const selected = this.packages.getSelected();

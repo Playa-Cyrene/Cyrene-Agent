@@ -22,6 +22,7 @@ import * as path from "path";
 import { app, safeStorage } from "electron";
 import type { ChannelId } from "./types";
 import { normalizeQqListenMode, type QqListenMode } from "../../shared/qq-listen";
+import { getQqStartupMode } from "../qq-modules/startup-recovery";
 
 /** safeStorage 加密后的前缀。读取时遇到这个前缀就解密 */
 const ENC_PREFIX = "enc:";
@@ -385,10 +386,11 @@ export function loadChannelsSettings(): ChannelsSettings {
 }
 
 export function saveChannelsSettings(patch: Partial<ChannelsSettings>): ChannelsSettings {
-  // A save for other channels/global settings must not normalize/re-encrypt the
-  // legacy QQ source behind an open migration preview or a confirmed transaction.
-  // Preserve its existing serialized fields (including the original credential
-  // envelope) without requiring or implying a QQ write.
+  // Unrelated saves must retain the raw QQ fields and existing encrypted
+  // credential envelope. In ordinary legacy mode, keep the existing one-time
+  // upgrade of plaintext credentials; a new protected migration preview is
+  // needed if this changes the exact stored source. Once durable lifecycle
+  // evidence exists, never rewrite that source behind the transaction.
   let storedQq: { value: unknown } | undefined;
   if (!Object.prototype.hasOwnProperty.call(patch, "qq")) {
     try {
@@ -397,6 +399,19 @@ export function saveChannelsSettings(patch: Partial<ChannelsSettings>): Channels
         storedQq = { value: (raw as Record<string, unknown>).qq };
       }
     } catch { /* loadChannelsSettings retains its existing defaults/error policy */ }
+    if (storedQq && storedQq.value && typeof storedQq.value === "object" && !Array.isArray(storedQq.value)) {
+      const rawQq = storedQq.value as Record<string, unknown>;
+      const token = rawQq.accessToken;
+      if (typeof token === "string" && !token.startsWith(ENC_PREFIX) && !token.startsWith(OBF_PREFIX)) {
+        const plaintext = token.startsWith(PLAIN_PREFIX) ? token.slice(PLAIN_PREFIX.length) : token;
+        // No mutation of an admitted migration source, including incomplete or
+        // unreadable lifecycle evidence. The coordinator writes intent before
+        // yielding for drain/proof, so unrelated saves during it remain valid.
+        if (plaintext.trim() && getQqStartupMode(app.getPath("userData")) === "legacy") {
+          storedQq = { value: { ...rawQq, accessToken: encryptField(plaintext) } };
+        }
+      }
+    }
   }
   const existing = loadChannelsSettings();
   const merged: Partial<ChannelsSettings> = { ...existing, ...patch };

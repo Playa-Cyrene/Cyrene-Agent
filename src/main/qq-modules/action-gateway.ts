@@ -15,7 +15,7 @@ const revision = (v: unknown) => v === null || (Number.isSafeInteger(v) && (v as
 const configuration = (v: unknown) => validateRuntimeConfig(v) && account(v.expectedSelfId)
   && v.allowedPrivateUserIds.every(account) && v.allowedGroupIds.every(account) && isQqModuleLoopbackHost(v.listen.host);
 const configurationChanges = ["allowlist", "enabled", "account", "credential", "listen", "configuration"] as const;
-const actionErrors: readonly QqModuleActionError[] = ["unconfigured", "unauthorized", "busy", "invalid", "stale", "operation-failed", "recovery-required"];
+const actionErrors: readonly QqModuleActionError[] = ["unconfigured", "unauthorized", "busy", "invalid", "stale", "operation-failed", "recovery-required", "credential-required"];
 const failure = (error: QqModuleActionError): QqModuleActionResult => ({ ok: false, error });
 function command(value: unknown): QqModuleActionCommand | null {
   if (!value || typeof value !== "object") return null;
