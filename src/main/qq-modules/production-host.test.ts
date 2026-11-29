@@ -69,6 +69,60 @@ it("saves only nonsecret proposals and requires a matching secure credential wit
   expect(readFileSync(join(qqConfigurationProposalDirectory(s.root), "state.json"), "utf8")).not.toContain("synthetic-only");
   expect(await s.gateway.execute({ action: "propose-configuration", expectedRevision: null, config: configuration().config, enabled: true }, s.owner)).toEqual({ ok: false, error: "stale" });
 });
+it.each([false, true])("can retry a completed first-setup rollback through explicit confirmation (restart=%s)", async restart => {
+  const s = fixture();
+  s.seed();
+  expect(await s.gateway.execute({ action: "status" }, s.owner)).toEqual({ ok: true, state: "ready", canMigrate: false, canConfigure: true });
+  expect((await s.gateway.execute({ action: "propose-configuration", expectedRevision: null, config: configuration().config, enabled: true }, s.owner)).ok).toBe(true);
+  const install = s.extract(await s.gateway.execute({ action: "preview-install" }, s.owner));
+  expect(await s.gateway.execute({ action: "confirm-install", operationId: install.operationId, userConfirmed: true }, s.owner)).toEqual({ ok: true, state: "installed" });
+  const original = s.createTransport.getMockImplementation()!;
+  s.createTransport.mockImplementationOnce(() => {
+    const peer = original(), normal = peer.behavior;
+    peer.behavior = request => request.method === "start" ? peer.reply(request, { phase: "running", selfId: "999", connectionEpoch: 1 }) : normal(request);
+    return peer;
+  });
+  const first = s.extract(await s.gateway.execute({ action: "preview-setup", accountId: "10000" }, s.owner));
+  expect(await s.gateway.execute({ action: "confirm-setup", operationId: first.operationId, accountId: "10000", userConfirmed: true }, s.owner)).toEqual({ ok: true, state: "rolled-back" });
+  expect(s.peers[0].killed).toBe(true);
+  let gateway = s.gateway;
+  if (restart) {
+    await s.service.shutdown();
+    const next = createQqProductionHost({ ...s.options, router: new QqRoutingAdapter(s.legacy as any, "blocked"), ownership: { scopeId: s.options.ownership.scopeId } })!;
+    services.push(next); gateway = new QqModuleActionGateway(next);
+  }
+  expect(await gateway.execute({ action: "status" }, s.owner)).toEqual({ ok: true, state: "setup-retry" });
+  const retry = s.extract(await gateway.execute({ action: "preview-setup", accountId: "10000" }, s.owner));
+  expect(s.peers).toHaveLength(1);
+  expect(await gateway.execute({ action: "confirm-setup", operationId: retry.operationId, accountId: "10000", userConfirmed: true }, s.owner)).toEqual({ ok: true, state: "committed" });
+  expect(s.peers).toHaveLength(2);
+  expect(s.legacy.start).not.toHaveBeenCalled();
+});
+
+it("recovers the committed port instead of a saved but unapplied draft", async () => {
+  const s = fixture(); await s.activate();
+  const original = configuration().config;
+  const draft = { ...original, listen: { ...original.listen, port: original.listen.port + 1 } };
+  expect((await s.gateway.execute({ action: "propose-configuration", expectedRevision: 1, config: draft, enabled: true }, s.owner)).ok).toBe(true);
+  const preview = s.extract(await s.gateway.execute({ action: "preview-recovery" }, s.owner));
+  expect(preview.configuration).toEqual(original);
+  expect(await s.gateway.execute({ action: "confirm-recovery", operationId: preview.operationId, accountId: "10000", userConfirmed: true }, s.owner)).toEqual({ ok: true, state: "committed" });
+  expect(s.proposals.read()?.config.listen.port).toBe(draft.listen.port);
+  const next = s.extract(await s.gateway.execute({ action: "preview-reconfigure" }, s.owner));
+  expect(next.configuration?.listen.port).toBe(draft.listen.port);
+  const originalFactory = s.createTransport.getMockImplementation()!;
+  s.createTransport.mockImplementationOnce(() => {
+    const peer = originalFactory(), normal = peer.behavior;
+    peer.behavior = request => request.method === "start" ? peer.reply(request, { phase: "running", selfId: "999", connectionEpoch: 1 }) : normal(request);
+    return peer;
+  });
+  expect(await s.gateway.execute({ action: "confirm-reconfigure", operationId: next.operationId, accountId: "10000", userConfirmed: true }, s.owner)).toEqual({ ok: true, state: "rolled-back" });
+  const again = s.extract(await s.gateway.execute({ action: "preview-recovery" }, s.owner));
+  expect(again.configuration).toEqual(original);
+  expect(await s.gateway.execute({ action: "confirm-recovery", operationId: again.operationId, accountId: "10000", userConfirmed: true }, s.owner)).toEqual({ ok: true, state: "committed" });
+  expect(s.proposals.read()?.config.listen.port).toBe(draft.listen.port);
+});
+
 it("uses durable ownership and actual exit proof for setup/reconfigure/disable then clean host recovery", async () => {
   const s = fixture(); await s.activate(); expect(s.peers.length).toBe(1); expect(s.legacy.start).not.toHaveBeenCalled();
   const changed = { ...configuration().config, allowedPrivateUserIds: ["40000"] };

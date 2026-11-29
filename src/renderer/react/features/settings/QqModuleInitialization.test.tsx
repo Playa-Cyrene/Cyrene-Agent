@@ -75,6 +75,39 @@ it("reuses delayed status through StrictMode and re-reads after a settled unmoun
   expect(button(`${actions}.install`)?.disabled).toBe(false);
 });
 
+it("preserves usable actions after an unconfigured migration or a transient busy result", async () => {
+  let statusReads = 0;
+  const action = backend(command => {
+    if (command.action === "status") {
+      statusReads++;
+      return statusReads === 1 ? ready : statusReads === 2
+        ? { ok: true, state: "ready", canMigrate: false, canConfigure: true }
+        : { ok: false, error: "busy" };
+    }
+    if (command.action === "preview-migration") return { ok: false, error: "unconfigured" };
+    if (command.action === "preview-install") return { ok: false, error: "busy" };
+    throw new Error("unexpected action");
+  });
+  await act(async () => root.render(<QqModuleActionsPanel action={action} onBusy={noOp} onReady={noOp} />));
+  await act(async () => button(`${actions}.migrate`)!.click());
+  expect(button(`${actions}.migrate`)).toBeUndefined();
+  expect(button(`${actions}.install`)?.disabled).toBe(false);
+  expect(button(`${actions}.editConfiguration`)?.disabled).toBe(false);
+  await act(async () => button(`${actions}.install`)!.click());
+  expect(button(`${actions}.install`)?.disabled).toBe(false);
+  expect(button(`${actions}.editConfiguration`)?.disabled).toBe(false);
+});
+
+it("shows only first setup and configuration for a confirmed rollback retry state", async () => {
+  const action = backend(() => ({ ok: true, state: "setup-retry" }));
+  await act(async () => root.render(<QqModuleActionsPanel action={action} onBusy={noOp} onReady={noOp} />));
+  expect(button(`${actions}.setup`)).toBeDefined();
+  expect(button(`${actions}.editConfiguration`)).toBeDefined();
+  expect(button(`${actions}.migrate`)).toBeUndefined();
+  expect(button(`${actions}.recover`)).toBeUndefined();
+  expect(button(`${actions}.install`)).toBeUndefined();
+});
+
 it("shows a delayed configuration after StrictMode replay and disables writes until it arrives", async () => {
   const pending = deferred();
   const action = backend(() => pending.promise);

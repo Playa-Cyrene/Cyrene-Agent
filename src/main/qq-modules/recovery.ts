@@ -57,8 +57,9 @@ export interface QqRecoveryOptions {
   readSource(): QqRecoveryOrigin;
   /** Trusted host desired snapshot. For recovery it MUST equal canonical config/enabled
    * and any recorded credential generation. Historical source records have no generation;
-   * their first explicit recovery binds the current nonsecret secure-storage revision. */
-  readConfiguration(baseline: QqRecoveryBaseline): QqRecoveryDesired;
+   * their first explicit recovery binds the current nonsecret secure-storage revision.
+   * The action allows the host to separate the canonical recovery snapshot from an edited proposal. */
+  readConfiguration(baseline: QqRecoveryBaseline, action: QqRecoveryPreview["action"]): QqRecoveryDesired;
   secureStorage: { isSecureAvailable(): boolean };
   readCredential(snapshot: QqRecoveryDesired): string;
   verifyCandidate(packageId: string): void;
@@ -100,7 +101,7 @@ export class QqRecoveryCoordinator {
     return structuredClone(previous.phase === "rolled-back" ? previous.previous : previous.desired);
   }
   private desired(baseline: QqRecoveryBaseline, action: QqRecoveryPreview["action"]): QqRecoveryDesired {
-    const value = this.options.readConfiguration(structuredClone(baseline));
+    const value = this.options.readConfiguration(structuredClone(baseline), action);
     if (!validateQqRecoveryDesired(value) || !isQqModuleLoopbackHost(value.config.listen.host)) recoveryFail("invalid-configuration");
     if (action === "recover" && (!baseline.enabled || !value.enabled || !equal(value.config, baseline.config)
       || (baseline.credentialRevision !== null && value.credentialRevision !== baseline.credentialRevision))) recoveryFail("reconfiguration-required");

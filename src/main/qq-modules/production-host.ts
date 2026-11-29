@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { QqModuleActionCommand, QqModuleActionResult, QqModuleConfigurationView } from "../../shared/qq-module-actions";
 import type { QqRoutingAdapter } from "../channels/adapters/qq-routing-adapter";
 import { QqModuleHostService } from "./host-service";
+import type { QqRecoveryBaseline, QqRecoveryDesired } from "./recovery-store";
 import { QqConfigurationProposalStore, qqConfigurationProposalDirectory, type QqConfigurationProposalBinding } from "./configuration-proposal";
 import { QqSecureCredentialStore, qqSecureCredentialDirectory, type QqSecureStoragePort } from "./secure-credential-store";
 import { createQqElectronSecureStoragePort } from "./secure-credential-electron";
@@ -72,7 +73,18 @@ export class QqProductionHost {
       const proposal = this.proposals.assertCurrent(this.binding);
       return this.proposals.readDesired(this.binding, proposal.enabled ? this.credentials.getMetadata() : null);
     };
-    const prepare = async () => {
+    const recover = (baseline: QqRecoveryBaseline): QqRecoveryDesired => {
+      // The proposal remains bound (a concurrent edit invalidates consent), but
+      // the confirmed recovery record, not the draft, supplies runtime settings.
+      if (!this.binding || !baseline.enabled) throw new Error("QQ_PRODUCTION_RECOVERY_BASELINE_REQUIRED");
+      const proposal = this.proposals.assertCurrent(this.binding);
+      const metadata = this.credentials.getMetadata();
+      const generation = baseline.credentialRevision ?? proposal.credentialGeneration;
+      if (!metadata || metadata.status !== "active" || metadata.accountId !== baseline.config.expectedSelfId
+        || metadata.generation !== generation) throw new Error("QQ_PRODUCTION_RECOVERY_CREDENTIAL_CHANGED");
+      return { config: structuredClone(baseline.config), enabled: true, credentialRevision: generation };
+    };
+    const prepare = async (snapshot?: QqRecoveryDesired) => {
       if (this.closing) return false;
       if (!this.owner) {
         const directory = join(options.userDataPath, "qq-module-driver-ownership");
@@ -92,7 +104,7 @@ export class QqProductionHost {
       if (this.closing || !this.adoptionHeld()) throw new Error("QQ_PRODUCTION_ADOPTION_LOST");
       this.prepared = true;
       // A disable transaction must not leave a factory permission available.
-      this.grant = desired().enabled ? grant : undefined;
+      this.grant = (snapshot ?? desired()).enabled ? grant : undefined;
       return this.adoptionHeld() && this.owner.verifyAllStopped();
     };
     this.service = new QqModuleHostService({ userDataPath: options.userDataPath, router: options.router,
@@ -129,7 +141,7 @@ export class QqProductionHost {
       readFirstConfiguration: accountId => { const d = desired(); if (!d.enabled || d.config.expectedSelfId !== accountId) throw new Error("QQ_PRODUCTION_ACCOUNT_MISMATCH"); return d.config; },
       readFirstCredential: () => { const d = desired(); return this.credentials.read({ accountId: d.config.expectedSelfId, generation: d.credentialRevision }); },
       verifyNoLegacyDriver: () => this.prepared ? Promise.resolve(this.adoptionHeld() && this.owner?.verifyNoOtherDrivers(this.candidate) === true) : prepare(),
-      lifecycle: { readDesired: desired, readCredential: d => this.credentials.read({ accountId: d.config.expectedSelfId, generation: d.credentialRevision }),
+      lifecycle: { readDesired: (baseline, action) => action === "recover" ? recover(baseline) : desired(), readCredential: d => this.credentials.read({ accountId: d.config.expectedSelfId, generation: d.credentialRevision }),
         verifyAllDriversStopped: prepare, verifyNoOtherDrivers: async () => this.adoptionHeld() && this.owner?.verifyNoOtherDrivers(this.candidate) === true },
       createTransport: (directory, entry) => {
         if (!this.owner || !this.grant || this.closing || !this.adoptionHeld()) throw new Error("QQ_PRODUCTION_DRIVER_GRANT_REQUIRED");
@@ -191,6 +203,10 @@ export class QqProductionHost {
   }
   private async perform(command: QqModuleActionCommand): Promise<QqModuleActionResult> {
     if (command.action === "read-diagnostics") return { ok: true, state: "diagnostics", diagnostics: readQqLifecycleDiagnostics(this.options.userDataPath) };
+    if (command.action === "status") {
+      const status = await this.service.execute(command);
+      return status.ok && status.state === "ready" ? { ...status, canMigrate: !!this.options.legacyUpgrade && this.options.router.getDriver() === "legacy", canConfigure: this.options.router.getDriver() !== "legacy" } : status;
+    }
     if (command.action === "preview-migration" || command.action === "confirm-migration") {
       if (!this.options.legacyUpgrade) return { ok: false, error: "unconfigured" };
       if (command.action === "preview-migration") {

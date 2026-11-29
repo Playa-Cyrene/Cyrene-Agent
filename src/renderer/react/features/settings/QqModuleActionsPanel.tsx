@@ -16,24 +16,35 @@ export function QqModuleActionsPanel({ action, onBusy, onReady }: {
   const [editingAction, setEditingAction] = useState<typeof action>();
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState("ready");
+  const [canMigrate, setCanMigrate] = useState(true);
+  const [canConfigure, setCanConfigure] = useState(true);
   const [preview, setPreview] = useState<Preview>();
   const alive = useRef(false), pending = useRef<Preview | undefined>(undefined), locked = useRef(false), generation = useRef(0);
   const invoke = useCallback((command: QqModuleActionCommand) => runQqModuleAction(action, command), [action]);
   const cancelQuietly = (p?: Preview) => { if (p) void invoke({ action: "cancel", operationId: p.preview.operationId }).catch(() => {}); };
   const refreshStatus = (gen: number, initial: boolean) => {
-    setReady(false); setLoading(true);
+    if (initial) setReady(false);
+    setLoading(true);
     if (initial) onReady(false);
     const isCurrent = () => alive.current && gen === generation.current;
     void readInitial(action, "status").then(r => {
       if (!isCurrent()) return;
       setLoading(false);
-      const available = r.ok && ["ready", "committed", "recovery-required", "disabled"].includes(r.state);
+      if (!r || typeof r.ok !== "boolean") { setReady(false); setResult("failed"); onReady(false); return; }
+      if (!initial && !r.ok && r.error === "busy") return; // Retain last confirmed capabilities for transient busy.
+      const available = r.ok && ["ready", "setup-retry", "committed", "recovery-required", "disabled"].includes(r.state);
       setReady(available); onReady(available);
-      if (available && r.ok) { setMode(r.state); if (initial && r.state !== "ready") setResult(r.state); return; }
+      if (available && r.ok) {
+        setMode(r.state);
+        setCanMigrate(r.state === "ready" && r.canMigrate !== false);
+        setCanConfigure(r.state !== "ready" || r.canConfigure !== false);
+        if (initial && r.state !== "ready") setResult(r.state === "setup-retry" ? "rolled-back" : r.state);
+        return;
+      }
       if (!initial || !(r.ok === false && r.error === "unconfigured")) setResult("failed");
     }, () => {
       if (!isCurrent()) return;
-      setLoading(false); setResult("failed"); onReady(false);
+      setLoading(false); setReady(false); setResult("failed"); onReady(false);
     });
   };
   useEffect(() => {
@@ -50,7 +61,12 @@ export function QqModuleActionsPanel({ action, onBusy, onReady }: {
     try {
       const r = await invoke(command);
       if (!alive.current || gen !== generation.current) { if (r.ok && "preview" in r) cancelQuietly(r); return; }
-      if (!r.ok) { setResult(r.error === "recovery-required" ? "recovery-required" : "failed"); setReady(false); return; }
+      if (!r.ok) {
+        setResult(r.error === "recovery-required" ? "recovery-required" : "failed");
+        if (r.error === "unauthorized") { setReady(false); onReady(false); }
+        else refreshStatus(gen, false);
+        return;
+      }
       if ("preview" in r) {
         if (!r.preview.operationId || !/^pkg-[a-f0-9]{64}$/.test(r.preview.packageId)
           || (r.state !== "preview-install" && !/^\d+$/.test(r.preview.accountId ?? ""))
@@ -60,7 +76,7 @@ export function QqModuleActionsPanel({ action, onBusy, onReady }: {
       } else {
         setResult(r.state);
         if (["committed", "recovery-required", "disabled"].includes(r.state)) { setMode(r.state); onReady(true); }
-        if (r.state === "rolled-back") { setReady(false); onReady(true); }
+        if (r.state === "rolled-back") refreshStatus(gen, false);
       }
     } catch { if (alive.current && gen === generation.current) setResult("failed"); }
     finally { if (alive.current && gen === generation.current) { locked.current = false; setBusy(false); onBusy(false); } }
@@ -95,18 +111,19 @@ export function QqModuleActionsPanel({ action, onBusy, onReady }: {
           groupRequireMention: preview.preview.configuration.groupRequireMention,
         }, null, 2)}</pre>
       </section>}
-      {preview.preview.accountId && <><p>{t(`${key}.accountConfirm`)} {preview.preview.accountId}</p><Input aria-label={t(`${key}.accountConfirm`)} value={account} disabled={busy} onChange={e => setAccount(e.target.value)} /></>}
+      {preview.preview.accountId && <><p>{t(`${key}.accountConfirm`)} {preview.preview.accountId}</p><Input aria-label={t(`${key}.accountConfirm`)} value={account} disabled={busy || loading} onChange={e => setAccount(e.target.value)} /></>}
       <Space><Button disabled={busy || (preview.state !== "preview-install" && account !== preview.preview.accountId)} onClick={confirm}>{t(`${key}.confirm`)}</Button>
-      <Button disabled={busy} onClick={() => void run({ action: "cancel", operationId: preview.preview.operationId })}>{t(`${key}.cancel`)}</Button></Space>
+      <Button disabled={busy || loading} onClick={() => void run({ action: "cancel", operationId: preview.preview.operationId })}>{t(`${key}.cancel`)}</Button></Space>
     </> : ready && <Space orientation="vertical">
-      <Button disabled={busy} onClick={() => setEditingAction(() => action)}>{t(`${key}.editConfiguration`)}</Button>
-      {mode === "recovery-required" && <Button disabled={busy} onClick={() => void run({ action: "preview-recovery" })}>{t(`${key}.recover`)}</Button>}
-      {["committed", "disabled", "recovery-required"].includes(mode) && <Button disabled={busy} onClick={() => void run({ action: "preview-reconfigure" })}>{t(`${key}.reconfigure`)}</Button>}
-      {mode === "ready" && <>
-      <Button disabled={busy} onClick={() => void run({ action: "preview-install" })}>{t(`${key}.install`)}</Button>
-      <Button disabled={busy} onClick={() => void run({ action: "preview-migration" })}>{t(`${key}.migrate`)}</Button>
-      <Input aria-label={t(`${key}.account`)} placeholder={t(`${key}.account`)} value={account} disabled={busy} onChange={e => setAccount(e.target.value)} />
-      <Button disabled={busy || !/^\d+$/.test(account)} onClick={() => void run({ action: "preview-setup", accountId: account })}>{t(`${key}.setup`)}</Button>
+      {canConfigure && <Button disabled={busy || loading} onClick={() => setEditingAction(() => action)}>{t(`${key}.editConfiguration`)}</Button>}
+      {mode === "recovery-required" && <Button disabled={busy || loading} onClick={() => void run({ action: "preview-recovery" })}>{t(`${key}.recover`)}</Button>}
+      {["committed", "disabled", "recovery-required"].includes(mode) && <Button disabled={busy || loading} onClick={() => void run({ action: "preview-reconfigure" })}>{t(`${key}.reconfigure`)}</Button>}
+      {(mode === "ready" || mode === "setup-retry") && <>
+      {mode === "ready" && <Button disabled={busy || loading} onClick={() => void run({ action: "preview-install" })}>{t(`${key}.install`)}</Button>}
+      {mode === "ready" && canMigrate && <Button disabled={busy || loading} onClick={() => void run({ action: "preview-migration" })}>{t(`${key}.migrate`)}</Button>}
+      {canConfigure && <>
+      <Input aria-label={t(`${key}.account`)} placeholder={t(`${key}.account`)} value={account} disabled={busy || loading} onChange={e => setAccount(e.target.value)} />
+      <Button disabled={busy || loading || !/^\d+$/.test(account)} onClick={() => void run({ action: "preview-setup", accountId: account })}>{t(`${key}.setup`)}</Button></>}
       </>}
     </Space>}
   </div>;

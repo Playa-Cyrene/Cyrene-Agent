@@ -36,5 +36,7 @@ export type QqModuleActionResult =
   | { ok: true; state: "diagnostics"; diagnostics: QqLifecycleDiagnostics }
   | { ok: true; state: "configuration" | "configuration-saved"; configuration: QqModuleConfigurationView }
   | { ok: false; error: QqModuleActionError }
-  | { ok: true; state: "ready" | "installed" | "committed" | "rolled-back" | "recovery-required" | "cancelled" | "disabled" }
+  // Host-reported presentation capabilities; never an authorization to start or migrate.
+  | { ok: true; state: "ready"; canMigrate?: boolean; canConfigure?: boolean }
+  | { ok: true; state: "setup-retry" | "installed" | "committed" | "rolled-back" | "recovery-required" | "cancelled" | "disabled" }
   | { ok: true; state: "preview-install" | "preview-migration" | "preview-setup" | "preview-recovery" | "preview-reconfigure"; preview: QqModuleActionPreview };

@@ -131,7 +131,8 @@ it("blocks close and duplicate confirmation while installation is pending", asyn
   let finish!: (r: unknown) => void;
   const action = vi.fn().mockResolvedValueOnce({ ok: true, state: "ready" })
     .mockResolvedValueOnce({ ok: true, state: "preview-install", preview: { operationId: "install-2", packageId } })
-    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ ok: true, state: "ready" });
   await configured(action); await click(button("预览安装候选"));
   await act(async () => { button("明确确认").click(); button("明确确认")?.click(); });
   expect(action).toHaveBeenCalledTimes(3); expect(document.querySelector<HTMLButtonElement>(".ant-modal-footer button")!.disabled).toBe(true);
@@ -237,10 +238,12 @@ it("offers controlled reconfiguration from a new-host recovery-required status w
 it("does not treat rejected recovery as activation and permits reconfiguration after a fresh status check", async () => {
   const action = vi.fn().mockResolvedValueOnce({ ok: true, state: "recovery-required" })
     .mockResolvedValueOnce({ ok: false, error: "recovery-required" })
-    .mockResolvedValueOnce({ ok: true, state: "recovery-required" });
+    .mockResolvedValue({ ok: true, state: "recovery-required" });
   await configured(action); await click(button("预览恢复并重新激活"));
   expect(document.body.textContent).not.toContain("当前运行实例已激活");
   expect(action.mock.calls.some(([c]) => c.action.startsWith("confirm-"))).toBe(false);
+  expect(action).toHaveBeenLastCalledWith({ action: "status" });
+  expect(button("预览受控配置变更").disabled).toBe(false);
   await click(document.querySelector<HTMLButtonElement>(".ant-modal-footer button")!);
   await click(button("查看模块安装条件"));
   expect(button("预览受控配置变更").disabled).toBe(false);

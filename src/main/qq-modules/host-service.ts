@@ -1,5 +1,6 @@
 import { readQqLifecycleDiagnostics } from "./lifecycle-diagnostics";
 import { join } from "node:path";
+import { lstatSync } from "node:fs";
 import type { QqRuntimeConfig } from "../../shared/qq-module";
 import type { QqModuleActionCommand, QqModuleActionResult } from "../../shared/qq-module-actions";
 import type { QqRoutingAdapter } from "../channels/adapters/qq-routing-adapter";
@@ -10,10 +11,11 @@ import { QqMigrationCoordinator, type QqMigrationLegacyPort } from "./migration"
 import type { QqMigrationPlan, QqMigrationSecretStorage } from "./migration-plan";
 import { QqMigrationStore } from "./migration-store";
 import { QqFirstSetupCoordinator } from "./first-setup";
+import { QqAdoptionIntentStore } from "./adoption-intent";
 import { QqFirstSetupStore } from "./first-setup-store";
 import { QqRecoveryStore } from "./recovery-store";
 import { QqRecoveryCoordinator, readQqRecoveryOrigin, type QqRecoveryBaseline, type QqRecoveryDesired } from "./recovery";
-import { getQqStartupMode, qqLifecyclePaths } from "./startup-recovery";
+import { getQqStartupMode, qqLifecyclePaths, qqFirstSetupLockPath } from "./startup-recovery";
 import { createQqTrustedRuntimeFactory } from "./trusted-runtime-factory";
 
 export interface QqModuleHostOptions {
@@ -38,9 +40,9 @@ export interface QqModuleHostOptions {
    * No defaults, renderer config, key, credential or process-absence assumptions. */
   lifecycle?: {
     /** credentialRevision is a nonsecret secure-storage generation, never a token/hash. */
-    readDesired(baseline: QqRecoveryBaseline): QqRecoveryDesired;
+    readDesired(baseline: QqRecoveryBaseline, action: "recover" | "reconfigure"): QqRecoveryDesired;
     readCredential(snapshot: QqRecoveryDesired): string;
-    verifyAllDriversStopped(): Promise<boolean>;
+    verifyAllDriversStopped(snapshot?: QqRecoveryDesired): Promise<boolean>;
     verifyNoOtherDrivers(): Promise<boolean>;
   };
   createTransport?: Parameters<typeof createQqTrustedRuntimeFactory>[0]["createTransport"];
@@ -59,7 +61,7 @@ export class QqModuleHostService {
   private setup?: QqFirstSetupCoordinator;
   private readonly recovery?: QqRecoveryCoordinator;
   private readonly recoveryStore: QqRecoveryStore;
-  private pending?: { kind: "install" | "migration" | "setup" | "recovery" | "reconfigure"; id: string; accountId?: string };
+  private pending?: { kind: "install" | "migration" | "setup" | "recovery" | "reconfigure"; id: string; accountId?: string; retry?: boolean };
   private operation?: Promise<QqModuleActionResult>;
   private closing = false;
   private disabledThisSession = false;
@@ -85,7 +87,7 @@ export class QqModuleHostService {
         readSource: () => readQqRecoveryOrigin(this.setupStore, this.migrationStore),
         readConfiguration: lifecycle.readDesired, readCredential: lifecycle.readCredential,
         secureStorage: options.secureStorage, verifyCandidate: this.factory.verifyCandidate,
-        prepareAllDriversStopped: (snapshot) => options.router.prepareReactivation(lifecycle.verifyAllDriversStopped, { allowAttach: snapshot.enabled }),
+        prepareAllDriversStopped: (snapshot) => options.router.prepareReactivation(() => lifecycle.verifyAllDriversStopped(snapshot), { allowAttach: snapshot.enabled }),
         verifyNoOtherDrivers: lifecycle.verifyNoOtherDrivers, createModule: this.factory.createModule,
         backendReconnectTimeoutMs: options.backendReconnectTimeoutMs });
     }
@@ -106,6 +108,25 @@ export class QqModuleHostService {
     return operation;
   }
   private recoveryRequired(): boolean { return getQqStartupMode(this.options.userDataPath) === "blocked"; }
+  /** A completed first-setup rollback may offer a new explicit preview. It is
+   * NOT permission to launch: confirmation still requires the host's all-driver proof. */
+  private canRetryFirstSetup(): boolean {
+    if (!this.options.lifecycle || this.options.router.getDriver() === "legacy"
+      || (this.options.router.getDriver() === "module" && this.options.router.getStatus().phase === "running")) return false;
+    try {
+      const paths = qqLifecyclePaths(this.options.userDataPath);
+      for (const forbidden of [paths.migration, paths.recovery, qqFirstSetupLockPath(paths.firstSetup), join(paths.firstSetup, "setup-lock")]) {
+        try { lstatSync(forbidden); return false; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false; }
+      }
+      const adoption = new QqAdoptionIntentStore(this.options.userDataPath).read();
+      const record = this.setupStore.read();
+      if ((adoption && adoption.context.mode !== "new-install") || record?.phase !== "rolled-back") return false;
+      this.factory.verifyCandidate(record.packageId);
+      return true;
+    } catch { return false; }
+  }
+
   private cancelPending(): void {
     if (!this.pending) return;
     if (this.pending.kind === "setup") this.setup!.cancel({ previewId: this.pending.id });
@@ -121,6 +142,7 @@ export class QqModuleHostService {
       // A durable disabled choice is not an absence proof or a restart permission.
       // Only report disabled for this session's successfully stopped operation.
       if (this.disabledThisSession) return { ok: true, state: "disabled" };
+      if (this.canRetryFirstSetup()) return { ok: true, state: "setup-retry" };
       return { ok: true, state: this.recoveryRequired() ? "recovery-required" : "ready" };
     }
     if (command.action === "cancel") {
@@ -149,7 +171,8 @@ export class QqModuleHostService {
     // or a possibly live driver. Recovery is a separate explicit host operation.
     if (command.action.startsWith("preview-")) {
       this.cancelPending();
-      if (this.recoveryRequired() || this.options.router.getDriver() === "module") return { ok: false, error: "recovery-required" };
+      if ((this.recoveryRequired() || this.options.router.getDriver() === "module")
+        && !(command.action === "preview-setup" && this.canRetryFirstSetup())) return { ok: false, error: "recovery-required" };
     }
     switch (command.action) {
       case "preview-install": {
@@ -179,25 +202,30 @@ export class QqModuleHostService {
         const selected = this.packages.getSelected();
         if (!selected) return { ok: false, error: "operation-failed" };
         let routePrepared = false;
+        const retry = this.canRetryFirstSetup();
         this.setup = new QqFirstSetupCoordinator({ store: this.setupStore,
           readConfiguration: () => this.options.readFirstConfiguration(command.accountId),
           readCredential: this.options.readFirstCredential, secureStorage: this.options.secureStorage,
           verifyNoLegacyDriver: () => {
             if (!routePrepared) {
               routePrepared = true;
-              return this.options.router.prepareFirstSetup(this.options.verifyNoLegacyDriver);
+              return retry
+                ? this.options.router.prepareReactivation(() => this.options.lifecycle!.verifyAllDriversStopped())
+                : this.options.router.prepareFirstSetup(this.options.verifyNoLegacyDriver);
             }
-            return this.options.verifyNoLegacyDriver();
+            return retry ? this.options.lifecycle!.verifyNoOtherDrivers() : this.options.verifyNoLegacyDriver();
           }, ...this.factory,
           backendReconnectTimeoutMs: this.options.backendReconnectTimeoutMs });
         const preview = this.setup.previewSetup(selected.packageId);
-        this.pending = { kind: "setup", id: preview.previewId, accountId: preview.accountId };
+        this.pending = { kind: "setup", id: preview.previewId, accountId: preview.accountId, retry };
         return { ok: true, state: "preview-setup", preview: { operationId: preview.previewId, packageId: preview.packageId, accountId: preview.accountId, configuration: preview.config } };
       }
       case "confirm-setup": {
         if (this.pending?.kind !== "setup" || this.pending.id !== command.operationId || this.pending.accountId !== command.accountId) return { ok: false, error: "stale" };
         const setup = this.setup!;
+        const retry = this.pending.retry;
         this.pending = undefined;
+        if (retry && !this.canRetryFirstSetup()) { setup.cancel({ previewId: command.operationId }); return { ok: false, error: "recovery-required" }; }
         const result = await setup.confirmSetup({ previewId: command.operationId, accountId: command.accountId, userConfirmed: command.userConfirmed });
         return { ok: true, state: result.outcome };
       }

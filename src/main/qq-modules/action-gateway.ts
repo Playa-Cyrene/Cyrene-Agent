@@ -45,7 +45,7 @@ function result(value: unknown, request: QqModuleActionCommand): QqModuleActionR
       configuration: v => strictObject(v, { proposalRevision: revision, config: c => c === null || configuration(c), enabled: n => typeof n === "boolean", credentialAccountId: a => a === null || account(a) }) })
       ? structuredClone(value) as QqModuleActionResult : failure("operation-failed");
   }
-  const expected = request.action === "status" ? ["ready", "committed", "recovery-required", "disabled"]
+  const expected = request.action === "status" ? ["ready", "setup-retry", "committed", "recovery-required", "disabled"]
     : request.action.startsWith("preview-") ? [request.action]
       : request.action === "confirm-install" ? ["installed"]
         : request.action === "cancel" ? ["cancelled"] : request.action === "confirm-reconfigure" ? ["committed", "disabled", "rolled-back", "recovery-required"] : ["committed", "rolled-back", "recovery-required"];
@@ -57,7 +57,7 @@ function result(value: unknown, request: QqModuleActionCommand): QqModuleActionR
         changes: (v: unknown) => Array.isArray(v) && v.length <= configurationChanges.length && new Set(v).size === v.length
           && v.every((change) => configurationChanges.includes(change as typeof configurationChanges[number])) } : {}) },
     { ...(request.action === "preview-install" ? { accountId: account } : {}), ...(request.action !== "preview-install" ? { configuration } : {}), version: (v) => typeof v === "string" && v.length <= 128 && /^\d{1,8}\.\d{1,8}\.\d{1,8}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v) }),
-  } : {}) })) return failure("operation-failed");
+  } : {}) }, request.action === "status" && (value as { state?: unknown } | null)?.state === "ready" ? { canMigrate: (v: unknown) => typeof v === "boolean", canConfigure: (v: unknown) => typeof v === "boolean" } : {})) return failure("operation-failed");
   const output = structuredClone(value) as QqModuleActionResult;
   if (output.ok && "preview" in output && output.preview.configuration
     && output.preview.configuration.expectedSelfId !== output.preview.accountId) return failure("operation-failed");
