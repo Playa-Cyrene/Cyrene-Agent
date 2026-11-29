@@ -36,7 +36,7 @@ shutdown 先停止新请求并通知已确认操作取消后端身份等待，�
 1. preview 只读取旧设置和已验证的当前账号/连接 epoch，绑定旧 host、新 host、模块 manifest SHA256、scope/session 及 settings digest。包 ID 必须与 context 的 module SHA256 对应。不会读出 token、冻结、停机或写 sidecar。
 2. 明确账号确认后，先只读复核当前已选包及签名期限/信任、绑定的旧设置、账号/连接 epoch 和监听配置。包过期或预检拒绝时不写生命周期标记、凭据或提案，不停止旧驱动，可以安装新的有效包后重新预览。通过预检后在迁移锁内先持久化固定 `qq-module-adoption` 的意图，再写入新的凭据 envelope 和对应配置提案。已有新凭据或提案拒绝覆盖。旧 settings/history/bindings 保持不变。
 3. 通用迁移协调器持久化 migration prepared，再调用受控 adoption wrapper。经审查的外部 scope 被冻结并证明历史未纳管 driver 缺席；同一个实际 router 完成 legacy listener close 与工作 drain，随后取得 ownership epoch 和一次性启动 grant。
-4. 已验证包以隔离消息接收状态启动，核验实际账号与连接；在保存 selected 前重查旧 source、新提案/凭据代次、外部 lease 和已安装包的完整性/期限/信任。保存 selected 后才激活。
+4. 已验证包以隔离消息接收状态启动，核验实际账号与连接；在保存 selected 前重查旧 QQ source、新提案/凭据代次、外部 lease 和已安装包的完整性/期限/信任。保存 selected 后才激活。
 5. 开始持久化或尝试停机后的故障仍按原规则闭锁：不重启旧 driver，不清锁、不删除部分导入。写入新凭据/提案不等于迁移成功；prepared 或残留 sidecar 只表示需要审查。旧 stop 失败、导入失败或外部证据丢失会阻断重试或恢复，不自动覆盖导入。
 6. 成功迁移的 canonical source 是 migration record，新安全凭据与提案支持随后显式恢复/重配；clean-retired 后新 host 仍需重新确认才能启动。dirty scope 不能通过新的 adoption proof 绕过。
 
@@ -49,3 +49,5 @@ shutdown 先停止新请求并通知已确认操作取消后端身份等待，�
 `scripts/verify/qq-module/host-integration-electron.cjs` 使用完整签名离线 QFCA、实际 utilityProcess 和真实 owner exit 追踪，覆盖媒体、显式恢复、提案重配、禁用及 clean-retired 跨 host 继承。它会检查真实 Electron safeStorage：无可用安全后端时验证拒绝降级；组合链使用明确的临时 AES fixture，不能声称已验证 Windows DPAPI。运行命令见 host-integration.md。
 
 `production-upgrade.test.ts` 覆盖真实 store/router/manager 的显式迁移组合，旧凭据为随机 AES 合成 fixture、模块边界为 FakeTransport；不能声称 Windows DPAPI 或真实历史进程证明已通过。`adoption-legacy-integration.test.ts` 另外覆盖真实 loopback listener 和合成 OneBot 的 current-host drain。
+
+迁移 source digest 只绑定严格校验后的原 QQ 字段及其保存的凭据封装，忽略其他渠道和 JSON 属性顺序，不解密或记录原凭据。其他渠道或全局设置的保存保留 QQ 原有序列化字段和凭据封装（不顺便规范化或重新加密）。旧的全文件 digest 仍作为历史记录读取，不作为新事务凭据或重放授权；所选原始配置及原有恢复门槛不变。实际 QQ 字段或凭据发生变化必须按原流程拒绝/回滚。

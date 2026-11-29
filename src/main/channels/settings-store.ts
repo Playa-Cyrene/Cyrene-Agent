@@ -385,6 +385,19 @@ export function loadChannelsSettings(): ChannelsSettings {
 }
 
 export function saveChannelsSettings(patch: Partial<ChannelsSettings>): ChannelsSettings {
+  // A save for other channels/global settings must not normalize/re-encrypt the
+  // legacy QQ source behind an open migration preview or a confirmed transaction.
+  // Preserve its existing serialized fields (including the original credential
+  // envelope) without requiring or implying a QQ write.
+  let storedQq: { value: unknown } | undefined;
+  if (!Object.prototype.hasOwnProperty.call(patch, "qq")) {
+    try {
+      const raw: unknown = JSON.parse(fs.readFileSync(filePath(), "utf8"));
+      if (raw && typeof raw === "object" && !Array.isArray(raw) && Object.prototype.hasOwnProperty.call(raw, "qq")) {
+        storedQq = { value: (raw as Record<string, unknown>).qq };
+      }
+    } catch { /* loadChannelsSettings retains its existing defaults/error policy */ }
+  }
   const existing = loadChannelsSettings();
   const merged: Partial<ChannelsSettings> = { ...existing, ...patch };
   if (patch.wechat) merged.wechat = { ...existing.wechat, ...patch.wechat };
@@ -400,7 +413,7 @@ export function saveChannelsSettings(patch: Partial<ChannelsSettings>): Channels
       merged.feishu.appSecret = encryptField(v);
     }
   }
-  if (typeof merged.qq?.accessToken === "string" && merged.qq.accessToken) {
+  if (!storedQq && typeof merged.qq?.accessToken === "string" && merged.qq.accessToken) {
     const v = merged.qq.accessToken;
     if (!v.startsWith(ENC_PREFIX) && !v.startsWith(OBF_PREFIX) && !v.startsWith(PLAIN_PREFIX)) {
       merged.qq.accessToken = encryptField(v);
@@ -417,7 +430,7 @@ export function saveChannelsSettings(patch: Partial<ChannelsSettings>): Channels
   // 写盘时 final.appSecret / final.encryptKey 已经是密文形态（带 enc: 前缀）
   // load 时解密，运行时给上层看到明文。
   fs.mkdirSync(path.dirname(filePath()), { recursive: true });
-  fs.writeFileSync(filePath(), JSON.stringify(final, null, 2), "utf8");
+  fs.writeFileSync(filePath(), JSON.stringify(storedQq ? { ...final, qq: storedQq.value } : final, null, 2), "utf8");
 
   // 返回给上层时再解密一次，让 API 用户拿到明文
   const out: ChannelsSettings = {
@@ -426,7 +439,7 @@ export function saveChannelsSettings(patch: Partial<ChannelsSettings>): Channels
       ...final.feishu,
       appSecret: decryptField(final.feishu.appSecret ?? ""),
     },
-    qq: {
+    qq: storedQq ? existing.qq : {
       ...final.qq,
       accessToken: decryptField(final.qq.accessToken ?? ""),
     },

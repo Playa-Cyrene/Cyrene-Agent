@@ -20,18 +20,29 @@ export function QqModuleActionsPanel({ action, onBusy, onReady }: {
   const [canConfigure, setCanConfigure] = useState(true);
   const [preview, setPreview] = useState<Preview>();
   const alive = useRef(false), pending = useRef<Preview | undefined>(undefined), locked = useRef(false), generation = useRef(0);
+  const statusRetryTimer = useRef<number | undefined>(undefined);
   const invoke = useCallback((command: QqModuleActionCommand) => runQqModuleAction(action, command), [action]);
   const cancelQuietly = (p?: Preview) => { if (p) void invoke({ action: "cancel", operationId: p.preview.operationId }).catch(() => {}); };
-  const refreshStatus = (gen: number, initial: boolean) => {
+  const refreshStatus = (gen: number, initial: boolean, busyRetries = 0) => {
     if (initial) setReady(false);
     setLoading(true);
     if (initial) onReady(false);
     const isCurrent = () => alive.current && gen === generation.current;
     void readInitial(action, "status").then(r => {
       if (!isCurrent()) return;
+      if (!initial && r && !r.ok && r.error === "busy") {
+        // Keep the last trusted capabilities; a completed lifecycle transition
+        // may briefly contend with another host action before status is available.
+        if (busyRetries > 0) {
+          statusRetryTimer.current = window.setTimeout(() => {
+            statusRetryTimer.current = undefined;
+            if (isCurrent()) refreshStatus(gen, false, busyRetries - 1);
+          }, 100);
+        } else setLoading(false);
+        return;
+      }
       setLoading(false);
       if (!r || typeof r.ok !== "boolean") { setReady(false); setResult("failed"); onReady(false); return; }
-      if (!initial && !r.ok && r.error === "busy") return; // Retain last confirmed capabilities for transient busy.
       const available = r.ok && ["ready", "setup-retry", "committed", "recovery-required", "disabled"].includes(r.state);
       setReady(available); onReady(available);
       if (available && r.ok) {
@@ -51,7 +62,7 @@ export function QqModuleActionsPanel({ action, onBusy, onReady }: {
     alive.current = true; const gen = ++generation.current;
     locked.current = false; setBusy(false); setEditingAction(undefined); setPreview(undefined); setAccount(""); setResult("");
     refreshStatus(gen, true);
-    return () => { alive.current = false; generation.current++; cancelQuietly(pending.current); pending.current = undefined; onBusy(false); onReady(false); };
+    return () => { alive.current = false; generation.current++; if (statusRetryTimer.current !== undefined) window.clearTimeout(statusRetryTimer.current); statusRetryTimer.current = undefined; cancelQuietly(pending.current); pending.current = undefined; onBusy(false); onReady(false); };
   }, [action]);
   const run = async (command: QqModuleActionCommand) => {
     if (locked.current || !ready || loading) return;
@@ -76,7 +87,9 @@ export function QqModuleActionsPanel({ action, onBusy, onReady }: {
       } else {
         setResult(r.state);
         if (["committed", "recovery-required", "disabled"].includes(r.state)) { setMode(r.state); onReady(true); }
-        if (r.state === "rolled-back") refreshStatus(gen, false);
+        // Lifecycle transitions change which route the host owns (notably legacy
+        // -> managed QQ). Refresh capability grants before enabling controls.
+        if (["committed", "recovery-required", "disabled", "rolled-back"].includes(r.state)) refreshStatus(gen, false, 3);
       }
     } catch { if (alive.current && gen === generation.current) setResult("failed"); }
     finally { if (alive.current && gen === generation.current) { locked.current = false; setBusy(false); onBusy(false); } }

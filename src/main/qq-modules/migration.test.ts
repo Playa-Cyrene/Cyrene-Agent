@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildQqMigrationPlan, readQqMigrationToken } from "./migration-plan";
+import { buildQqMigrationPlan, qqMigrationDigest, readQqMigrationToken } from "./migration-plan";
 import { QqMigrationStore } from "./migration-store";
 import { QqMigrationCoordinator, type QqMigrationOptions } from "./migration";
 import { QqModuleManager } from "./manager";
@@ -49,6 +49,19 @@ describe("QQ legacy configuration migration plan", () => {
     const plan = buildQqMigrationPlan(settings(), identity, {});
     expect(plan).toMatchObject({ channelId: "qq", schemaVersion: 1, identity, credentialKind: "none",
       config: { expectedSelfId: "10000", configRevision: 1, listen: { host: "127.0.0.1", port: 6200 }, allowedPrivateUserIds: ["30000"], allowedGroupIds: ["20000"], groupRequireMention: true } });
+  });
+  it("binds only the validated QQ source, independent of object key order and unrelated edits", () => {
+    const bytes = settings({ accessToken: "enc:YWJj" }), original = JSON.parse(bytes.toString());
+    const qq = Object.fromEntries(Object.entries(original.qq).reverse());
+    const changed = Buffer.from(JSON.stringify({ feishu: { enabled: true }, qq, mirrorToDesktop: false }, null, 2));
+    const digest = qqMigrationDigest(bytes);
+    expect(qqMigrationDigest(changed)).toBe(digest);
+    expect(buildQqMigrationPlan(changed, identity, {}).sourceDigest).toBe(digest);
+    expect(qqMigrationDigest(settings({ accessToken: "enc:ZGVm" }))).not.toBe(digest);
+    expect(qqMigrationDigest(settings({ accessToken: "enc:YWJj", port: 6201 }))).not.toBe(digest);
+    expect(() => qqMigrationDigest(Buffer.from("bad"))).toThrow("invalid-settings");
+    expect(() => qqMigrationDigest(settings({ accessToken: 123 }))).toThrow("unsupported-legacy-settings");
+    expect(() => qqMigrationDigest(settings({ unknownQqField: true }))).toThrow("unsupported-legacy-settings");
   });
   it.each(["127.0.0.2", "127.255.1.3", "::1", "::ffff:127.0.0.2"])("preserves numeric loopback %s", (host) => {
     expect(buildQqMigrationPlan(settings({ listenMode: "custom", customHost: host }), identity, {}).config.listen.host).toBe(host);

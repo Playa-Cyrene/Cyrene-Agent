@@ -155,25 +155,36 @@ const enter = async (label: string, value: string) => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 };
-it("requires typed matching account for migration and sends only the preview identity", async () => {
-  const action = vi.fn().mockResolvedValueOnce({ ok: true, state: "ready" })
+it("requires matching migration consent and refreshes configuration capability without reopening", async () => {
+  let completeStatus!: (r: unknown) => void;
+  const action = vi.fn().mockResolvedValueOnce({ ok: true, state: "ready", canMigrate: true, canConfigure: false })
     .mockResolvedValueOnce({ ok: true, state: "preview-migration", preview: { operationId: "m3", packageId, accountId: "10000" } })
-    .mockResolvedValueOnce({ ok: true, state: "committed" });
-  await configured(action); await click(button("预览迁移原账号"));
+    .mockResolvedValueOnce({ ok: true, state: "committed" })
+    .mockImplementationOnce(() => new Promise(resolve => { completeStatus = resolve; }));
+  await configured(action); expect(button("编辑非秘密配置")).toBeUndefined();
+  await click(button("预览迁移原账号"));
   await enter("请输入所显示的账号确认：", "999"); expect(button("明确确认").disabled).toBe(true);
   await enter("请输入所显示的账号确认：", "10000"); await click(button("明确确认"));
-  expect(action).toHaveBeenLastCalledWith({ action: "confirm-migration", operationId: "m3", accountId: "10000", userConfirmed: true });
+  expect(action).toHaveBeenNthCalledWith(3, { action: "confirm-migration", operationId: "m3", accountId: "10000", userConfirmed: true });
+  expect(action).toHaveBeenLastCalledWith({ action: "status" });
+  expect(button("编辑非秘密配置")).toBeUndefined();
+  expect(button("预览受控配置变更").disabled).toBe(true);
+  await act(async () => completeStatus({ ok: true, state: "committed" }));
+  expect(button("编辑非秘密配置").disabled).toBe(false);
+  expect(button("预览受控配置变更").disabled).toBe(false);
   expect(document.body.textContent).toContain("当前运行实例已激活"); expect(button("预览安装候选")).toBeUndefined();
 });
 it("first setup accepts only a numeric expected account and requires a separate matching confirmation", async () => {
   const action = vi.fn().mockResolvedValueOnce({ ok: true, state: "ready" })
     .mockResolvedValueOnce({ ok: true, state: "preview-setup", preview: { operationId: "s1", packageId, accountId: "12345" } })
+    .mockResolvedValueOnce({ ok: true, state: "recovery-required" })
     .mockResolvedValueOnce({ ok: true, state: "recovery-required" });
   await configured(action); await enter("首次配置的 QQ 账号", "https://example.com"); expect(button("预览首次配置").disabled).toBe(true);
   await enter("首次配置的 QQ 账号", "12345"); await click(button("预览首次配置"));
   expect(action).toHaveBeenLastCalledWith({ action: "preview-setup", accountId: "12345" }); expect(button("明确确认").disabled).toBe(true);
   await enter("请输入所显示的账号确认：", "12345"); await click(button("明确确认"));
-  expect(action).toHaveBeenLastCalledWith({ action: "confirm-setup", operationId: "s1", accountId: "12345", userConfirmed: true });
+  expect(action).toHaveBeenNthCalledWith(3, { action: "confirm-setup", operationId: "s1", accountId: "12345", userConfirmed: true });
+  expect(action).toHaveBeenLastCalledWith({ action: "status" });
   expect(document.body.textContent).toContain("需要恢复检查，未自动重启任何驱动");
 });
 
@@ -192,23 +203,27 @@ it("shows already committed activation on reopening without legacy or install cl
 it("requires preview and typed account before recovery reactivation, without automatic replay", async () => {
   const action = vi.fn().mockResolvedValueOnce({ ok: true, state: "recovery-required" })
     .mockResolvedValueOnce({ ok: true, state: "preview-recovery", preview: { operationId: "r1", packageId, accountId: "10000" } })
+    .mockResolvedValueOnce({ ok: true, state: "committed" })
     .mockResolvedValueOnce({ ok: true, state: "committed" });
   await configured(action); expect(action).toHaveBeenCalledTimes(1); expect(button("预览安装候选")).toBeUndefined();
   await click(button("预览恢复并重新激活")); expect(button("明确确认").disabled).toBe(true);
   expect(document.body.textContent).toContain("不会重放旧消息");
   await enter("请输入所显示的账号确认：", "10000"); await click(button("明确确认"));
-  expect(action).toHaveBeenLastCalledWith({ action: "confirm-recovery", operationId: "r1", accountId: "10000", userConfirmed: true });
+  expect(action).toHaveBeenNthCalledWith(3, { action: "confirm-recovery", operationId: "r1", accountId: "10000", userConfirmed: true });
+  expect(action).toHaveBeenLastCalledWith({ action: "status" });
   expect(document.body.textContent).toContain("当前运行实例已激活");
 });
 it("shows host-owned disable plan and only sends one-shot reconfiguration consent", async () => {
   const action = vi.fn().mockResolvedValueOnce({ ok: true, state: "committed" })
     .mockResolvedValueOnce({ ok: true, state: "preview-reconfigure", preview: { operationId: "c1", packageId, accountId: "10000", desiredEnabled: false, changes: ["enabled", "credential"] } })
+    .mockResolvedValueOnce({ ok: true, state: "disabled" })
     .mockResolvedValueOnce({ ok: true, state: "disabled" });
   await configured(action); await click(button("预览受控配置变更"));
   expect(document.body.textContent).toContain("安全停止所有 QQ 驱动并保持停用");
   expect(document.body.textContent).toContain("主机保存的凭据变更（不显示凭据）");
   await enter("请输入所显示的账号确认：", "10000"); await click(button("明确确认"));
-  expect(action).toHaveBeenLastCalledWith({ action: "confirm-reconfigure", operationId: "c1", accountId: "10000", userConfirmed: true });
+  expect(action).toHaveBeenNthCalledWith(3, { action: "confirm-reconfigure", operationId: "c1", accountId: "10000", userConfirmed: true });
+  expect(action).toHaveBeenLastCalledWith({ action: "status" });
   expect(document.body.textContent).toContain("QQ 模块已安全停用"); expect(button("预览恢复并重新激活")).toBeUndefined();
 });
 it("keeps disabled state explicit on reopening and cancels a reconfigure preview without applying it", async () => {
@@ -224,6 +239,7 @@ it("keeps disabled state explicit on reopening and cancels a reconfigure preview
 it("offers controlled reconfiguration from a new-host recovery-required status without assuming disabled proof", async () => {
   const action = vi.fn().mockResolvedValueOnce({ ok: true, state: "recovery-required" })
     .mockResolvedValueOnce({ ok: true, state: "preview-reconfigure", preview: { operationId: "new-host", packageId, accountId: "10000", desiredEnabled: true, changes: ["enabled", "credential"] } })
+    .mockResolvedValueOnce({ ok: true, state: "committed" })
     .mockResolvedValueOnce({ ok: true, state: "committed" });
   await configured(action);
   expect(document.body.textContent).toContain("需要恢复检查");
@@ -232,7 +248,8 @@ it("offers controlled reconfiguration from a new-host recovery-required status w
   await click(button("预览受控配置变更")); expect(button("明确确认").disabled).toBe(true);
   expect(action).toHaveBeenLastCalledWith({ action: "preview-reconfigure" });
   await enter("请输入所显示的账号确认：", "10000"); await click(button("明确确认"));
-  expect(action).toHaveBeenLastCalledWith({ action: "confirm-reconfigure", operationId: "new-host", accountId: "10000", userConfirmed: true });
+  expect(action).toHaveBeenNthCalledWith(3, { action: "confirm-reconfigure", operationId: "new-host", accountId: "10000", userConfirmed: true });
+  expect(action).toHaveBeenLastCalledWith({ action: "status" });
   expect(document.body.textContent).toContain("当前运行实例已激活");
 });
 it("does not treat rejected recovery as activation and permits reconfiguration after a fresh status check", async () => {

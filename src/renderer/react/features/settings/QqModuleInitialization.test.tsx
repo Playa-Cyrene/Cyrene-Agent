@@ -270,3 +270,33 @@ it("waits for a pending status on actual remount, then reads a fresh status", as
   expect(button(`${actions}.reconfigure`)?.disabled).toBe(false);
   expect(onReady).toHaveBeenLastCalledWith(true);
 });
+
+it("holds old grants during a transient busy lifecycle status refresh and retries without reopening", async () => {
+  let reads = 0;
+  const action = backend(command => {
+    if (command.action === "status") {
+      reads++;
+      if (reads === 1) return { ok: true, state: "ready", canMigrate: true, canConfigure: false };
+      if (reads === 2) return { ok: false, error: "busy" };
+      return { ok: true, state: "committed" };
+    }
+    if (command.action === "preview-migration") return { ok: true, state: "preview-migration", preview: { operationId: "migration", packageId: `pkg-${"a".repeat(64)}`, accountId: "10000" } };
+    if (command.action === "confirm-migration") return { ok: true, state: "committed" };
+    throw new Error("unexpected action");
+  });
+  await act(async () => root.render(<QqModuleActionsPanel action={action} onBusy={noOp} onReady={noOp} />));
+  await act(async () => button(`${actions}.migrate`)!.click());
+  const input = host.querySelector<HTMLInputElement>(`input[aria-label="${i18next.t(`${actions}.accountConfirm`)}"]`)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "10000");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button(`${actions}.confirm`)!.click());
+  expect(reads).toBe(2);
+  expect(button(`${actions}.editConfiguration`)).toBeUndefined();
+  expect(button(`${actions}.reconfigure`)?.disabled).toBe(true);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 130)); });
+  expect(reads).toBe(3);
+  expect(button(`${actions}.editConfiguration`)?.disabled).toBe(false);
+  expect(button(`${actions}.reconfigure`)?.disabled).toBe(false);
+});

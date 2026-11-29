@@ -62,7 +62,10 @@ function fixture(backendReconnectTimeoutMs = 100) {
   };
   return { root, service, options, gateway, owner, legacy, peers, secure, context, freeze, createTransport, extract, preview, confirm, publishFresh,
     expireAfter: (validChecks: number) => { expireAfterChecks = validChecks; },
-    original, readSettings: () => settings, changeSettings: () => { settings = Buffer.from(settings.toString().replace("6200", "6201")); }, expire: () => { verificationNow = 3000; }, lose: () => { held = false; }, deny: () => { approved = false; } };
+    original, readSettings: () => settings,
+    changeUnrelatedSettings: (value: number) => { const parsed = JSON.parse(settings.toString()); settings = Buffer.from(JSON.stringify({ ...parsed, feishu: { enabled: true, appId: `other-${value}` } }, null, 2)); },
+    changeCredential: () => { const parsed = JSON.parse(settings.toString()); parsed.qq.accessToken = "plain:synthetic-changed"; settings = Buffer.from(JSON.stringify(parsed)); },
+    changeSettings: () => { settings = Buffer.from(settings.toString().replace("6200", "6201")); }, expire: () => { verificationNow = 3000; }, lose: () => { held = false; }, deny: () => { approved = false; } };
 }
 it("previews without touching secrets or stopping; confirms actual migration and preserves legacy source", async () => {
   const s = fixture(), p = await s.preview();
@@ -184,4 +187,39 @@ it("shutdown cancels migration identity wait and preserves rollback before retir
   expect(existsSync(join(s.root, "qq-module-driver-ownership/owner.lock"))).toBe(false);
   expect(JSON.parse(readFileSync(join(s.root, "qq-module-driver-ownership/ownership.json"), "utf8")).phase).toBe("clean-retired");
   expect(getQqStartupMode(s.root)).toBe("blocked");
+});
+
+it("keeps the same scoped QQ consent across unrelated saves before confirmation, during drain and staging", async () => {
+  const s = fixture(), preview = await s.preview();
+  s.changeUnrelatedSettings(1);
+  const legacyStop = s.legacy.prepareMigrationStop.getMockImplementation()!;
+  s.legacy.prepareMigrationStop.mockImplementation(async () => {
+    s.changeUnrelatedSettings(2);
+    return legacyStop();
+  });
+  const create = s.createTransport.getMockImplementation()!;
+  s.createTransport.mockImplementationOnce(() => {
+    const peer = create(), normal = peer.behavior;
+    peer.behavior = request => {
+      if (request.method === "start") s.changeUnrelatedSettings(3);
+      normal(request);
+    };
+    return peer;
+  });
+  expect(await s.confirm(preview)).toEqual({ ok: true, state: "committed" });
+  expect(JSON.parse(s.readSettings().toString()).feishu.appId).toBe("other-3");
+  expect(JSON.parse(s.readSettings().toString()).qq).toEqual(JSON.parse(s.original.toString()).qq);
+  const credentials = new QqSecureCredentialStore(qqSecureCredentialDirectory(s.root), s.secure), metadata = credentials.getMetadata()!;
+  expect(credentials.read({ accountId: "10000", generation: metadata.generation })).toBe("synthetic-upgrade-secret");
+  expect(JSON.parse(readFileSync(join(s.root, "qq-module-migration/state.json"), "utf8")).phase).toBe("selected");
+  expect(s.options.router.getDriver()).toBe("module");
+});
+it("still refuses a changed actual QQ credential during the confirmed lifecycle", async () => {
+  const s = fixture(), preview = await s.preview();
+  const stop = s.legacy.prepareMigrationStop.getMockImplementation()!;
+  s.legacy.prepareMigrationStop.mockImplementation(async () => { s.changeCredential(); return stop(); });
+  expect(await s.confirm(preview)).toEqual({ ok: true, state: "rolled-back" });
+  expect(s.createTransport).not.toHaveBeenCalled();
+  expect(s.options.router.getDriver()).toBe("blocked");
+  expect(JSON.parse(readFileSync(join(s.root, "qq-module-migration/state.json"), "utf8")).phase).toBe("rolled-back");
 });

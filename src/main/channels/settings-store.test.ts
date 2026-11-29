@@ -40,6 +40,7 @@ vi.mock("electron", () => {
 // 必须在 mock 后 import
 // eslint-disable-next-line import/first
 import { loadChannelsSettings, saveChannelsSettings } from "./settings-store";
+import { qqMigrationDigest } from "../qq-modules/migration-plan";
 
 describe("channels/settings-store", () => {
   beforeEach(() => {
@@ -130,5 +131,39 @@ describe("channels/settings-store", () => {
     );
 
     expect(loadChannelsSettings().toolSandbox).toBe("off");
+  });
+
+  it("does not rewrite the stored QQ settings or credential envelope when saving another channel", () => {
+    const file = path.join(os.tmpdir(), "channels-settings.json");
+    saveChannelsSettings({ qq: {
+      enabled: true, listenMode: "loopback", port: 6200, accessToken: "synthetic-only",
+      allowedPrivateUserIds: ["30000"], allowedGroupIds: [], groupRequireMention: true,
+      groupReplyStyle: "reply-and-mention", groupToolPolicy: "off", groupMemoryPolicy: "shared-personal",
+    } });
+    const before = fs.readFileSync(file), qqBefore = JSON.parse(before.toString()).qq;
+    const calls = encryptCalls;
+    const saved = saveChannelsSettings({ feishu: { enabled: true, appId: "other-app" }, inboundPort: 3100 });
+    const after = fs.readFileSync(file), parsed = JSON.parse(after.toString());
+    expect(parsed.qq).toEqual(qqBefore);
+    expect(qqMigrationDigest(after)).toBe(qqMigrationDigest(before));
+    expect(parsed.feishu.appId).toBe("other-app"); expect(parsed.inboundPort).toBe(3100);
+    expect(encryptCalls).toBe(calls);
+    expect(saved.qq.accessToken).toBe("synthetic-only");
+    expect(loadChannelsSettings().qq.accessToken).toBe("synthetic-only");
+  });
+
+  it("preserves sparse legacy QQ fields during unrelated saves, but still applies explicit QQ edits", () => {
+    const file = path.join(os.tmpdir(), "channels-settings.json");
+    const qq = { enabled: true, listenMode: "loopback", accessToken: "plain:synthetic-only" };
+    fs.writeFileSync(file, JSON.stringify({ qq }), "utf8");
+    const digest = qqMigrationDigest(fs.readFileSync(file));
+    saveChannelsSettings({ mirrorToDesktop: false });
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).qq).toEqual(qq);
+    expect(qqMigrationDigest(fs.readFileSync(file))).toBe(digest);
+    const runtime = loadChannelsSettings();
+    expect(runtime.qq.port).toBe(6200);
+    saveChannelsSettings({ qq: { ...runtime.qq, port: 6201 } });
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).qq.port).toBe(6201);
+    expect(qqMigrationDigest(fs.readFileSync(file))).not.toBe(digest);
   });
 });

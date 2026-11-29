@@ -17,6 +17,8 @@ describe("provider preset transport endpoints", () => {
     const gemini = MODEL_PRESETS.find((preset) => preset.providerId === "gemini")!;
     expect(gemini.mainModels[0]).toBe("gemini-4-hydrogen");
     expect(gemini.mainModels).toContain("gemini-4-neon");
+    expect(gemini.mainModels).toContain("gemini-3.5-flash-lite");
+    expect(gemini.mainModels).not.toContain("gemini-2.5-flash-lite");
   });
 
   it("keeps provider display order and custom entries independent of new candidates", () => {

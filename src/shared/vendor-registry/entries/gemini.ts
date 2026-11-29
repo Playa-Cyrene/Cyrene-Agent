@@ -85,8 +85,27 @@ export const GEMINI_REGISTRY = defineVendor({
       ],
     },
     {
-      model: "gemini-2.5-flash",
+      model: "gemini-3.5-flash-lite",
       recommendedFor: ["chat"],
+      note: "官方推荐的 2.5 Flash 后继型号；默认最低思考档，不支持关闭。",
+      unknownCapabilities: [
+        { feature: "sampling", transport: "openai", note: "官方说明 temperature/top_p/top_k 应移除，传入会被忽略；未加采样白名单即不注入采样参数。" },
+        { feature: "structuredOutput", transport: "openai", note: "预设协议没有专用结构化输出规则，保留提示词 JSON 回退。" },
+      ],
+    },
+    {
+      model: "gemini-2.5-flash-lite",
+      recommendedFor: [],
+      note: "不属于 2026-12-01 的官方转发范围，仍可关闭思考；官方仅向过去活跃使用 2.5 系列的用户开放。",
+      unknownCapabilities: [
+        { feature: "sampling", transport: "openai", note: "现有采样白名单未覆盖该型号。" },
+        { feature: "structuredOutput", transport: "openai", note: "预设协议没有专用结构化输出规则，保留提示词 JSON 回退。" },
+      ],
+    },
+    {
+      model: "gemini-2.5-flash",
+      recommendedFor: [],
+      note: "官方已弃用；2026-12-01 起转发至 gemini-3.5-flash-lite 并按新型号计费；官方 OpenAI 端点按 UTC 日期切换推理能力，旧关闭偏好仅在运行时回退最低档；保留名称和中转站原推理规则。",
       unknownCapabilities: [
         { feature: "sampling", transport: "openai", note: "现有采样白名单未覆盖该型号。" },
         { feature: "structuredOutput", transport: "openai", note: "预设协议没有专用结构化输出规则，保留提示词 JSON 回退。" },
@@ -95,7 +114,7 @@ export const GEMINI_REGISTRY = defineVendor({
     {
       model: "gemini-2.5-pro",
       recommendedFor: [],
-      note: "历史清单保留名称；不改写用户请求。",
+      note: "官方已弃用；2026-12-01 起转发至 gemini-3.8-flash 并按新型号计费；保留名称，不改写用户请求。",
     },
   ],
   shortName: "Gemini",
@@ -176,6 +195,23 @@ export const GEMINI_REGISTRY = defineVendor({
     // 官方兼容文档：reasoning_effort 仅 low/medium/high 三档（映射 thinking_level）。
     // Gemini 3 系与 2.5 Pro 官方明确"思考不可关闭" → supportsDisable=false。
     // 产品默认档 medium：官方不传参时动态思考偏重，medium 为成本/质量平衡点。
+    // 3.5 Flash-Lite：官方迁移指南默认 minimal，兼容层支持 minimal/low/medium/high。
+    { modelPattern: /^gemini-3\.5-flash-lite$/i, modelInferencePattern: /^gemini-3\.5-flash-lite$/i, metadata: {
+      status: "supported",
+      evidence: {
+        kind: "official",
+        url: "https://aistudio.google.com/docs/openai#thinking",
+        checkedAt: "2026-11-29",
+        transports: ["openai"],
+      },
+    }, capability: {
+      control: "effort",
+      supportedEfforts: ["minimal", "low", "medium", "high"],
+      defaultEffort: "minimal",
+      lowEffortFallback: "minimal",
+      requestStyle: "openai-effort",
+      supportsDisable: false,
+    } },
     { familyLabel: "gemini-3 系列", modelPattern: /^gemini-3/i, modelInferencePattern: /^gemini-3/i, metadata: legacyMetadata("迁自 src/shared/vendor-registry/entries/gemini.ts"), capability: {
       control: "effort",
       supportedEfforts: ["low", "medium", "high"],
