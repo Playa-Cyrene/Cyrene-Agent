@@ -83,3 +83,40 @@ it("获取二维码期间取消，旧请求不会再显示二维码或开始登�
   expect(send).not.toHaveBeenCalled();
   expect(pollQrStatus).not.toHaveBeenCalled();
 });
+
+it("已确认扫码正在切换连接时取消，仍完成切换并抑制已关闭弹窗的成功通知", async () => {
+  const stopping = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  vi.mocked(ILinkBotAdapter.prototype.stop).mockImplementationOnce(() => {
+    stopping.resolve();
+    return stopped.promise;
+  });
+  vi.mocked(pollQrStatus).mockResolvedValueOnce(confirmed("accepted"));
+  await invoke(IPC.CHANNELS_WECHAT_LOGIN_START);
+  await stopping.promise;
+  await invoke(IPC.CHANNELS_WECHAT_LOGIN_CANCEL);
+  stopped.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(ILinkBotAdapter.prototype.start).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls.filter(([name]) => name === IPC.CHANNELS_WECHAT_LOGIN_DONE)).toEqual([]);
+});
+
+it("切换微信账号期间注销，最后一次连接操作为注销", async () => {
+  const stopping = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  const changes: string[] = [];
+  vi.mocked(ILinkBotAdapter.prototype.stop).mockImplementationOnce(() => {
+    stopping.resolve();
+    return stopped.promise;
+  });
+  vi.mocked(ILinkBotAdapter.prototype.start).mockImplementation(async () => { changes.push("start"); });
+  vi.spyOn(ILinkBotAdapter.prototype, "logout").mockImplementation(async () => { changes.push("logout"); });
+  vi.mocked(pollQrStatus).mockResolvedValueOnce(confirmed("accepted"));
+  await invoke(IPC.CHANNELS_WECHAT_LOGIN_START);
+  await stopping.promise;
+  const logout = invoke(IPC.CHANNELS_WECHAT_LOGOUT);
+  stopped.resolve();
+  await logout;
+  expect(changes).toEqual(["start", "logout"]);
+  expect(send.mock.calls.filter(([name]) => name === IPC.CHANNELS_WECHAT_LOGIN_DONE)).toEqual([]);
+});

@@ -52,6 +52,14 @@ export function setChannelsConversationLifecycle(lifecycle: typeof conversationL
 /** 微信 adapter 全局引用（UI 登录按钮需要） */
 let wxAdapter: ILinkBotAdapter | null = null;
 let wechatLogin: AbortController | undefined;
+let wechatConnectionChange: Promise<void> = Promise.resolve();
+
+// 登录确认后的停启是一次连接切换，不能被关闭扫码窗口拆开，也不能与注销交错。
+function changeWechatConnection(change: () => Promise<void>): Promise<void> {
+  const next = wechatConnectionChange.then(change);
+  wechatConnectionChange = next.catch(() => {});
+  return next;
+}
 let qqAdapter: NapCatAdapter | null = null;
 let qqBotAdapter: QqBotAdapter | null = null;
 
@@ -140,7 +148,7 @@ export async function startChannels(signal?: AbortSignal): Promise<void> {
   }
 
   // 启动所有已注册 adapter
-  await channelManager.startAll();
+  await changeWechatConnection(() => channelManager.startAll());
 
   logger.info(LogTag.Channels, "channels module started");
   broadcastChannelsStatus();
@@ -149,7 +157,7 @@ export async function startChannels(signal?: AbortSignal): Promise<void> {
 /** app.on('before-quit') 调 */
 export async function shutdownChannels(): Promise<void> {
   wechatLogin?.abort();
-  await channelManager.stopAll();
+  await changeWechatConnection(() => channelManager.stopAll());
   await stopInboundServer();
   initialized = false;
   started = false;
@@ -183,8 +191,10 @@ function registerChannelsIpc(
   );
 
   ipc.handle(IPC.CHANNELS_RESTART, async () => {
-    await channelManager.stopAll();
-    await channelManager.startAll();
+    await changeWechatConnection(async () => {
+      await channelManager.stopAll();
+      await channelManager.startAll();
+    });
     broadcastChannelsStatus();
     return { ok: true };
   });
@@ -227,9 +237,10 @@ function registerChannelsIpc(
 	        try {
 	          const creds = await adapter.login(qrcode, signal);
 	          signal.throwIfAborted();
-	          await adapter.stop();
-	          signal.throwIfAborted();
-	          await adapter.start();
+	          await changeWechatConnection(async () => {
+	            await adapter.stop();
+	            await adapter.start();
+	          });
 	          signal.throwIfAborted();
 	          win?.webContents.send(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: true, botId: creds.ilinkBotId });
 	        } catch (err) {
@@ -270,8 +281,9 @@ function registerChannelsIpc(
 
   ipc.handle(IPC.CHANNELS_WECHAT_LOGOUT, async () => {
     wechatLogin?.abort();
-    if (!wxAdapter) return { ok: false };
-    await wxAdapter.logout();
+    const adapter = wxAdapter;
+    if (!adapter) return { ok: false };
+    await changeWechatConnection(() => adapter.logout());
     return { ok: true };
   });
 
@@ -283,9 +295,12 @@ function registerChannelsIpc(
   ipc.handle(IPC.CHANNELS_WECHAT_RUNTIME_UPDATE, () => ({ ok: true }));
 
   ipc.handle(IPC.CHANNELS_WECHAT_INSTALL, async () => {
-    if (!wxAdapter) return { ok: false };
-    await wxAdapter.stop();
-    await wxAdapter.start();
+    const adapter = wxAdapter;
+    if (!adapter) return { ok: false };
+    await changeWechatConnection(async () => {
+      await adapter.stop();
+      await adapter.start();
+    });
     return { ok: true, phase: "ready" };
   });
 
