@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildQqMigrationPlan, readQqMigrationToken } from "./migration-plan";
+import { buildQqMigrationPlan, qqMigrationDigest, readQqMigrationToken } from "./migration-plan";
 import { QqMigrationStore } from "./migration-store";
 import { QqMigrationCoordinator, type QqMigrationOptions } from "./migration";
 import { QqModuleManager } from "./manager";
@@ -49,6 +49,19 @@ describe("QQ legacy configuration migration plan", () => {
     const plan = buildQqMigrationPlan(settings(), identity, {});
     expect(plan).toMatchObject({ channelId: "qq", schemaVersion: 1, identity, credentialKind: "none",
       config: { expectedSelfId: "10000", configRevision: 1, listen: { host: "127.0.0.1", port: 6200 }, allowedPrivateUserIds: ["30000"], allowedGroupIds: ["20000"], groupRequireMention: true } });
+  });
+  it("binds only the validated QQ source, independent of object key order and unrelated edits", () => {
+    const bytes = settings({ accessToken: "enc:YWJj" }), original = JSON.parse(bytes.toString());
+    const qq = Object.fromEntries(Object.entries(original.qq).reverse());
+    const changed = Buffer.from(JSON.stringify({ feishu: { enabled: true }, qq, mirrorToDesktop: false }, null, 2));
+    const digest = qqMigrationDigest(bytes);
+    expect(qqMigrationDigest(changed)).toBe(digest);
+    expect(buildQqMigrationPlan(changed, identity, {}).sourceDigest).toBe(digest);
+    expect(qqMigrationDigest(settings({ accessToken: "enc:ZGVm" }))).not.toBe(digest);
+    expect(qqMigrationDigest(settings({ accessToken: "enc:YWJj", port: 6201 }))).not.toBe(digest);
+    expect(() => qqMigrationDigest(Buffer.from("bad"))).toThrow("invalid-settings");
+    expect(() => qqMigrationDigest(settings({ accessToken: 123 }))).toThrow("unsupported-legacy-settings");
+    expect(() => qqMigrationDigest(settings({ unknownQqField: true }))).toThrow("unsupported-legacy-settings");
   });
   it.each(["127.0.0.2", "127.255.1.3", "::1", "::ffff:127.0.0.2"])("preserves numeric loopback %s", (host) => {
     expect(buildQqMigrationPlan(settings({ listenMode: "custom", customHost: host }), identity, {}).config.listen.host).toBe(host);
@@ -102,7 +115,7 @@ describe("QQ legacy credential boundary", () => {
 });
 
 describe("QQ migration coordinator and recovery", () => {
-  it.each([undefined, "", "  ", "\t\u00a0", "plain:", "plain:  ", "enc:YWJj", "obf:Iw=="])("rejects absent/decoded blank credentials before stopping or persisting intent: %s", async (accessToken) => {
+  it.each(["enc:YWJj", "obf:Iw=="])("rejects decoded blank credentials at confirmation before stopping or persisting intent: %s", async (accessToken) => {
     const s = setup();
     // Obfuscate actual whitespace with the original machine key, not an envelope sentinel.
     if (accessToken?.startsWith("obf:")) {
@@ -127,6 +140,18 @@ describe("QQ migration coordinator and recovery", () => {
     expect(s.peer.messages.find((m) => m.method === "initialize")?.payload).toMatchObject({ credentials: { accessToken: "  test-only-secret  " } });
     expect(readFileSync(s.path)).toEqual(before);
   });
+  it.each([undefined, "", "   ", "\t\u00a0", "plain:", "plain:  "])("refuses a known missing legacy credential at preview (%j)", accessToken => {
+    const s = setup();
+    writeFileSync(s.path, settings({ accessToken }));
+    const before = [s.path, s.history, s.binding].map((file) => readFileSync(file));
+    expect(() => s.preview()).toThrow("credential-required");
+    expect(s.legacy.prepareMigrationStop).not.toHaveBeenCalled();
+    expect(s.options.secureStorage.decryptString).not.toHaveBeenCalled();
+    expect(s.options.createModule).not.toHaveBeenCalled();
+    expect(s.store.read()).toBeNull();
+    expect([s.path, s.history, s.binding].map((file) => readFileSync(file))).toEqual(before);
+  });
+
   it("preview is read-only and redacts credentials; cancellation makes no changes", () => {
     const s = setup(); writeFileSync(s.path, settings({ accessToken: "plain:test-only-secret" }));
     const before = readFileSync(s.path); const preview = s.preview();
