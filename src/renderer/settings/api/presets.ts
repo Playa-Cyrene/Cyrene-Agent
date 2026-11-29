@@ -20,6 +20,7 @@ const PRESENTATION: Record<BuiltinProviderId, Pick<ModelPreset, "iconUrl" | "web
   mimo: { iconUrl: "../icons/providers/xiaomimimo.svg", websiteUrl: "https://mimo.mi.com/" },
   grok: { iconUrl: "../icons/providers/grok.svg", websiteUrl: "https://console.x.ai/" },
   gemini: { iconUrl: "../icons/providers/gemini.svg", websiteUrl: "https://aistudio.google.com/" },
+  "opencode-go": { iconUrl: "../icons/providers/opencode.svg", websiteUrl: "https://opencode.ai/console/go" },
 };
 
 export const MODEL_PRESETS: ModelPreset[] = [

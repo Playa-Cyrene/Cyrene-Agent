@@ -95,6 +95,16 @@ interface VisionValues {
 }
 
 const LOCAL_ENDPOINT_AUTH_FALLBACK = "__CYRENE_LOCAL_NO_AUTH__";
+
+function OpenCodeMark({ size = 24, style }: { size?: number | string; style?: CSSProperties }): ReactNode {
+  return (
+    <svg width={size} height={size} viewBox="0 0 512 512" fill="none" style={style} aria-hidden="true">
+      <path d="M320 224V352H192V224H320Z" fill="currentColor" opacity=".38" />
+      <path fill="currentColor" fillRule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" />
+    </svg>
+  );
+}
+
 const iconByProvider: Record<string, ProviderIconSet> = {
   minimax: { mono: Minimax, color: Minimax.Color },
   deepseek: { mono: DeepSeek, color: DeepSeek.Color },
@@ -108,6 +118,7 @@ const iconByProvider: Record<string, ProviderIconSet> = {
   // Grok 官方即黑白标（无 Color 变体）；Gemini 用四色渐变的 Color 变体
   grok: { mono: Grok },
   gemini: { mono: Gemini, color: Gemini.Color },
+  opencode: { mono: OpenCodeMark },
 };
 
 const runtimeDefaults: RuntimeValues = {
@@ -131,11 +142,12 @@ function providerIcon(provider: string, size = 22): ReactNode {
         : providerKey.includes("glm") || providerKey.includes("智谱") ? "glm"
           : providerKey.includes("kimi") || providerKey.includes("月之暗面") ? "kimi"
             : providerKey.includes("qwen") || providerKey.includes("通义") ? "qwen"
-              : providerKey.includes("chatgpt") || providerKey.includes("openai") ? "chatgpt"
-                : providerKey.includes("claude") || providerKey.includes("anthropic") ? "claude"
-                  : providerKey.includes("mimo") || providerKey.includes("小米") ? "mimo"
-                    : providerKey.includes("grok") ? "grok"
-                      : providerKey.includes("gemini") ? "gemini" : "";
+              : providerKey.includes("opencode") ? "opencode"
+                : providerKey.includes("chatgpt") || providerKey.includes("openai") ? "chatgpt"
+                  : providerKey.includes("claude") || providerKey.includes("anthropic") ? "claude"
+                    : providerKey.includes("mimo") || providerKey.includes("小米") ? "mimo"
+                      : providerKey.includes("grok") ? "grok"
+                        : providerKey.includes("gemini") ? "gemini" : "";
   const icon = iconByProvider[iconKey];
   const Logo = icon?.color ?? icon?.mono;
   return Logo

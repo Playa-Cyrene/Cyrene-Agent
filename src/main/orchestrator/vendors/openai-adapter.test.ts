@@ -17,6 +17,42 @@ const capability: ProviderCapability = {
 };
 
 describe("OpenAICompatAdapter", () => {
+  test("sends OpenCode Go routing session and client identity headers", () => {
+    const adapter = new OpenAICompatAdapter("opencode-go", {
+      ...capability,
+      id: "opencode-go",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      userAgent: "Cyrene-Agent",
+      sessionHeader: "x-opencode-session",
+      sessionIdPrefix: "ses_",
+    });
+    const first = adapter.buildRequest({
+      model: "kimi-k3",
+      sessionId: "conversation-a",
+      messages: [{ role: "user", content: "hi" }],
+    }, {
+      provider: "OpenCode Go",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      model: "kimi-k3",
+      apiKey: "oc_sk_test",
+    });
+    const second = adapter.buildRequest({
+      model: "kimi-k3",
+      sessionId: "conversation-a",
+      messages: [{ role: "user", content: "again" }],
+    }, {
+      provider: "OpenCode Go",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      model: "kimi-k3",
+      apiKey: "oc_sk_test",
+    });
+    expect(first.url).toBe("https://opencode.ai/inference/go/openai/v1/chat/completions");
+    expect(first.headers["User-Agent"]).toBe("Cyrene-Agent");
+    expect(first.headers["x-opencode-session"]).toMatch(/^ses_[a-f0-9]{32}$/);
+    expect(second.headers["x-opencode-session"]).toBe(first.headers["x-opencode-session"]);
+    expect(JSON.parse(first.body)).not.toHaveProperty("sessionId");
+  });
+
   test("Gemini 官方旧 Flash 转发后不改变 wire model 或保存偏好，中转站仍可关闭", () => {
     const adapter = new OpenAICompatAdapter("gemini", { ...capability, id: "gemini", supportsThinking: true });
     const model = "gemini-2.5-flash";

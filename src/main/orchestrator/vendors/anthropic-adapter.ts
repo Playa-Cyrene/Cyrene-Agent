@@ -10,6 +10,7 @@ import {
   TestConnectionResult, ToolCall, ToolExecutionResult, VendorConfig,
 } from "./types";
 import { authHeaderFor } from "./auth";
+import { providerMetadataHeaders } from "./request-metadata";
 import { applyManualReasoningBody, normalizeManualReasoningConfig, resolveConfiguredReasoningCapability } from "../../../shared/manual-reasoning";
 import { applyReasoningPreference } from "./reasoning";
 import { getTimeoutSettings } from "../../timeout-manager";
@@ -284,6 +285,7 @@ export class AnthropicAdapter implements ChatVendorAdapter {
       headers: {
         "Content-Type": "application/json",
         ...authHeaderFor(this.capability, cfg.apiKey, "anthropic"),
+        ...providerMetadataHeaders(this.capability, req.sessionId, cfg.baseUrl),
         "anthropic-version": ANTHROPIC_VERSION,
         ...(dropsStaleThinking ? { "anthropic-beta": THINKING_BLOCK_BINDING_BETA } : {}),
       },

@@ -126,10 +126,12 @@ export async function callSummarizeModel(
   adapter: ChatVendorAdapter,
   settings: AgentLoopSettings,
   signal?: AbortSignal,
+  sessionId?: string,
 ): Promise<string> {
   const prompt = COMPRESSION_PROMPT.replace("{history}", formatConversation(messages));
   const request: ChatRequest = {
     model: settings.model,
+    ...(sessionId ? { sessionId } : {}),
     messages: [
       { role: "system", content: prompt },
       { role: "user", content: "请总结上面的对话历史。" },
