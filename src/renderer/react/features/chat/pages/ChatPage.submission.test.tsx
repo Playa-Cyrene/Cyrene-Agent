@@ -61,13 +61,15 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render(activeSession: ChatSession | null, otherSessions: ChatSession[] = []) {
+async function render(activeSession: ChatSession | null, otherSessions: ChatSession[] = [], listGate?: Promise<void>) {
   const unsubscribe = () => () => {};
   const sessions = [...(activeSession ? [activeSession] : []), ...otherSessions];
   const store = {
-    list: vi.fn(async (options?: { mode?: string }) => sessions
-      .filter((entry) => !options?.mode || entry.mode === options.mode)
-      .map((entry) => ({ ...entry, messageCount: 0 }))),
+    list: vi.fn(async (options?: { mode?: string }) => {
+      if (listGate) await listGate;
+      return sessions.filter((entry) => !options?.mode || entry.mode === options.mode)
+        .map((entry) => ({ ...entry, messageCount: 0 }));
+    }),
     get: vi.fn(async (id: string) => sessions.find((entry) => entry.id === id) ?? null),
     create: vi.fn<ChatStoreApi["create"]>(),
     getSidebarOrganization: vi.fn(async () => null),
@@ -188,4 +190,17 @@ it.each(["通知", "冷启动链接"])("%s 打开另一模式的会话后，输�
   await click("Send A");
   expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(target.id, expect.objectContaining({ rawContent: "A" }));
   expect(store.setActiveSession).toHaveBeenLastCalledWith(target.id, target.mode);
+});
+
+it("冷启动跨模式链接加载目标列表，迟到的列表响应保留指定会话", async () => {
+  const newest = { ...session, id: "newest-learn", mode: "learn" as const };
+  const target = { ...newest, id: "requested-learn" };
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "chat");
+  window.history.replaceState(null, "", `/?sessionId=${target.id}`);
+  const gate = Promise.withResolvers<void>();
+  const store = await render(session, [newest, target], gate.promise);
+  await act(async () => gate.resolve());
+  expect(store.list).toHaveBeenCalledWith({ mode: "learn" });
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(target.id, target.mode);
+  expect(store.get).not.toHaveBeenCalledWith(newest.id);
 });

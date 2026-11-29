@@ -12,7 +12,7 @@ describe("bootstrapReactSession", () => {
 
     await bootstrapReactSession({
       urlSessionId: "work-1",
-      currentMode: "work",
+      getCurrentMode: () => "work",
       openSession,
       refreshSessions,
     });
@@ -26,7 +26,7 @@ describe("bootstrapReactSession", () => {
 
     await bootstrapReactSession({
       urlSessionId: "missing",
-      currentMode: "work",
+      getCurrentMode: () => "work",
       openSession: async () => false,
       refreshSessions,
     });
@@ -40,7 +40,7 @@ describe("bootstrapReactSession", () => {
 
     await bootstrapReactSession({
       urlSessionId: null,
-      currentMode: "work",
+      getCurrentMode: () => "work",
       openSession,
       refreshSessions,
     });
@@ -54,7 +54,7 @@ describe("bootstrapReactSession", () => {
 
     await bootstrapReactSession({
       urlSessionId: "broken",
-      currentMode: "work",
+      getCurrentMode: () => "work",
       openSession: async () => {
         throw new Error("read failed");
       },

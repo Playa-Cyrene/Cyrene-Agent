@@ -41,7 +41,7 @@ export async function openSessionByIdWithDeps<T extends { mode?: string }>(args:
 
 export interface BootstrapReactSessionArgs {
   urlSessionId: string | null;
-  currentMode: ReactSessionMode;
+  getCurrentMode: () => ReactSessionMode;
   openSession: (sessionId: string) => Promise<boolean>;
   refreshSessions: (mode: ReactSessionMode, selectCurrent: boolean) => Promise<void>;
 }
@@ -54,8 +54,8 @@ export async function bootstrapReactSession(args: BootstrapReactSessionArgs): Pr
     } catch {
       // Opening a specific session is best-effort; the real list/select path is authoritative.
     }
-    await args.refreshSessions(args.currentMode, !opened);
+    await args.refreshSessions(args.getCurrentMode(), !opened);
     return;
   }
-  await args.refreshSessions(args.currentMode, true);
+  await args.refreshSessions(args.getCurrentMode(), true);
 }

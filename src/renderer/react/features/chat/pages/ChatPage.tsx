@@ -672,7 +672,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
 
     void bootstrapReactSession({
       urlSessionId: new URLSearchParams(window.location.search).get("sessionId"),
-      currentMode: activeModeRef.current as ReactSessionMode,
+      getCurrentMode: () => activeModeRef.current,
       openSession: openSessionById,
       refreshSessions: async (targetMode, selectCurrent) => {
         await refreshSessions(targetMode as ConversationMode, selectCurrent);
