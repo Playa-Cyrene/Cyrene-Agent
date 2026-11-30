@@ -10,14 +10,6 @@ function parseTimeOfDay(timeOfDay: string): { hours: number; minutes: number } |
   return { hours, minutes };
 }
 
-function atLocalTime(base: Date, timeOfDay: string): Date | null {
-  const parsed = parseTimeOfDay(timeOfDay);
-  if (!parsed) return null;
-  const out = new Date(base);
-  out.setHours(parsed.hours, parsed.minutes, 0, 0);
-  return out;
-}
-
 function intervalMs(schedule: Extract<ScheduleConfig, { kind: "interval" }>): number {
   const unitMs = schedule.unit === "minutes" ? 60_000 : 3_600_000;
   return schedule.every * unitMs;
@@ -41,49 +33,35 @@ export function computeInitialNextFireAt(schedule: ScheduleConfig, now: Date): D
       if (Number.isNaN(runAt.getTime()) || runAt.getTime() <= now.getTime()) return null;
       return runAt;
     }
-    case "daily": {
-      const today = atLocalTime(now, schedule.timeOfDay);
-      if (!today) return null;
-      if (today.getTime() > now.getTime()) return today;
-      const tomorrow = new Date(today);
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      return tomorrow;
-    }
-    case "weekdays": {
-      const candidate = atLocalTime(now, schedule.timeOfDay);
-      if (!candidate) return null;
-      for (let offset = 0; offset <= 7; offset += 1) {
-        const next = new Date(candidate);
-        next.setDate(candidate.getDate() + offset);
-        if (next.getDay() !== 0 && next.getDay() !== 6 && next.getTime() > now.getTime()) return next;
+    case "daily":
+    case "weekdays":
+    case "weekly": {
+      const time = parseTimeOfDay(schedule.timeOfDay);
+      if (!time) return null;
+      for (let offset = 0; offset <= 7; offset++) {
+        const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, time.hours, time.minutes);
+        if (schedule.kind === "weekdays" && (next.getDay() === 0 || next.getDay() === 6)) continue;
+        if (schedule.kind === "weekly" && next.getDay() !== schedule.dayOfWeek) continue;
+        if (next.getTime() > now.getTime()) return next;
       }
       return null;
     }
-    case "weekly": {
-      const candidate = atLocalTime(now, schedule.timeOfDay);
-      if (!candidate) return null;
-      const daysAhead = (schedule.dayOfWeek - now.getDay() + 7) % 7;
-      candidate.setDate(candidate.getDate() + daysAhead);
-      if (candidate.getTime() > now.getTime()) return candidate;
-      candidate.setDate(candidate.getDate() + 7);
-      return candidate;
-    }
     case "monthly": {
-      const candidate = atLocalTime(now, schedule.timeOfDay);
-      if (!candidate) return null;
+      const time = parseTimeOfDay(schedule.timeOfDay);
+      if (!time) return null;
       for (let offset = 0; offset <= 1200; offset += 1) {
-        const next = new Date(now.getFullYear(), now.getMonth() + offset, schedule.dayOfMonth, candidate.getHours(), candidate.getMinutes());
+        const next = new Date(now.getFullYear(), now.getMonth() + offset, schedule.dayOfMonth, time.hours, time.minutes);
         if (next.getMonth() !== (now.getMonth() + offset) % 12) continue;
         if (next.getTime() > now.getTime()) return next;
       }
       return null;
     }
     case "yearly": {
-      const candidate = atLocalTime(now, schedule.timeOfDay);
-      if (!candidate) return null;
+      const time = parseTimeOfDay(schedule.timeOfDay);
+      if (!time) return null;
       for (let offset = 0; offset <= 400; offset += 1) {
         const year = now.getFullYear() + offset;
-        const next = new Date(year, schedule.month - 1, schedule.dayOfMonth, candidate.getHours(), candidate.getMinutes());
+        const next = new Date(year, schedule.month - 1, schedule.dayOfMonth, time.hours, time.minutes);
         if (next.getFullYear() !== year || next.getMonth() !== schedule.month - 1 || next.getDate() !== schedule.dayOfMonth) continue;
         if (next.getTime() > now.getTime()) return next;
       }
@@ -100,36 +78,15 @@ export function computeNextFireAtAfter(schedule: ScheduleConfig, scheduledFireAt
   switch (schedule.kind) {
     case "once":
       return null;
-    case "daily": {
-      const next = new Date(scheduledFireAt);
-      next.setDate(next.getDate() + 1);
-      return next;
-    }
-    case "weekdays": {
-      const next = new Date(scheduledFireAt);
-      do { next.setDate(next.getDate() + 1); } while (next.getDay() === 0 || next.getDay() === 6);
-      return next;
-    }
-    case "weekly": {
-      const next = new Date(scheduledFireAt);
-      next.setDate(next.getDate() + 7);
-      return next;
-    }
-    case "monthly": {
-      for (let offset = 1; offset <= 1200; offset += 1) {
-        const monthIndex = scheduledFireAt.getMonth() + offset;
-        const next = new Date(scheduledFireAt.getFullYear(), monthIndex, schedule.dayOfMonth, scheduledFireAt.getHours(), scheduledFireAt.getMinutes());
-        if (next.getMonth() === ((monthIndex % 12) + 12) % 12) return next;
-      }
-      return null;
-    }
+    case "daily":
+    case "weekdays":
+    case "weekly":
+    case "monthly":
     case "yearly": {
-      for (let offset = 1; offset <= 400; offset += 1) {
-        const year = scheduledFireAt.getFullYear() + offset;
-        const next = new Date(year, schedule.month - 1, schedule.dayOfMonth, scheduledFireAt.getHours(), scheduledFireAt.getMinutes());
-        if (next.getFullYear() === year && next.getMonth() === schedule.month - 1 && next.getDate() === schedule.dayOfMonth) return next;
-      }
-      return null;
+      // 从这次触发所在日期之后重新按配置排程，不继承夏令时跳时产生的偏移。
+      const endOfDay = new Date(scheduledFireAt);
+      endOfDay.setHours(23, 59, 59, 999);
+      return computeInitialNextFireAt(schedule, endOfDay);
     }
     case "interval": {
       if (!Number.isInteger(schedule.every) || schedule.every <= 0) return null;
