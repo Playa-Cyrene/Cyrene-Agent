@@ -13,7 +13,11 @@ const unsignedPath = process.env.QFCA_UNSIGNED_CANDIDATE;
 const scenario = process.env.QQ_UPGRADE_SCENARIO || "success";
 if (!unsignedPath || !isAbsolute(unsignedPath)) throw Error("QFCA_UNSIGNED_CANDIDATE must identify an absolute reviewed offline candidate");
 if (!["success", "wrong-account", "lost-proof", "shutdown-drain", "shutdown-stage"].includes(scenario)) throw Error("Unsupported isolated scenario");
-const root = fs.mkdtempSync(join(tmpdir(), "qq-upgrade-electron-"));
+const runnerRoot = process.env.QQ_UPGRADE_RUNNER_ROOT;
+if (!runnerRoot || !isAbsolute(runnerRoot) || resolve(tmpdir()) !== resolve(runnerRoot)) {
+  throw Error("Run the isolated upgrade through upgrade-integration-runner.cjs");
+}
+const root = fs.mkdtempSync(join(runnerRoot, "qq-upgrade-electron-"));
 app.disableHardwareAcceleration();
 app.setName("Cyrene");
 app.setPath("userData", root);
@@ -46,7 +50,8 @@ async function cleanup() {
   for (const transport of transports) { try { await transport.terminate(); } catch { errors.push("child exit unconfirmed"); } }
   try { await legacy?.stop(); } catch { errors.push("legacy stop failed"); }
   if (errors.length) { console.error("CLEANUP_INCOMPLETE", errors.join("; ")); clearTimeout(watchdog); return false; }
-  fs.rmSync(root, { recursive: true, force: true });
+  // The Node runner owns the temporary directory and removes it only after
+  // this Electron process has exited (Chromium may still hold profile files).
   clearTimeout(watchdog);
   return true;
 }
@@ -239,5 +244,5 @@ const outgoing = text => ({ channel: "qq", chatType: "private", targetId: "30000
   for (const [path, bytes] of preserved) assert.deepEqual(fs.readFileSync(path), bytes);
   console.log("PASS actual child termination, explicit same-host recovery, clean-retired cross-host inheritance without automatic start, actual final child exit");
   console.log("TIMELINE", JSON.stringify(timeline));
-})().then(async () => { if (!await cleanup()) { app.exit(1); return; } console.log(`ALL_REAL_UPGRADE_ELECTRON_PASS scenario=${scenario}`); app.exit(0); })
+})().then(async () => { if (!await cleanup()) { app.exit(1); return; } fs.writeFileSync(join(runnerRoot, "assertions-passed"), scenario, { flag: "wx" }); console.log(`UPGRADE_ELECTRON_ASSERTIONS_PASS scenario=${scenario}`); app.exit(0); })
   .catch(async error => { console.error(error); await cleanup(); app.exit(1); });
