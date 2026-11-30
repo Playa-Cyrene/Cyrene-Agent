@@ -1,6 +1,6 @@
 # 真实 Electron 旧 listener → QFCA 升级隔离验收
 
-`upgrade-integration-electron.cjs` 只运行独立 Electron 入口，不加载 Cyrene 主应用，不访问真实用户 profile、QQ 账号或消息。使用脚本新建的临时 userData，退出前验证停止并删除任务数据。**不启用生产、不提供正式签名人/密钥、不批准任何旧版本。**
+`upgrade-integration-electron.cjs` 只运行独立 Electron 入口，不加载 Cyrene 主应用，不访问真实用户 profile、QQ 账号或消息。使用脚本新建的临时 userData，子进程退出前验证停止，Node 父进程在 Electron 退出后删除任务数据。**不启用生产、不提供正式签名人/密钥、不批准任何旧版本。**
 
 ## 真实与模拟边界
 
@@ -15,8 +15,7 @@
 ```sh
 QFCA_UNSIGNED_CANDIDATE=/absolute/reviewed/unsigned.json \
 QQ_UPGRADE_SCENARIO=success \
-node_modules/electron/dist/electron --headless --ozone-platform=headless \
-  scripts/verify/qq-module/upgrade-integration-electron.cjs
+node scripts/verify/qq-module/upgrade-integration-runner.cjs
 ```
 
 支持的场景：
@@ -27,7 +26,9 @@ node_modules/electron/dist/electron --headless --ozone-platform=headless \
 - `shutdown-drain`：真实旧 turn 挂起时请求 shutdown，等待在途事务，关闭 listener，不允许晚 fork。取消后的 adoption 证据仍不可信；允许 shutdown 返回 ADOPTION_LOST，而非假称 clean retirement。
 - `shutdown-stage`：真实 child 身份探测挂起时 shutdown，无需身份回复即可取消 30 秒等待；确认事务完成回滚、释放事务锁、实际 child exit 和所有权清洁退役，整体耗时小于 10 秒，不允许 shutdown 完成后再 fork。
 
-成功标识为 `ALL_REAL_UPGRADE_ELECTRON_PASS scenario=...`，退出码 0。任何非预期清理失败都会输出 `CLEANUP_INCOMPLETE` 并失败，不能把资源未停当作验收通过。
+Windows PowerShell 对应设置 `$env:QFCA_UNSIGNED_CANDIDATE` 与 `$env:QQ_UPGRADE_SCENARIO` 后执行同一 Node 命令。不要直接启动 Electron 子脚本。清理器的普通进程生命周期回归可单独运行 `node --test scripts/verify/qq-module/upgrade-integration-runner.test.cjs`。
+
+成功标识为 `ALL_REAL_UPGRADE_ELECTRON_PASS scenario=...`，退出码 0。Node 父进程确认 Electron 已退出后才删除其独立临时目录，避免 Windows 仍持有 Chromium profile 文件时发生 EPERM。任何非预期清理失败都会输出 `CLEANUP_INCOMPLETE` 并失败，不能把资源未停当作验收通过。
 
 ## 首轮结果及断言修正
 
