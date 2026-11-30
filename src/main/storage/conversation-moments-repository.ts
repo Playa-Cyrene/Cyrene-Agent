@@ -20,46 +20,86 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object";
 }
 
+type LegacyMoments = { posts?: unknown; comments?: unknown; reactions?: unknown };
+
+class LegacyMomentConflict extends Error {}
+
+/** 旧版会在写迁移标记前提交整批动态，只有与旧内容一致的行才能当作已导入。 */
+function alreadyImported(row: Record<string, unknown> | undefined, payload: string | number): boolean {
+  if (!row) return false;
+  if (row.payload !== payload) throw new LegacyMomentConflict();
+  return true;
+}
+
+function importLegacyRows(database: ConversationDatabase, legacy: LegacyMoments): void {
+  const db = database.db;
+  const findPost = db.prepare("SELECT post_json AS payload FROM moment_posts WHERE id=?");
+  const insertPost = db.prepare("INSERT INTO moment_posts(id,seq,created_at,post_json) VALUES(?,?,?,?)");
+  let seq = Number(db.prepare("SELECT COALESCE(MAX(seq),0) AS seq FROM moment_posts").get()!.seq);
+  for (const post of Array.isArray(legacy.posts) ? legacy.posts : []) {
+    if (!isRecord(post) || typeof post.id !== "string") continue;
+    const payload = JSON.stringify(post);
+    if (alreadyImported(findPost.get(post.id), payload)) continue;
+    insertPost.run(post.id, ++seq, Number(post.createdAt) || 0, payload);
+  }
+
+  const findComment = db.prepare("SELECT comment_json AS payload FROM moment_comments WHERE id=?");
+  const insertComment = db.prepare(`INSERT INTO moment_comments(id,post_id,author,reply_to,source_task_id,created_at,comment_json)
+    VALUES(?,?,?,?,?,?,?)`);
+  for (const comment of Array.isArray(legacy.comments) ? legacy.comments : []) {
+    if (!isRecord(comment) || typeof comment.id !== "string" || typeof comment.postId !== "string") continue;
+    const payload = JSON.stringify(comment);
+    if (alreadyImported(findComment.get(comment.id), payload)) continue;
+    insertComment.run(
+      comment.id, comment.postId, String(comment.author ?? ""),
+      typeof comment.replyTo === "string" ? comment.replyTo : null,
+      typeof comment.sourceTaskId === "string" ? comment.sourceTaskId : null,
+      Number(comment.createdAt) || 0, payload,
+    );
+  }
+
+  const findReaction = db.prepare("SELECT created_at AS payload FROM moment_reactions WHERE post_id=? AND actor=? AND type='like'");
+  const insertReaction = db.prepare("INSERT INTO moment_reactions(post_id,actor,type,created_at) VALUES(?,?,'like',?)");
+  const seenLikes = new Set<string>();
+  for (const reaction of Array.isArray(legacy.reactions) ? legacy.reactions : []) {
+    if (!isRecord(reaction) || typeof reaction.postId !== "string" || typeof reaction.actor !== "string") continue;
+    // 旧导入对源文件里的重复点赞只保留第一条。
+    const key = JSON.stringify([reaction.postId, reaction.actor]);
+    if (seenLikes.has(key)) continue;
+    seenLikes.add(key);
+    const createdAt = Number(reaction.createdAt) || 0;
+    if (alreadyImported(findReaction.get(reaction.postId, reaction.actor), createdAt)) continue;
+    insertReaction.run(reaction.postId, reaction.actor, createdAt);
+  }
+}
+
 export function importMoments(database: ConversationDatabase): void {
-  if (database.db.prepare("SELECT version FROM schema_migrations WHERE version=105").get()) return;
+  const marked = database.db.prepare("SELECT version FROM schema_migrations WHERE version=105");
+  if (marked.get()) return;
+
   const filePath = path.join(database.userDataRoot, "moments.json");
-  let parsed: { posts?: unknown; comments?: unknown; reactions?: unknown } | null = null;
+  let legacy: LegacyMoments | undefined;
   try {
-    if (fs.existsSync(filePath)) {
-      const raw = fs.readFileSync(filePath, "utf8");
-      const candidate = JSON.parse(raw) as { posts?: unknown; comments?: unknown; reactions?: unknown };
-      if (candidate && typeof candidate === "object") parsed = candidate;
-    }
+    const candidate: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (!isRecord(candidate) || Array.isArray(candidate)) throw new Error("旧动态文件格式无效");
+    legacy = candidate;
   } catch (error) {
-    console.warn("[conversation-store] 旧 moments.json 读取失败，保留原文件:", error);
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn("[conversation-store] 旧 moments.json 读取失败，下次启动重试:", error);
+      return;
+    }
   }
-  if (parsed) {
-    const legacy = parsed;
+
+  try {
     database.transaction(() => {
-      const insertPost = database.db.prepare("INSERT INTO moment_posts(id,seq,created_at,post_json) VALUES(?,?,?,?)");
-      for (const [index, post] of (Array.isArray(legacy.posts) ? legacy.posts : []).entries()) {
-        if (!isRecord(post) || typeof post.id !== "string") continue;
-        insertPost.run(post.id, index + 1, Number(post.createdAt) || 0, JSON.stringify(post));
-      }
-      const insertComment = database.db.prepare(`INSERT INTO moment_comments(id,post_id,author,reply_to,source_task_id,created_at,comment_json)
-   VALUES(?,?,?,?,?,?,?)`);
-      for (const comment of Array.isArray(legacy.comments) ? legacy.comments : []) {
-        if (!isRecord(comment) || typeof comment.id !== "string" || typeof comment.postId !== "string") continue;
-        insertComment.run(
-          comment.id, comment.postId, String(comment.author ?? ""),
-          typeof comment.replyTo === "string" ? comment.replyTo : null,
-          typeof comment.sourceTaskId === "string" ? comment.sourceTaskId : null,
-          Number(comment.createdAt) || 0, JSON.stringify(comment),
-        );
-      }
-      const insertReaction = database.db.prepare("INSERT OR IGNORE INTO moment_reactions(post_id,actor,type,created_at) VALUES(?,?,?,?)");
-      for (const reaction of Array.isArray(legacy.reactions) ? legacy.reactions : []) {
-        if (!isRecord(reaction) || typeof reaction.postId !== "string" || typeof reaction.actor !== "string") continue;
-        insertReaction.run(reaction.postId, reaction.actor, "like", Number(reaction.createdAt) || 0);
-      }
+      if (marked.get()) return;
+      if (legacy) importLegacyRows(database, legacy);
+      database.db.prepare("INSERT INTO schema_migrations VALUES(105)").run();
     });
+  } catch (error) {
+    if (!(error instanceof LegacyMomentConflict)) throw error;
+    console.warn("[conversation-store] 旧动态与数据库存在同键不同内容，已回滚本次导入并保留 moments.json，下次启动重试");
   }
-  database.db.prepare("INSERT INTO schema_migrations VALUES(105)").run();
 }
 
 export function runMomentsCommand(database: ConversationDatabase, method: string, args: any[]): unknown {
