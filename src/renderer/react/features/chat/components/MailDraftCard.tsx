@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Clipboard, Paperclip, Pencil, Send, Trash2, X }
 import type { MailDraftCardData, MailDraftStatus } from "../../../../../shared/mail-draft-card";
 import { useTranslation } from "../../../i18n";
 import { MarkdownContent } from "./ChatMessageList";
+import { copyTextToClipboard } from "../../../lib/clipboard";
 import "./MailDraftCard.css";
 
 const { TextArea } = Input;
@@ -131,15 +132,14 @@ export function MailDraftCard(props: {
   }
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText([
-        `To: ${card.to.join(", ")}`,
-        card.cc.length ? `Cc: ${card.cc.join(", ")}` : "",
-        `Subject: ${card.subject}`,
-        "",
-        card.bodyMarkdown,
-      ].filter(Boolean).join("\n"));
-    } catch { setError(t("mailDraft.copyFailed")); }
+    const copied = await copyTextToClipboard([
+      `To: ${card.to.join(", ")}`,
+      card.cc.length ? `Cc: ${card.cc.join(", ")}` : "",
+      `Subject: ${card.subject}`,
+      "",
+      card.bodyMarkdown,
+    ].filter(Boolean).join("\n"));
+    if (!copied) setError(t("mailDraft.copyFailed"));
   }
 
   const locked = busy || card.status !== "draft";

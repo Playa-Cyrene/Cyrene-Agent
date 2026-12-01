@@ -12,8 +12,12 @@ export interface ScreenshotService {
   init(initialHotkey: string): void;
   prewarm(): Promise<void>;
   startFromHotkey(): Promise<{ ok: boolean; reason?: string }>;
-  startFromChatButton(sendInsert?: (data: ScreenshotInsertData) => void): Promise<{ ok: boolean; reason?: string }>;
+  startFromChatButton(
+    sendInsert?: (data: ScreenshotInsertData) => void,
+    target?: "region" | "window",
+  ): Promise<{ ok: boolean; reason?: string }>;
   replaceHotkey(next: string): { ok: boolean; activeHotkey: string | null };
+  setHotkeyEnabled?(enabled: boolean): void;
   suspendHotkey(): void;
   resumeHotkey(): void;
   shutdown(): Promise<void>;
@@ -22,8 +26,16 @@ export interface ScreenshotService {
 export interface ScreenshotServiceDeps {
   client: ScreenshotHelperClient;
   sendInsert(data: ScreenshotInsertData): void;
+  /** Wayland/Linux native capture backend; mutually exclusive with the Windows helper. */
+  capture?(interactive: boolean, target?: "region" | "window"): Promise<{ filePath: string; width: number; height: number }>;
+  copyToClipboard?(filePath: string): void;
+  /** Optional annotation editor; return null when the user cancels. */
+  annotate?(filePath: string): Promise<string | null>;
+  cleanupFile?(filePath: string): void;
   registerShortcut(accelerator: string, callback: () => void): boolean;
   unregisterShortcut(accelerator: string): void;
+  /** 原生 helper 是否可用；缺省视为可用（保持既有行为）。 */
+  isAvailable?(): boolean;
 }
 
 export interface ScreenshotImageProbe {
@@ -31,20 +43,29 @@ export interface ScreenshotImageProbe {
   getSize(): { width: number; height: number };
 }
 
+function pathApiFor(value: string): typeof path.posix {
+  return /^(?:[A-Za-z]:[\\/]|\\\\)/.test(value) ? path.win32 : path;
+}
+
+function fileUrlFor(filePath: string): string {
+  return pathToFileURL(filePath, { windows: pathApiFor(filePath) === path.win32 }).toString();
+}
+
 export function validateScreenshotInsert(
   data: ScreenshotInsertCandidate,
   screenshotDirectory: string,
   loadImage: (filePath: string) => ScreenshotImageProbe,
 ): ScreenshotInsertData | null {
-  const root = path.win32.resolve(screenshotDirectory);
-  const filePath = path.win32.resolve(data.filePath);
-  const relative = path.win32.relative(root, filePath);
+  const pathApi = pathApiFor(screenshotDirectory);
+  const root = pathApi.resolve(screenshotDirectory);
+  const filePath = pathApi.resolve(data.filePath);
+  const relative = pathApi.relative(root, filePath);
   if (
     relative.length === 0
     || relative === ".."
-    || relative.startsWith(`..${path.win32.sep}`)
-    || path.win32.isAbsolute(relative)
-    || path.win32.extname(filePath).toLowerCase() !== ".png"
+    || relative.startsWith(`..${pathApi.sep}`)
+    || pathApi.isAbsolute(relative)
+    || pathApi.extname(filePath).toLowerCase() !== ".png"
   ) {
     return null;
   }
@@ -63,7 +84,7 @@ export function validateScreenshotInsert(
   return {
     ...data,
     filePath,
-    previewUrl: pathToFileURL(filePath, { windows: true }).toString(),
+    previewUrl: fileUrlFor(filePath),
   };
 }
 
@@ -74,8 +95,21 @@ function reasonFrom(error: unknown): string {
 export function createScreenshotService(deps: ScreenshotServiceDeps): ScreenshotService {
   let activeHotkey: string | null = null;
   let suspendedHotkey: string | null = null;
+  let desiredHotkey: string | null = null;
+  let hotkeyEnabled = true;
+  const isAvailable = () => deps.isAvailable?.() ?? true;
 
   const startFromHotkey = async (): Promise<{ ok: boolean; reason?: string }> => {
+    if (!isAvailable()) return { ok: false, reason: "SCREENSHOT_HELPER_UNAVAILABLE" };
+    if (deps.capture) {
+      try {
+        const result = await deps.capture(false);
+        deps.copyToClipboard?.(result.filePath);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, reason: reasonFrom(error) };
+      }
+    }
     try {
       await deps.client.start("clipboard-only", "hotkey");
       return { ok: true };
@@ -86,7 +120,36 @@ export function createScreenshotService(deps: ScreenshotServiceDeps): Screenshot
 
   const startFromChatButton = async (
     sendInsert: (data: ScreenshotInsertData) => void = deps.sendInsert,
+    target: "region" | "window" = "region",
   ): Promise<{ ok: boolean; reason?: string }> => {
+    if (!isAvailable()) return { ok: false, reason: "SCREENSHOT_HELPER_UNAVAILABLE" };
+    if (deps.capture) {
+      try {
+        const result = await deps.capture(true, target);
+        let filePath = result.filePath;
+        let hasAnnotations = false;
+        if (deps.annotate) {
+          const annotated = await deps.annotate(filePath);
+          if (!annotated) {
+            deps.cleanupFile?.(filePath);
+            return { ok: false, reason: "SCREENSHOT_CANCELLED" };
+          }
+          filePath = annotated;
+          hasAnnotations = true;
+        }
+        sendInsert({
+          filePath,
+          width: result.width,
+          height: result.height,
+          mime: "image/png",
+          previewUrl: fileUrlFor(filePath),
+          hasAnnotations,
+        });
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, reason: reasonFrom(error) };
+      }
+    }
     try {
       const result = await deps.client.start("clipboard-and-file", "chat-button");
       if (!result.filePath) {
@@ -97,7 +160,7 @@ export function createScreenshotService(deps: ScreenshotServiceDeps): Screenshot
         width: result.width,
         height: result.height,
         mime: result.mime,
-        previewUrl: pathToFileURL(result.filePath, { windows: true }).toString(),
+        previewUrl: fileUrlFor(result.filePath),
         hasAnnotations: result.hasAnnotations,
       });
       return { ok: true };
@@ -119,6 +182,13 @@ export function createScreenshotService(deps: ScreenshotServiceDeps): Screenshot
   const replaceHotkey = (
     next: string,
   ): { ok: boolean; activeHotkey: string | null } => {
+    if (!isAvailable()) return { ok: true, activeHotkey: null };
+    desiredHotkey = next;
+    if (!hotkeyEnabled) return { ok: true, activeHotkey: null };
+    if (suspendedHotkey) {
+      suspendedHotkey = next;
+      return { ok: true, activeHotkey: null };
+    }
     const previous = activeHotkey;
     if (previous === next) {
       return { ok: true, activeHotkey: previous };
@@ -139,9 +209,11 @@ export function createScreenshotService(deps: ScreenshotServiceDeps): Screenshot
 
   return {
     init(initialHotkey) {
+      if (!isAvailable()) return;
       replaceHotkey(initialHotkey);
     },
     async prewarm() {
+      if (!isAvailable() || deps.capture) return;
       try {
         await deps.client.ensureStarted();
       } catch (error) {
@@ -153,6 +225,15 @@ export function createScreenshotService(deps: ScreenshotServiceDeps): Screenshot
     startFromHotkey,
     startFromChatButton,
     replaceHotkey,
+    setHotkeyEnabled(enabled) {
+      hotkeyEnabled = enabled;
+      if (!enabled) {
+        if (activeHotkey) deps.unregisterShortcut(activeHotkey);
+        activeHotkey = null;
+      } else if (!suspendedHotkey && desiredHotkey) {
+        replaceHotkey(desiredHotkey);
+      }
+    },
     suspendHotkey() {
       if (!activeHotkey || suspendedHotkey) return;
       suspendedHotkey = activeHotkey;
@@ -161,6 +242,7 @@ export function createScreenshotService(deps: ScreenshotServiceDeps): Screenshot
     },
     resumeHotkey() {
       if (!suspendedHotkey) return;
+      if (!hotkeyEnabled) { suspendedHotkey = null; return; }
       if (register(suspendedHotkey)) {
         activeHotkey = suspendedHotkey;
         suspendedHotkey = null;

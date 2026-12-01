@@ -8,16 +8,22 @@ export interface PetWindowLike {
 }
 
 type PositionLogger = (message: string, error: unknown) => void;
+type WindowMover = (window: PetWindowLike, bounds: Rectangle) => void | Promise<void>;
 
 export class PetWindowMoveController {
   private pendingPosition: WindowPosition | null = null;
   private moveTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastWindow: PetWindowLike | null = null;
+  private lastPosition: WindowPosition | null = null;
+  private moving = false;
+  private queuedMove: { window: PetWindowLike; bounds: Rectangle } | null = null;
 
   constructor(
     private readonly getWindow: () => PetWindowLike | null,
     private readonly getWindowSize: () => Size,
     private readonly persistPosition: (position: WindowPosition) => void,
     private readonly logWarning: PositionLogger = (message, error) => console.warn(message, error),
+    private readonly moveWindow: WindowMover = (window, bounds) => window.setBounds(bounds, false),
   ) {}
 
   moveRelative(dx: unknown, dy: unknown): void {
@@ -28,7 +34,9 @@ export class PetWindowMoveController {
     const window = this.getUsableWindow();
     if (!window) return;
     try {
-      const [x, y] = window.getPosition();
+      const current = this.currentPosition(window);
+      if (!current) return;
+      const { x, y } = current;
       const position = normalizeWindowPosition(x + normalizedDx, y + normalizedDy);
       if (!position) return;
       this.applyPosition(window, position);
@@ -58,8 +66,7 @@ export class PetWindowMoveController {
     const window = this.getUsableWindow();
     if (!window) return;
     try {
-      const [x, y] = window.getPosition();
-      const position = normalizeWindowPosition(x, y);
+      const position = this.currentPosition(window);
       if (position) this.persistPosition(position);
     } catch (error) {
       this.logWarning("[Cyrene] Failed to persist the pet window position:", error);
@@ -70,6 +77,9 @@ export class PetWindowMoveController {
     if (this.moveTimer !== null) clearTimeout(this.moveTimer);
     this.moveTimer = null;
     this.pendingPosition = null;
+    this.queuedMove = null;
+    this.lastWindow = null;
+    this.lastPosition = null;
   }
 
   private flushPending(): void {
@@ -87,11 +97,36 @@ export class PetWindowMoveController {
   }
 
   private applyPosition(window: PetWindowLike, position: WindowPosition): void {
-    const currentPosition = window.getPosition();
-    const current = normalizeWindowPosition(currentPosition[0], currentPosition[1]);
+    const current = this.currentPosition(window);
     if (current?.x === position.x && current.y === position.y) return;
+    this.lastWindow = window;
+    this.lastPosition = position;
     // 固定配置中的逻辑尺寸，避免分数缩放下连续移动时累积像素取整误差。
-    window.setBounds({ ...position, ...this.getWindowSize() }, false);
+    this.queueWindowMove(window, { ...position, ...this.getWindowSize() });
+  }
+
+  private currentPosition(window: PetWindowLike): WindowPosition | null {
+    if (window === this.lastWindow && this.lastPosition) return this.lastPosition;
+    const [x, y] = window.getPosition();
+    return normalizeWindowPosition(x, y);
+  }
+
+  private queueWindowMove(window: PetWindowLike, bounds: Rectangle): void {
+    if (this.moving) {
+      this.queuedMove = { window, bounds };
+      return;
+    }
+    const result = this.moveWindow(window, bounds);
+    if (!(result instanceof Promise)) return;
+    this.moving = true;
+    void result.catch((error) => {
+      this.logWarning("[Cyrene] Failed to move pet window:", error);
+    }).finally(() => {
+      this.moving = false;
+      const next = this.queuedMove;
+      this.queuedMove = null;
+      if (next) this.queueWindowMove(next.window, next.bounds);
+    });
   }
 
   private getUsableWindow(): PetWindowLike | null {

@@ -1,3 +1,5 @@
+import { withAccessibleToastWindow } from "../toast/toast-accessibility";
+import { setNotificationsControlHandler } from "../control/control-server";
 import { afterStartup } from "./ipc-scope";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { registerChatSurfaceIpc } from "../chats/chat-surface-ipc";
@@ -14,12 +16,17 @@ import { app, BrowserWindow, screen, session } from "electron";
 import http from "node:http";
 import * as fs from "fs";
 import * as path from "path";
-import { autoUpdater } from "electron-updater";
+import { getAppUpdater } from "../updater/transactional-appimage-updater";
 
 import { getExternalContentPaths } from "../external-content-paths";
 import { migrateStagedExternalContent } from "../external-content-migration";
 import { logger, LogTag } from "../logger";
 import { IPC } from "../../shared/ipc-channels";
+import { isDev } from "../env";
+import { withLinuxCursorFallback } from "../linux/cursor-position";
+import { showWindowInactive } from "../linux/inactive-window";
+import { createSystemNotifier } from "../linux/system-notification";
+import { rememberOutputPosition } from "../pet-overlay/output-position";
 import {
   loadGeneralSettings,
   saveGeneralSettings,
@@ -95,6 +102,9 @@ import { registerBrowserPanelIpc } from "../browser/browser-panel-ipc";
 import { registerMomentsIpc } from "../moments/moments-ipc";
 import { registerChatUiIpc, getActiveChatSessionId } from "../chats/chat-ui-ipc";
 import { createToastWindowController } from "../toast/toast-window";
+import { createToastOverlayController } from "../toast/toast-overlay";
+import { setToastTestControlHandler } from "../control/control-server";
+import { resolveOverlayBackend, shouldUsePetOverlay } from "../pet-overlay";
 import { createToastService } from "../toast/toast-service";
 import { toastEvents } from "../toast/toast-events";
 import { createToastWindowShell } from "../windows/create-toast-window";
@@ -278,6 +288,10 @@ export async function createRuntimeDependencies(
   app.on("will-quit", () => {
     pendingTurnLifecycle.disposeAll();
   });
+  const systemNotifier = process.platform === "linux" ? createSystemNotifier() : null;
+  if (systemNotifier) {
+    shutdown.register({ id: "system-notifications", phase: "stopLocalResources", dispose: () => systemNotifier.dispose() });
+  }
   shutdown.register({ id: "shell-completion-dispatch", phase: "quiesce", dispose: disposeShellCompletionDispatch });
   shutdown.register({ id: "shell-jobs", phase: "stopLocalResources", dispose: disposeAllShellJobs });
 
@@ -508,6 +522,8 @@ export async function createRuntimeDependencies(
         const initialSettings = loadGeneralSettings();
         const screenshot = initializeScreenshotService({
           initialHotkey: initialSettings.screenshotHotkey ?? "Alt+Shift+S",
+          initialHotkeyEnabled: initialSettings.screenshotHotkeyEnabled !== false,
+          saveShortcutSettings: (settings) => { saveGeneralSettings(settings); },
           getReactChatWindow: () => reactChatWindow,
           capturePetWindow: () => shell.windowManager.capturePetWindow(),
           ipc: shell.ipc,
@@ -766,7 +782,7 @@ export async function createRuntimeDependencies(
           requestControlledShutdown: (input) => shutdown.requestControlledShutdown(input),
         });
         installUpdateShutdownFallback({
-          updater: autoUpdater as unknown as UpdateLifecycleLike,
+          updater: getAppUpdater() as unknown as UpdateLifecycleLike,
           coordinator: shutdown,
           finalAction: () => services.update.install(),
         });
@@ -827,17 +843,41 @@ export async function createRuntimeDependencies(
       }),
       wireToastCenter: ({ ipc, windowManager }) => {
         // 提醒中心组合根：窗口控制器 + 生命周期权威服务 + 事件总线订阅
-        const toastWindowController = createToastWindowController({
+        const toastWindowController = withAccessibleToastWindow(createToastWindowController({
           createWindow: createToastWindowShell,
+          showInactiveWindow: showWindowInactive,
           getChatWindow: () => reactChatWindow,
           getDisplayMatching: (bounds) => screen.getDisplayMatching(bounds),
-          getCursorScreenPoint: () => screen.getCursorScreenPoint(),
-        });
+          getCursorScreenPoint: () => withLinuxCursorFallback(() => screen.getCursorScreenPoint()),
+          createOverlayController: () => {
+            if (process.platform !== "linux" || !shouldUsePetOverlay() || resolveOverlayBackend() !== "layer") {
+              return null;
+            }
+            try {
+              return createToastOverlayController({
+                isDev,
+                resolveDisplay: () => {
+                  const chat = reactChatWindow;
+                  const display = chat && !chat.isDestroyed()
+                    ? screen.getDisplayMatching(chat.getBounds())
+                    : screen.getDisplayNearestPoint(withLinuxCursorFallback(() => screen.getCursorScreenPoint()));
+                  return { workArea: display.workArea, label: display.label };
+                },
+              });
+            } catch (error) {
+              console.warn("[ToastOverlay] unavailable:", error instanceof Error ? error.message : String(error));
+              return null;
+            }
+          },
+        }), isDev);
+        setNotificationsControlHandler(() => toastWindowController.openAccessible());
         const toastService = createToastService({
           bus: toastEvents,
           window: toastWindowController,
           activate: (request) => { activation.request(request); },
           openTasksWindow: () => { void windowManager.openScheduledTasks(); },
+          notifySystem: systemNotifier ? (input) => systemNotifier.show(input) : undefined,
+          isAppFocused: () => BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isFocused()),
           // 音效总开关：设置页可关；每次弹窗时读取，改动即时生效
           isSoundEnabled: () => loadGeneralSettings().toastSoundEnabled,
           shouldSuppressNotify: (event) => {
@@ -849,6 +889,16 @@ export async function createRuntimeDependencies(
             return getActiveChatSessionId() === event.sessionId;
           },
         });
+
+        setToastTestControlHandler(() => {
+          toastEvents.publishSchedulerFinished({
+            schedulerRunId: `control-test-${Date.now()}`,
+            taskId: "control-test",
+            taskTitle: "Cyrene Toast 测试",
+            status: "success",
+            outputPreview: "来自本地控制通道的 Wayland overlay 测试",
+          });
+        });
         toastService.registerIpc(ipc);
         // 预创建隐藏窗口，提前加载渲染页，首次弹出零延迟
         void Promise.resolve().then(() => {
@@ -858,6 +908,7 @@ export async function createRuntimeDependencies(
           id: "toast-center",
           phase: "stopLocalResources",
           dispose: async () => {
+            setNotificationsControlHandler(null);
             toastService.dispose();
             toastWindowController.dispose();
           },

@@ -31,6 +31,16 @@ export interface ToastServiceDeps {
    * 仅通知档使用；等待操作档不受抑制（长输出流里卡片易被滚没）。
    */
   shouldSuppressNotify?: (event: SchedulerFinishedEvent) => boolean;
+  /** 没有可见应用窗口时发送原生桌面通知；点击后走同一激活路由。 */
+  notifySystem?: (input: {
+    title: string;
+    body: string;
+    urgency: "normal" | "critical";
+    silent: boolean;
+    timeoutType: "default" | "never";
+    onClick(): void;
+  }) => { close(): void } | null | undefined;
+  isAppFocused?: () => boolean;
 }
 
 /** 去重键：类别 + 业务身份 */
@@ -43,6 +53,7 @@ export function createToastService(deps: ToastServiceDeps) {
   const nowFn = deps.now ?? (() => Date.now());
   const soundEnabled = deps.isSoundEnabled ?? (() => true);
   const shouldSuppressNotify = deps.shouldSuppressNotify ?? (() => false);
+  const isAppFocused = deps.isAppFocused ?? (() => true);
 
   /** 当前显示中的 toast（可见状态） */
   const activeToasts = new Map<string, ToastItem>();
@@ -52,6 +63,7 @@ export function createToastService(deps: ToastServiceDeps) {
   const planRunIds = new Set<string>();
   /** 通知档 10s 自动消隐定时器（主进程为权威） */
   const notifyTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
+  const systemNotifications = new Map<string, { close(): void }>();
 
   // ── 音效合并：300ms 窗口内只播一次，等待操作档可顶替轻提示 ──
 
@@ -78,13 +90,27 @@ export function createToastService(deps: ToastServiceDeps) {
   // ── 推送与移除（渲染页只被动响应） ─────────────────────
 
   function pushToast(item: ToastItem): void {
+    const hadVisibleToast = deps.window.isVisible();
     activeToasts.set(item.id, item);
     const payload: ToastPushPayload = { ...item, sound: decideSound(item.tier) };
     deps.window.send(IPC.TOAST_PUSH, payload);
     deps.window.syncVisibility(true);
+    if (!hadVisibleToast && !isAppFocused() && deps.notifySystem) {
+      const handle = deps.notifySystem({
+        title: item.title,
+        body: item.summary ?? "",
+        urgency: item.tier === "action-pending" ? "critical" : "normal",
+        silent: !soundEnabled(),
+        timeoutType: item.tier === "action-pending" ? "never" : "default",
+        onClick: () => { activateToastTarget(item); removeToast(item.id); },
+      });
+      if (handle) systemNotifications.set(item.id, handle);
+    }
   }
 
   function removeToast(id: string): void {
+    systemNotifications.get(id)?.close();
+    systemNotifications.delete(id);
     // 通知档提前结束（点击/关闭）时清掉自动消隐定时器
     const timer = notifyTimeouts.get(id);
     if (timer) {
@@ -258,9 +284,7 @@ export function createToastService(deps: ToastServiceDeps) {
 
   // ── 用户交互（渲染页只上报 id，跳转由这里查权威状态解析） ──
 
-  function handleClicked(id: string): void {
-    const item = activeToasts.get(id);
-    if (!item) return;
+  function activateToastTarget(item: ToastItem): void {
     switch (item.target.type) {
       case "session":
         deps.activate({ kind: "chat", sessionId: item.target.sessionId });
@@ -273,6 +297,12 @@ export function createToastService(deps: ToastServiceDeps) {
         }
         break;
     }
+  }
+
+  function handleClicked(id: string): void {
+    const item = activeToasts.get(id);
+    if (!item) return;
+    activateToastTarget(item);
     // 点击即视觉消隐；等待操作档的去重记忆保留到业务结算
     removeToast(id);
   }
@@ -327,6 +357,8 @@ export function createToastService(deps: ToastServiceDeps) {
     dispose(): void {
       for (const unsubscribe of unsubscribers) unsubscribe();
       unsubscribers.length = 0;
+      for (const notification of systemNotifications.values()) notification.close();
+      systemNotifications.clear();
     },
   };
 }

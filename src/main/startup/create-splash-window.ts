@@ -1,5 +1,6 @@
 import { app, BrowserWindow, screen } from "electron";
 import path from "node:path";
+import { setHyprlandWindowAlwaysOnTop } from "../linux/hyprland-always-on-top";
 
 export interface CreateSplashWindowContext {
   isDev: boolean;
@@ -41,6 +42,7 @@ export function createSplashWindow(ctx: CreateSplashWindowContext): BrowserWindo
       },
     });
 
+    void setHyprlandWindowAlwaysOnTop(window, true);
     window.setIgnoreMouseEvents(true);
 
     if (ctx.isDev) {
