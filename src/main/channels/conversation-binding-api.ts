@@ -53,8 +53,8 @@ export async function bindContextConversation(
   if (!store.list().externalChats.some((chat) => chat.sessionId === value.sessionId)) {
     return { ok: false, error: "外部聊天不存在" };
   }
-  if (!conversationExists(value.conversationId)) return { ok: false, error: "桌面对话不存在" };
   try {
+    if (!(await conversationExists(value.conversationId))) return { ok: false, error: "桌面对话不存在" };
     store.bind(value.sessionId, value.conversationId);
     return { ok: true };
   } catch (err) {
