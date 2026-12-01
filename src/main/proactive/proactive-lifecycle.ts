@@ -79,12 +79,12 @@ export function createProactiveLifecycle(options: ProactiveLifecycleOptions): Pr
   }
 
   async function getProactiveHistories(): Promise<{ ordinary: ProactiveHistoryTurn[]; proactive: ProactiveHistoryTurn[] }> {
-    const ordinaryMeta = (await chatsStore.listSessions()).find((session) => session.purpose !== "proactive-chat");
+    const sessions = await chatsStore.listSessions();
+    const ordinaryMeta = sessions.find((session) => session.purpose !== "proactive-chat");
+    const proactiveMeta = sessions.find((session) => session.purpose === "proactive-chat");
     const [ordinaryProjection, proactiveProjection] = await Promise.all([
-      ordinaryMeta ? conversationJournal.readProjection(ordinaryMeta.id) : Promise.resolve(null),
-      ((await chatsStore.listSessions()).find((session) => session.purpose === "proactive-chat")
-        ? conversationJournal.readProjection((await chatsStore.listSessions()).find((session) => session.purpose === "proactive-chat")!.id)
-        : Promise.resolve(null)),
+      ordinaryMeta ? conversationJournal.readProjection(ordinaryMeta.id) : null,
+      proactiveMeta ? conversationJournal.readProjection(proactiveMeta.id) : null,
     ]);
     return {
       ordinary: toProactiveHistory(ordinaryProjection?.messages ?? []),
