@@ -44,7 +44,7 @@ function hyprlandHarness(initial: TestBind[] = []) {
   return { binds, run };
 }
 
-describe("toHyprlandBind", () => {
+describe.skipIf(process.platform !== "linux")("toHyprlandBind", () => {
   it("maps Electron accelerators", () => {
     expect(toHyprlandBind("Alt+Shift+S")).toBe("ALT + SHIFT + S");
     expect(toHyprlandBind("Control+Shift+F12")).toBe("CTRL + SHIFT + F12");

@@ -13,6 +13,7 @@ const HOST_RESTART_DELAYS_MS = [500, 1500, 3000];
 const HOST_STABLE_RESET_MS = 10_000;
 
 export interface ToastOverlayDisplay {
+  bounds: { x: number; y: number; width: number; height: number };
   workArea: { x: number; y: number; width: number; height: number };
   label?: string;
 }
@@ -71,15 +72,18 @@ export function createToastOverlayController(
     if (options.resolveDisplay) return options.resolveDisplay();
     const point = screen.getCursorScreenPoint();
     const display = screen.getDisplayNearestPoint(point);
-    return { workArea: display.workArea, label: display.label };
+    return { bounds: display.bounds, workArea: display.workArea, label: display.label };
   };
 
   const position = (): { x: number; y: number; output?: string } => {
-    const area = displayInfo().workArea;
-    const output = normalizeOutputName(displayInfo().label);
+    const display = displayInfo();
+    const { bounds, workArea: area } = display;
+    const output = normalizeOutputName(display.label);
     return {
-      x: Math.max(0, area.width - TOAST_WINDOW_WIDTH),
-      y: Math.max(0, area.height - contentHeight),
+      // Native hosts receive output-local coordinates, while Electron reports
+      // workArea in global desktop coordinates.
+      x: Math.max(0, area.x - bounds.x + area.width - TOAST_WINDOW_WIDTH),
+      y: Math.max(0, area.y - bounds.y + area.height - contentHeight),
       output,
     };
   };

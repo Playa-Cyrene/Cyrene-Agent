@@ -11,7 +11,7 @@ const client={pid:process.pid,address:"0x123",title:"Cyrene mode",initialTitle:"
 const window=()=>({getTitle:()=>"Cyrene mode",isDestroyed:()=>false,isMaximized:()=>true,maximize:vi.fn(),unmaximize:vi.fn()});
 beforeEach(()=>{vi.stubEnv("HYPRLAND_INSTANCE_SIGNATURE","test");state.clients=[{...client}];state.calls=[];state.error=null;});
 afterEach(()=>vi.unstubAllEnvs());
-describe("Hyprland 窗口显示模式",()=>{
+describe.skipIf(process.platform !== "linux")("Hyprland 窗口显示模式",()=>{
   it("Electron 返回 maximized 的普通窗口仍显示还未最大化；点击明确设置 compositor 最大化",async()=>{
     const win=window();expect(await isWindowMaximized(win as never)).toBe(false);
     expect(await toggleWindowMaximized(win as never)).toBe(true);

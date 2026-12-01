@@ -16,7 +16,7 @@ function windowStub() {
     isMaximized: () => false, isFullScreen: () => false });
 }
 const client = { address: "0x123", pid: process.pid, title: "new title", initialTitle: "Cyrene test", at:[100,200],size:[800,600],floating:true };
-describe("Hyprland 普通窗口定位与保存", () => {
+describe.skipIf(process.platform !== "linux")("Hyprland 普通窗口定位与保存", () => {
  it("使用唯一当前进程窗口，先 resize 后 move，保存 compositor 坐标并在重建时恢复", async () => {
   mocks.clients=[client];const win=windowStub();
   attachHyprlandWindowPlacement(win as never,"music",{x:300,y:250,width:500,height:400},true);win.emit("show"); await vi.advanceTimersByTimeAsync(0);

@@ -229,7 +229,9 @@ async function resolveExecutionPlan(
   const REJECT_REASON: Record<"disabled" | "not_ready" | "wrap_failed", string> = {
     disabled: process.platform === "win32"
       ? "沙箱未启用，受限权限下所有 Shell 命令（包括只读命令）都要求沙箱可用，本次未执行。请恢复沙箱；「每次审批」的单次批准也不能绕过已禁用的沙箱。"
-      : "沙箱未启用：当前平台尚不支持受限 Shell 沙箱，所有命令（包括只读命令）都要求沙箱可用，本次未执行。请改用专用读取/搜索工具；「每次审批」的单次批准也不能绕过不可用的沙箱。",
+      : process.platform === "linux"
+        ? "Linux 沙箱未启用或 bubblewrap/socat 不可用，所有命令（包括只读命令）均未执行。请安装并修复 bwrap/socat 后重试；「每次审批」的单次批准也不能绕过不可用的沙箱。"
+        : "当前平台尚不支持受限 Shell 沙箱，所有命令（包括只读命令）均未执行。请改用专用读取/搜索工具；「每次审批」的单次批准也不能绕过不可用的沙箱。",
     not_ready: "沙箱不可用（初始化失败），本次未执行。受限权限下包括只读命令在内的所有 Shell 命令都要求沙箱可用，请在设置中安装或修复沙箱后重试；单次批准不能绕过沙箱。",
     wrap_failed: "沙箱包装失败，该命令已终止（未执行）。受限权限下所有 Shell 命令都必须成功包装，请修复沙箱后重试；单次批准不能绕过沙箱。",
   };
@@ -671,7 +673,7 @@ export const runShellTool: ToolDefinition = {
     "stdout+stderr 合计上限 64MB，超限自动终止），不阻塞本轮对话。执行上限沿用 timeout_ms（未传则 30 分钟）。" +
     "之后用 shell_job 工具查询状态（可带 wait_ms 阻塞等待）或终止任务。\n\n" +
     "安全说明：受限权限（完全只读、只读、指定目录、每次审批）下，前后台所有命令（包括只读命令）都必须在沙箱可用且包装成功后执行。" +
-    "沙箱被关闭或不可用时会拒绝执行；逐次批准不等于绕过已禁用的沙箱。当前受限沙箱仅支持 Windows，非 Windows 平台不可用；请优先使用专用读取/搜索工具，或由用户修复、恢复沙箱。" +
+    "沙箱被关闭或不可用时会拒绝执行；逐次批准不等于绕过已禁用的沙箱。Windows 使用 SRT 沙箱；Linux 使用 bubblewrap，缺少 bwrap/socat 时会按 fail-closed 拒绝执行；macOS 当前不支持该受限沙箱路径。" +
     "灾难命令（format/shutdown/dd 等）一律拒绝。\n" +
     "参数：command (完整命令行字符串，如 \"git status\")，cwd (可选工作目录)，shell (cmd 或 bash；Windows 默认 cmd，Linux/macOS 默认 bash)，" +
     "timeout_ms (可选执行上限毫秒数，1000–1800000，设置后禁用无输出检测)，" +

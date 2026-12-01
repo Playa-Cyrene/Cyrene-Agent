@@ -10,6 +10,7 @@ import { verifyLinuxArtifacts } from "./linux-artifacts.mjs";
 let root, binDir, staged, metadata;
 const publish = { provider: "github", owner: "Playa-Cyrene", repo: "Cyrene-Agent" };
 const sha = (bytes, kind, encoding = "hex") => createHash(kind).update(bytes).digest(encoding);
+const testLinux = process.platform === "linux" ? test : test.skip;
 async function verify() {
   return verifyLinuxArtifacts({ releaseDir: root, version: "1.3.7", expectedPublish: publish, stagedBinDir: staged,
     workerScript: path.join(root, "worker-source.py") });
@@ -39,32 +40,32 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
-test("完整产物通过", async () => { assert.deepEqual((await verify()).errors, []); });
-test("Linux 产物跟随上游正式 SemVer", async () => {
+testLinux("完整产物通过", async () => { assert.deepEqual((await verify()).errors, []); });
+testLinux("Linux 产物跟随上游正式 SemVer", async () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const pkg = JSON.parse(await readFile(path.join(repoRoot, "package.json"), "utf8"));
   assert.match(pkg.version, /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/);
 });
-test("缺失安装 worker 会拒绝产物", async () => {
+testLinux("缺失安装 worker 会拒绝产物", async () => {
   await rm(path.join(binDir,"appimage-worker.py"));
   assert.ok((await verify()).errors.some(error=>error.includes("appimage-worker.py")));
 });
-test("安装 worker 与当前源码不符会拒绝产物", async () => {
+testLinux("安装 worker 与当前源码不符会拒绝产物", async () => {
   await writeFile(path.join(binDir,"appimage-worker.py"),"old worker");
   assert.ok((await verify()).errors.some(error=>error.includes("worker mismatch")));
 });
-test("同尺寸替换 AppImage 也会拒绝", async () => {
+testLinux("同尺寸替换 AppImage 也会拒绝", async () => {
   await writeFile(path.join(root, metadata.path), Buffer.alloc(metadata.files[0].size));
   assert.ok((await verify()).errors.some((e) => e.includes("sha512 mismatch")));
 });
-test("截断 AppImage 同时报告大小和摘要不一致", async () => {
+testLinux("截断 AppImage 同时报告大小和摘要不一致", async () => {
   await writeFile(path.join(root, metadata.path), "short");
   const { errors } = await verify();
   assert.ok(errors.some((e) => e.includes("size mismatch")));
   assert.ok(errors.some((e) => e.includes("sha512 mismatch")));
 });
 for (const field of ["version", "path", "fileUrl", "fileSha512", "sha512"]) {
-  test(`拒绝元数据 ${field} 不匹配`, async () => {
+  testLinux(`拒绝元数据 ${field} 不匹配`, async () => {
     if (field === "fileUrl") metadata.files[0].url = "other.AppImage";
     else if (field === "fileSha512") metadata.files[0].sha512 = "wrong";
     else metadata[field] = "wrong";
@@ -72,27 +73,27 @@ for (const field of ["version", "path", "fileUrl", "fileSha512", "sha512"]) {
   });
 }
 for (const content of ["", "bad\n", "a".repeat(64) + "  ../outside\n"]) {
-  test(`拒绝空或非法宿主摘要 ${content.slice(0, 8)}`, async () => {
+  testLinux(`拒绝空或非法宿主摘要 ${content.slice(0, 8)}`, async () => {
     await writeFile(path.join(binDir, "SHA256SUMS"), content);
     assert.ok((await verify()).errors.length);
   });
 }
-test("拒绝缺少或重复宿主摘要", async () => {
+testLinux("拒绝缺少或重复宿主摘要", async () => {
   const line = (await readFile(path.join(binDir, "SHA256SUMS"), "utf8")).split("\n")[0];
   await writeFile(path.join(binDir, "SHA256SUMS"), line + "\n");
   assert.ok((await verify()).errors.some((e) => e.includes("missing cyrene-overlay-fullscreen")));
   await writeFile(path.join(binDir, "SHA256SUMS"), `${line}\n${line}\n`);
   assert.ok((await verify()).errors.some((e) => e.includes("duplicate")));
 });
-test("拒绝与当前 staging 不同的包内原生资源", async () => {
+testLinux("拒绝与当前 staging 不同的包内原生资源", async () => {
   await writeFile(path.join(staged, "cyrene-overlay-host"), "new host");
   assert.ok((await verify()).errors.some((e) => e.includes("staged native artifact mismatch")));
 });
-test("拒绝指向 fork 的更新配置", async () => {
+testLinux("拒绝指向 fork 的更新配置", async () => {
   await writeFile(path.join(root, "linux-unpacked/resources/app-update.yml"), stringify({ ...publish, owner: "Wandering233" }));
   assert.ok((await verify()).errors.some((e) => e.includes("owner mismatch")));
 });
-test("CI 触发与 Linux 更新配置跟随上游 master", async () => {
+testLinux("CI 触发与 Linux 更新配置跟随上游 master", async () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const workflow = parse(await readFile(path.join(repoRoot, ".github/workflows/linux.yml"), "utf8"));
   assert.deepEqual(workflow.on.push.branches, ["master"]);
@@ -102,7 +103,7 @@ test("CI 触发与 Linux 更新配置跟随上游 master", async () => {
   assert.equal(config.publish.owner, "Playa-Cyrene");
 });
 
-test("Linux AppImage 预览工作流只上传 artifact", async () => {
+testLinux("Linux AppImage 预览工作流只上传 artifact", async () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const workflow = parse(await readFile(path.join(repoRoot, ".github/workflows/release-linux.yml"), "utf8"));
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);

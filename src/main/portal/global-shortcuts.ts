@@ -11,6 +11,10 @@ export interface PortalActivation {
   timestamp: number;
 }
 
+export interface PortalActivationSignal extends PortalActivation {
+  sessionHandle: string;
+}
+
 export class PortalShortcutsError extends Error {
   constructor(readonly code: "denied" | "unavailable", message: string) {
     super(message);
@@ -59,6 +63,27 @@ export function decodeBoundShortcutIds(results: Record<string, unknown>): Set<st
   return ids;
 }
 
+/** Decode the `osa{sv}`-style Activated payload while preserving its session handle. */
+export function decodePortalActivation(body: unknown): PortalActivationSignal | null {
+  if (!Array.isArray(body)) return null;
+  const args = (Array.isArray(body[0]) ? body[0] : body) as unknown[];
+  const [sessionHandle, shortcutId, timestamp] = args;
+  if (typeof sessionHandle !== "string" || !sessionHandle
+    || typeof shortcutId !== "string" || !shortcutId
+    || typeof timestamp !== "number" || !Number.isFinite(timestamp)) return null;
+  return { sessionHandle, shortcutId, timestamp };
+}
+
+export function matchesBoundActivation(
+  activation: PortalActivationSignal,
+  sessionHandle: string | null,
+  boundShortcutIds: ReadonlySet<string>,
+): boolean {
+  return !!sessionHandle
+    && activation.sessionHandle === sessionHandle
+    && boundShortcutIds.has(activation.shortcutId);
+}
+
 /** Convert an Electron accelerator to the portal trigger syntax. */
 export function toPortalTrigger(accelerator: string): string | null {
   const parts = accelerator.split("+").map((part) => part.trim()).filter(Boolean);
@@ -89,6 +114,7 @@ export class GlobalShortcutsPortal {
   private daemon: any = null;
   private dbus: any = null;
   private sessionHandle: string | null = null;
+  private boundShortcutIds = new Set<string>();
   private readonly responses = new Map<string, RequestResponse>();
   private listeners = new Set<(activation: PortalActivation) => void>();
   private closed = false;
@@ -120,6 +146,7 @@ export class GlobalShortcutsPortal {
     const handle = typeof value === "string" ? value : typeof value?.value === "string" ? value.value : undefined;
     if (!handle) throw new Error("GlobalShortcuts CreateSession returned no session handle");
     this.sessionHandle = handle;
+    this.boundShortcutIds = new Set(shortcuts.map((shortcut) => shortcut.id));
 
     const bindResult = await this.callRequest("BindShortcuts", [
       handle,
@@ -156,6 +183,7 @@ export class GlobalShortcutsPortal {
     const bus = this.bus;
     const handle = this.sessionHandle;
     this.sessionHandle = null;
+    this.boundShortcutIds.clear();
     if (bus && handle) {
       try {
         const object = await bus.getProxyObject(PORTAL_BUS, handle, SESSION_XML);
@@ -180,11 +208,10 @@ export class GlobalShortcutsPortal {
   private readonly onMessage = (message: any): void => {
     if (message.type !== this.dbus?.MessageType.SIGNAL) return;
     if (message.interface === SHORTCUTS_INTERFACE && message.member === "Activated") {
-      const body = message.body as [string, string, number, unknown];
-      const args = (Array.isArray(body[0]) ? body[0] : body) as unknown as [string, string, number];
-      const [, shortcutId, timestamp] = args;
-      console.info("[GlobalShortcuts] activated", shortcutId);
-      for (const listener of this.listeners) listener({ shortcutId, timestamp });
+      const activation = decodePortalActivation(message.body);
+      if (!activation || !matchesBoundActivation(activation, this.sessionHandle, this.boundShortcutIds)) return;
+      console.info("[GlobalShortcuts] activated", activation.shortcutId);
+      for (const listener of this.listeners) listener({ shortcutId: activation.shortcutId, timestamp: activation.timestamp });
       return;
     }
     if (message.interface !== REQUEST_INTERFACE || message.member !== "Response") return;

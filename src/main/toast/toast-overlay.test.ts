@@ -33,6 +33,7 @@ vi.mock("electron", () => ({
   screen: {
     getCursorScreenPoint: () => ({ x: 0, y: 0 }),
     getDisplayNearestPoint: () => ({
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
       workArea: { x: 0, y: 0, width: 1920, height: 1080 },
       label: "TEST-1",
     }),
@@ -86,6 +87,7 @@ vi.mock("../pet-overlay/host-client", () => ({
 }));
 
 import { createToastOverlayController } from "./toast-overlay";
+import { TOAST_WINDOW_WIDTH } from "./types";
 
 const flushPromises = async (): Promise<void> => {
   await Promise.resolve();
@@ -96,6 +98,7 @@ function createController() {
   return createToastOverlayController({
     isDev: false,
     resolveDisplay: () => ({
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
       workArea: { x: 0, y: 0, width: 1920, height: 1080 },
       label: "TEST-1",
     }),
@@ -115,6 +118,27 @@ afterEach(() => {
 });
 
 describe("createToastOverlayController · host reconnect", () => {
+  it("将全局工作区偏移转换为输出局部坐标", async () => {
+    const controller = createToastOverlayController({
+      isDev: false,
+      resolveDisplay: () => ({
+        bounds: { x: 100, y: 50, width: 1920, height: 1080 },
+        workArea: { x: 116, y: 122, width: 1888, height: 992 },
+        label: "TEST-1",
+      }),
+    });
+    controller.updateHeight(100);
+    controller.syncVisibility(true);
+    mocks.clients[0].resolveStart();
+    await flushPromises();
+    expect(mocks.clients[0].sendControl).toHaveBeenCalledWith(expect.objectContaining({
+      type: "init",
+      x: 116 - 100 + 1888 - TOAST_WINDOW_WIDTH,
+      y: 122 - 50 + 992 - 100,
+    }));
+    controller.dispose();
+  });
+
   it("宿主退出后清空失效 client，并只按退避时间重建一次", async () => {
     const controller = createController();
     controller.syncVisibility(true);

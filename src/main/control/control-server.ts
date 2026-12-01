@@ -3,6 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import {
   isControlCommand,
+  isWindowsNamedPipePath,
   resolveControlSocketPath,
   type ControlCommand,
 } from "../../shared/control-socket";
@@ -104,13 +105,16 @@ export function startControlServer(
   handlers: ControlServerHandlers,
   socketPath = resolveControlSocketPath(),
 ): ControlServer {
-  try {
-    ensurePrivateControlDirectory(path.dirname(socketPath));
-    removeStaleControlSocket(socketPath);
-  } catch (error) {
-    throw new Error(`failed to prepare control socket: ${error instanceof Error ? error.message : String(error)}`, {
-      cause: error,
-    });
+  const windowsNamedPipe = isWindowsNamedPipePath(socketPath);
+  if (!windowsNamedPipe) {
+    try {
+      ensurePrivateControlDirectory(path.dirname(socketPath));
+      removeStaleControlSocket(socketPath);
+    } catch (error) {
+      throw new Error(`failed to prepare control socket: ${error instanceof Error ? error.message : String(error)}`, {
+        cause: error,
+      });
+    }
   }
 
   const server = net.createServer((socket) => {
@@ -167,7 +171,9 @@ export function startControlServer(
   }
 
   server.listen(socketPath, () => {
-    try { chmodSync(socketPath, 0o600); } catch { /* best effort */ }
+    if (!windowsNamedPipe) {
+      try { chmodSync(socketPath, 0o600); } catch { /* best effort */ }
+    }
     console.log("[Control] listening on", socketPath);
   });
   server.on("error", (error) => {
@@ -181,7 +187,9 @@ export function startControlServer(
       if (closed) return;
       closed = true;
       server.close();
-      try { rmSync(socketPath, { force: true }); } catch { /* ignore */ }
+      if (!windowsNamedPipe) {
+        try { rmSync(socketPath, { force: true }); } catch { /* ignore */ }
+      }
     },
   };
 }

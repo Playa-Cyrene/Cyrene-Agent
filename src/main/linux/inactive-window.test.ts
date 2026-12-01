@@ -15,7 +15,7 @@ function windowStub(){let visible=false,destroyed=false,title="Cyrene reminder";
 });}
 beforeEach(()=>{vi.stubEnv("HYPRLAND_INSTANCE_SIGNATURE","test");state.calls=[];state.title="";state.fail=false;});
 afterEach(async()=>{await disposeInactiveWindowRules();vi.unstubAllEnvs();});
-describe("Hyprland 非聚焦窗口",()=>{
+describe.skipIf(process.platform !== "linux")("Hyprland 非聚焦窗口",()=>{
  it("显示前安装唯一规则，标题恢复，重显沿用规则，关闭后只禁用自己的规则",async()=>{
   const win=windowStub();await Promise.all([showWindowInactive(win as never),showWindowInactive(win as never)]);
   expect(win.showInactive).toHaveBeenCalledOnce();expect(state.calls[0][0]).toBe("eval");

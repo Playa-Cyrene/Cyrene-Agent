@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeBoundShortcutIds, toPortalTrigger } from "./global-shortcuts";
+import { decodeBoundShortcutIds, decodePortalActivation, matchesBoundActivation, toPortalTrigger } from "./global-shortcuts";
 
 describe("toPortalTrigger", () => {
   it("maps Electron accelerators to portal triggers", () => {
@@ -27,5 +27,27 @@ describe("decodeBoundShortcutIds", () => {
   it("returns no IDs when the portal omits or leaves the result empty", () => {
     expect(decodeBoundShortcutIds({})).toEqual(new Set());
     expect(decodeBoundShortcutIds({ shortcuts: [] })).toEqual(new Set());
+  });
+});
+
+describe("Activated filtering", () => {
+  it("accepts both dbus-next tuple shapes", () => {
+    const expected = { sessionHandle: "/session/1", shortcutId: "screenshot", timestamp: 42 };
+    expect(decodePortalActivation([expected.sessionHandle, expected.shortcutId, expected.timestamp, {}])).toEqual(expected);
+    expect(decodePortalActivation([[expected.sessionHandle, expected.shortcutId, expected.timestamp, {}]])).toEqual(expected);
+  });
+
+  it("only dispatches the expected session and bound shortcut", () => {
+    const activation = { sessionHandle: "/session/1", shortcutId: "screenshot", timestamp: 42 };
+    const bound = new Set(["screenshot"]);
+    expect(matchesBoundActivation(activation, "/session/1", bound)).toBe(true);
+    expect(matchesBoundActivation(activation, "/session/2", bound)).toBe(false);
+    expect(matchesBoundActivation({ ...activation, shortcutId: "other-app" }, "/session/1", bound)).toBe(false);
+  });
+
+  it("rejects malformed activation payloads", () => {
+    expect(decodePortalActivation([])).toBeNull();
+    expect(decodePortalActivation(["/session/1", "screenshot"])).toBeNull();
+    expect(decodePortalActivation(["/session/1", "", 1])).toBeNull();
   });
 });

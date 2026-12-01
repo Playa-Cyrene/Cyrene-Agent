@@ -34,7 +34,7 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllEnvs());
 
-describe("Hyprland persistent ordinary-window top", () => {
+describe.skipIf(process.platform !== "linux")("Hyprland persistent ordinary-window top", () => {
   it("uses Electron's native state when Hyprland is unavailable", async () => {
     vi.stubEnv("HYPRLAND_INSTANCE_SIGNATURE", "");
     const window = windowStub();

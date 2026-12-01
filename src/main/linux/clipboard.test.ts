@@ -9,10 +9,19 @@ describe("Wayland clipboard URI parsing", () => {
       "file:///tmp/image%201.png",
       "https://example.com/a.png",
       "file:///home/user/note.txt",
-    ].join("\r\n"))).toEqual(["/tmp/image 1.png", "/home/user/note.txt"]);
+    ].join("\r\n"), "linux")).toEqual(["/tmp/image 1.png", "/home/user/note.txt"]);
   });
 
   it("ignores malformed entries", () => {
-    expect(parseClipboardFileUris("not a uri\nfile:///tmp/%ZZ")).toEqual([]);
+    expect(parseClipboardFileUris("not a uri\nfile:///tmp/%ZZ", "linux")).toEqual([]);
+  });
+
+  it("decodes Windows drive paths instead of treating the drive as a root folder", () => {
+    expect(parseClipboardFileUris("file:///C:/Users/Example/My%20File.txt", "win32"))
+      .toEqual(["C:\\Users\\Example\\My File.txt"]);
+  });
+
+  it("ignores remote file URI authorities", () => {
+    expect(parseClipboardFileUris("file://remote.example/etc/passwd", "linux")).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readLinuxCursorPosition, withLinuxCursorFallback } from "./cursor-position";
 
-describe("readLinuxCursorPosition", () => {
+describe.skipIf(process.platform !== "linux")("readLinuxCursorPosition", () => {
   it("parses hyprctl JSON and caches for 100ms", () => {
     const calls: string[][] = [];
     const run = (command: string, args: string[]) => {

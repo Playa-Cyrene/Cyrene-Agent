@@ -35,7 +35,17 @@ export function resolveControlSocketDirectory(env: NodeJS.ProcessEnv = process.e
   return path.join(os.tmpdir(), `cyrene-control-${resolveFallbackUserScope()}`);
 }
 
-export function resolveControlSocketPath(env: NodeJS.ProcessEnv = process.env): string {
+export function isWindowsNamedPipePath(value: string): boolean {
+  return value.startsWith("\\\\.\\pipe\\") || value.startsWith("\\\\?\\pipe\\");
+}
+
+export function resolveControlSocketPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === "win32") {
+    return `\\\\.\\pipe\\cyrene-control-${resolveFallbackUserScope()}`;
+  }
   return path.join(resolveControlSocketDirectory(env), CONTROL_SOCKET_FILENAME);
 }
 

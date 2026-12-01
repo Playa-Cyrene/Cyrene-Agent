@@ -8,7 +8,7 @@ function commandLine(explicit = false) {
   };
 }
 
-describe("Linux Secret Service backend", () => {
+describe.skipIf(process.platform !== "linux")("Linux Secret Service backend", () => {
   it("uses gnome-libsecret for Hyprland when no backend was requested", () => {
     const cli = commandLine();
     expect(configureSecretStorage({ platform: "linux", env: { XDG_CURRENT_DESKTOP: "Hyprland" }, commandLine: cli })).toBe(true);

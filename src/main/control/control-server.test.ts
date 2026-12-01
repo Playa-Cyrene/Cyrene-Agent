@@ -6,8 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setPetMenuControlHandler, setScreenshotControlHandler, startControlServer } from "./control-server";
 
 const tempDirs: string[] = [];
+let pipeCounter = 0;
 
 function makeSocketPath(): string {
+  if (process.platform === "win32") {
+    return `\\\\.\\pipe\\cyrene-control-test-${process.pid}-${++pipeCounter}`;
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-control-test-"));
   tempDirs.push(dir);
   return path.join(dir, "control.sock");

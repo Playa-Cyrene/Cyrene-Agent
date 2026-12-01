@@ -861,7 +861,7 @@ export async function createRuntimeDependencies(
                   const display = chat && !chat.isDestroyed()
                     ? screen.getDisplayMatching(chat.getBounds())
                     : screen.getDisplayNearestPoint(withLinuxCursorFallback(() => screen.getCursorScreenPoint()));
-                  return { workArea: display.workArea, label: display.label };
+                  return { bounds: display.bounds, workArea: display.workArea, label: display.label };
                 },
               });
             } catch (error) {

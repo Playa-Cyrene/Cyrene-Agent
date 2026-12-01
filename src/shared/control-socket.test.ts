@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   resolveControlSocketDirectory,
   resolveControlSocketPath,
+  isWindowsNamedPipePath,
 } from "./control-socket";
 
 describe("control socket path", () => {
@@ -29,5 +30,11 @@ describe("control socket path", () => {
     }
     expect(socketPath).not.toBe(path.join(os.tmpdir(), "cyrene-control.sock"));
     expect(path.basename(socketPath)).toBe("cyrene-control.sock");
+  });
+
+  it("uses a Windows named-pipe path outside the temp filesystem", () => {
+    const socketPath = resolveControlSocketPath({}, "win32");
+    expect(isWindowsNamedPipePath(socketPath)).toBe(true);
+    expect(socketPath).toMatch(/^\\\\\.\\pipe\\cyrene-control-(?:uid-\d+|user-[a-f0-9]{16})$/);
   });
 });

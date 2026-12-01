@@ -16,7 +16,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("captureLinuxScreenshot (Hyprland backend)", () => {
+describe.skipIf(process.platform !== "linux")("captureLinuxScreenshot (Hyprland backend)", () => {
   it("runs grim for a full-screen capture", async () => {
     const outputDirectory = makeTempDir();
     const run = vi.fn(async (command: string, args: string[]) => {

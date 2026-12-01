@@ -7,7 +7,7 @@ class FakeNotification extends EventEmitter {
   close = vi.fn();
 }
 
-describe("system notifications", () => {
+describe.skipIf(process.platform !== "linux")("system notifications", () => {
   it("retains the notification and activates only once on click", () => {
     const notification = new FakeNotification();
     const create = vi.fn(() => notification);
