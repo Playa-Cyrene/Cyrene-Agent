@@ -76,7 +76,12 @@ export class QqModuleRuntime {
   request<K extends QqMethod>(method: K, payload: QqRequestPayloads[K], signal?: AbortSignal, timeoutMs = this.timeoutMs, onResponse?: (payload: QqResponsePayloads[K]) => void): Promise<QqResponsePayloads[K]> {
     if (this.closed) return Promise.reject(new QqRuntimeError("closed", false));
     if (signal?.aborted) return Promise.reject(new QqRuntimeError("cancelled", false));
-    if (this.pending.size >= 64) return Promise.reject(new QqRuntimeError("busy", false));
+    // Reserve capacity for the bound driver's 64 reliable + 16 best-effort
+    // deliveries. Ordinary requests (including API 1.0 ACKs) retain the old limit.
+    let deliveryAcks = 0;
+    for (const pending of this.pending.values()) if (pending.method === "ackDelivery") deliveryAcks++;
+    const deliveryAck = method === "ackDelivery" && this.apiVersion.minor === 1;
+    if (deliveryAck ? deliveryAcks >= 80 : this.pending.size - deliveryAcks >= 64) return Promise.reject(new QqRuntimeError("busy", false));
     if (!validateRequestPayload(method, payload, this.apiVersion.minor) || this.negotiation === "failed"
       || (this.negotiation === "running" && method !== "hello")
       || (method === "hello" && Object.hasOwn(payload, "hostApiSupport") && this.negotiation !== "running")) return Promise.reject(new QqRuntimeError("protocol", false));

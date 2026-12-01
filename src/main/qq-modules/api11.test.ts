@@ -197,4 +197,47 @@ describe("QQ API 1.1 negotiated host runtime", () => {
     expect(acks(denied.peer)).toEqual([{ deliveryId: "denied", outcome: "rejected-policy" }]);
     expect(onDriverEvent).toHaveBeenCalledOnce();
   });
+  it("ACKs every distinct delivery once while ordinary host requests are at capacity", async () => {
+    const onDriverEvent = vi.fn(), onMessage = vi.fn(async () => null);
+    const { manager, peer, event } = setup({ requestTimeoutMs: 1000, onDriverEvent, authorizeDriverEvent: () => true });
+    manager.onMessage = onMessage;
+    await manager.start();
+    const original = peer.behavior, held: QqRequest[] = [];
+    peer.behavior = req => { if (req.method === "getDriverStatus" || req.method === "ackDelivery") held.push(req); else original(req); };
+    const queries = Array.from({ length: 64 }, () => manager.getDriverStatus(binding).catch(error => error));
+    expect(held.filter(req => req.method === "getDriverStatus")).toHaveLength(64);
+    await expect(manager.getDriverStatus(binding)).rejects.toMatchObject({ code: "busy", transmitted: false });
+    event(message("m1")); event(message("m1"));
+    event(notice("n1")); event(notice("n1"));
+    await tick();
+    expect(onMessage).toHaveBeenCalledOnce(); expect(onDriverEvent).toHaveBeenCalledOnce();
+    expect(acks(peer)).toEqual([{ deliveryId: "m1", outcome: "accepted" }, { deliveryId: "n1", outcome: "accepted" }]);
+    for (const req of held) original(req);
+    expect(await Promise.all(queries)).toEqual(Array(64).fill({ ...binding, available: true, connectionEpoch: 1 }));
+    event(message("m1")); event(notice("n1"));
+    expect(acks(peer)).toHaveLength(2);
+  });
+  it("keeps the dedicated delivery ACK lane bounded and releases its slot independently", async () => {
+    const peer = peer11(), runtime = new QqModuleRuntime(peer, 1, 1000);
+    try {
+      await expect(runtime.negotiate()).resolves.toBe(true);
+      peer.behavior = () => {};
+      const ordinary = Array.from({ length: 64 }, () => runtime.request("ping", {}).catch(error => error.code));
+      const ack = (id: string) => runtime.request("ackDelivery", { deliveryId: id, outcome: "accepted" });
+      const acknowledgements = Array.from({ length: 80 }, (_, i) => ack("d" + i).catch(error => error.code));
+      expect(runtime.pendingCount).toBe(144);
+      await expect(ack("extra")).rejects.toMatchObject({ code: "busy", transmitted: false });
+      await expect(runtime.request("ping", {})).rejects.toMatchObject({ code: "busy", transmitted: false });
+      peer.reply(peer.messages.find(req => req.method === "ackDelivery")!, {});
+      await expect(acknowledgements[0]).resolves.toEqual({});
+      const last = ack("extra").catch(error => error.code);
+      expect(runtime.pendingCount).toBe(144);
+      await expect(runtime.request("ping", {})).rejects.toMatchObject({ code: "busy", transmitted: false });
+      await runtime.close();
+      expect(runtime.pendingCount).toBe(0);
+      expect(await last).toBe("closed");
+      expect(await Promise.all(ordinary)).toEqual(Array(64).fill("closed"));
+      expect(await Promise.all(acknowledgements.slice(1))).toEqual(Array(79).fill("closed"));
+    } finally { await runtime.close(); }
+  });
 });

@@ -92,9 +92,17 @@ it.skipIf(!candidateEntry)("preserves a near-limit normalized chat payload and A
     { execArgv: [], env: {}, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced" });
   const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
   const sent: unknown[] = [];
+  const completed: unknown[] = [];
   const runtime = new QqModuleRuntime({
     postMessage: message => { sent.push(message); child.send(message as object); },
-    onMessage: listener => { child.on("message", listener); return () => { child.removeListener("message", listener); }; },
+    onMessage: listener => {
+      const receive = (value: unknown) => {
+        // Fixture-only completion marker is not part of the QQ wire protocol.
+        if (value && typeof value === "object" && "kind" in value && value.kind === "fixture-completed") completed.push(value);
+        else listener(value);
+      };
+      child.on("message", receive); return () => { child.removeListener("message", receive); };
+    },
     onExit: listener => { child.on("exit", listener); return () => { child.removeListener("exit", listener); }; },
     onError: listener => { child.on("error", listener); return () => { child.removeListener("error", listener); }; },
     terminate: async () => { child.kill(); await exited; },
@@ -115,6 +123,8 @@ it.skipIf(!candidateEntry)("preserves a near-limit normalized chat payload and A
     runtime.onEvent(event => { if (event.event === "inbound" || event.event === "driver-event") events.push(event); });
     child.send({ kind: "fixture-inbound", payload });
     await vi.waitFor(() => expect(events).toHaveLength(1), { timeout: 2500 });
+    await runtime.request("ping", {});
+    expect(completed).toHaveLength(0);
     const event = events[0];
     expect(event.apiVersion.minor).toBe(minor);
     if (minor === 1) {
@@ -128,7 +138,9 @@ it.skipIf(!candidateEntry)("preserves a near-limit normalized chat payload and A
       expect(event).toEqual(legacy);
       await runtime.request("ackInbound", { eventId: payload.eventId, outcome: "accepted" });
     }
-    // The fixture's stop waits for the real endpoint delivery promise to settle.
+    // Require settlement before stop can release an unacknowledged delivery,
+    // and much sooner than the module's 30-second delivery timeout.
+    await vi.waitFor(() => expect(completed).toEqual([{ kind: "fixture-completed", eventId: payload.eventId }]), { timeout: 2500 });
     await runtime.request("stop", {});
     expect(runtime.isClosed).toBe(false);
     expect(events).toHaveLength(1);

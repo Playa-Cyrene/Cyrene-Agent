@@ -15,7 +15,10 @@ const endpoint = new QqProtocolEndpoint(message => process.send(message), option
 });
 process.on('message', message => {
   if (message.kind === 'fixture-inbound') {
-    delivery = Promise.resolve().then(() => session.onInbound(message.payload));
+    delivery = Promise.resolve().then(() => session.onInbound(message.payload)).then(() => {
+      // Independent proof that the real delivery settled, not merely an ACK response.
+      process.send({ kind: 'fixture-completed', eventId: message.payload.eventId });
+    });
     delivery.catch(() => process.exit(1));
   } else {
     endpoint.receive(message).catch(() => process.exit(1));
