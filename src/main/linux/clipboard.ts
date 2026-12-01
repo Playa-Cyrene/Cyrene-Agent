@@ -58,9 +58,9 @@ export function parseClipboardFileUris(
     try {
       const url = new URL(value);
       if (url.protocol !== "file:") continue;
-      // Only local file URIs are pasteable. In particular, do not turn a UNC
-      // authority into a same-named local POSIX path.
-      if (url.hostname || url.username || url.password) continue;
+      // POSIX must not turn an authority into a same-named local path. Windows
+      // uses a non-empty authority for UNC paths, so preserve it there.
+      if ((platform !== "win32" && url.hostname) || url.username || url.password) continue;
       const filePath = fileURLToPath(url, { windows: platform === "win32" });
       if (!filePath || seen.has(filePath)) continue;
       seen.add(filePath);
