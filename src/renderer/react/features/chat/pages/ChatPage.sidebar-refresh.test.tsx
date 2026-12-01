@@ -148,6 +148,62 @@ it("等待校正时用户新建草稿，置顶刷新不再重选已有会话", a
   expect(sidebar().activeSessionId).toBeUndefined();
 });
 
+it.each(["首次进入", "原会话已删除"])("后台 Work 列表先返回时，Code 仍选中可用会话（%s）", async (scenario) => {
+  const work = { ...session, messages: [], schemaVersion: 1 as const };
+  const deleted = { ...work, id: "code-1", mode: "code" as const };
+  const remaining = { ...deleted, id: "code-2" };
+  let sessions = [work, deleted, remaining];
+  store.list.mockImplementation(async (options) => sessions.filter((entry) => !options?.mode || entry.mode === options.mode));
+  store.get.mockImplementation(async (id) => sessions.find((entry) => entry.id === id) ?? null);
+  await mount();
+  if (scenario === "原会话已删除") {
+    await act(async () => sidebar().onModeChange("code"));
+    expect(sidebar().activeSessionId).toBe(deleted.id);
+    await act(async () => sidebar().onModeChange("work"));
+  }
+
+  sessions = [work, remaining];
+  const workList = Promise.withResolvers<ChatSessionMeta[]>();
+  const codeList = Promise.withResolvers<ChatSessionMeta[]>();
+  store.list.mockImplementation(async (options) => {
+    if (options?.mode === "work") return workList.promise;
+    if (options?.mode === "code") return codeList.promise;
+    return sessions;
+  });
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  await act(async () => sidebar().onModeChange("code"));
+  store.get.mockClear();
+  await act(async () => workList.resolve([work]));
+  expect(store.get).not.toHaveBeenCalledWith(work.id);
+  await act(async () => codeList.resolve([remaining]));
+  expect(sidebar().sessions.map((entry) => entry.id)).toEqual([remaining.id]);
+  expect(sidebar().activeSessionId).toBe(remaining.id);
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(remaining.id, "code");
+});
+
+it.each([true, false])("后发的置顶刷新失败时仍采用成功的删除结果（删除先返回=%s）", async (deleteReturnsFirst) => {
+  const deleted = { ...session, messages: [], schemaVersion: 1 as const };
+  const remaining = { ...deleted, id: "work-2" };
+  store.list.mockResolvedValue([deleted, remaining]);
+  store.get.mockImplementation(async (id) => id === deleted.id ? deleted : remaining);
+  await mount();
+
+  const deleting = Promise.withResolvers<ChatSessionMeta[]>();
+  const pinning = Promise.withResolvers<ChatSessionMeta[]>();
+  const requests = [deleting, pinning];
+  const sidebarRequests = [deleting, pinning];
+  store.list.mockImplementation(async (options) => (options?.mode ? requests : sidebarRequests).shift()!.promise);
+  await act(async () => sidebar().onDeleteSession(deleted.id));
+  await act(async () => sidebar().onTogglePinSession(remaining.id, true));
+  if (deleteReturnsFirst) await act(async () => deleting.resolve([remaining]));
+  await act(async () => pinning.reject(new Error("置顶后的会话列表读取失败")));
+  if (!deleteReturnsFirst) await act(async () => deleting.resolve([remaining]));
+  expect(sidebar().sessions.map((entry) => entry.id)).toEqual([remaining.id]);
+  expect(sidebar().sidebarSessions.map((entry) => entry.id)).toEqual([remaining.id]);
+  expect(sidebar().activeSessionId).toBe(remaining.id);
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(remaining.id, "work");
+});
+
 it("带会话链接启动时先显示侧栏，历史返回后不重复加载", async () => {
   const target = { ...session, messages: [], schemaVersion: 1 as const };
   window.history.replaceState(null, "", `?sessionId=${target.id}`);
