@@ -149,7 +149,7 @@ function sessionMetaListEqual(a: ChatSessionMeta[], b: ChatSessionMeta[]): boole
 /** 导航动作函数的最小签名（供 navActionsRef 转发，见组件内注释） */
 interface NavActions {
   createNewTask: () => Promise<void>;
-  selectSession: (sessionId: string, targetMode?: ConversationMode) => Promise<void>;
+  selectSession: (sessionId: string, targetMode?: ConversationMode) => Promise<boolean>;
   handleRenameSession: (sessionId: string, newTitle: string) => Promise<void>;
   handleDeleteSession: (sessionId: string) => Promise<void>;
   handleTogglePinSession: (sessionId: string, pinned: boolean) => Promise<void>;
@@ -618,7 +618,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     };
     const off = store.onChanged(refresh);
     const offOrganization = store.onSidebarOrganizationChanged(refreshSidebarData);
-    void refreshSidebarData();
+    refreshSidebarData();
     return () => { off(); offOrganization(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -822,13 +822,17 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     });
   }
 
-  async function selectSession(sessionId: string, targetMode: ConversationMode = mode, fromRefresh = false) {
+  async function selectSession(sessionId: string, targetMode: ConversationMode = mode, source?: "sidebar" | "refresh"): Promise<boolean> {
     const store = chatStore();
-    if (!store) return;
+    if (!store) return false;
     const generation = ++sessionSelectionGeneration.current;
     const session = await store.get(sessionId);
-    if (fromRefresh && targetMode !== activeModeRef.current) return;
-    if (!session || generation !== sessionSelectionGeneration.current) return;
+    if (generation !== sessionSelectionGeneration.current) return false;
+    if (source === "refresh" && targetMode !== activeModeRef.current) return false;
+    if (!session) {
+      if (source === "sidebar" && targetMode === activeModeRef.current) await refreshModeSessions(targetMode, true);
+      return false;
+    }
     setActiveSession(session);
     // 环形图快照初始化：session 级（压缩后写入）与消息级（最近 run 留下）取最新；
     // 分母统一换成主进程实时解析的窗口容量，避免展示陈旧值。
@@ -881,6 +885,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     // （页面刷新、进程重启后队列消费的恢复入口；会话忙或队列空时内部直接返回）
     void queueFlow.syncProjection(sessionId);
     void queueFlow.consume(targetMode, sessionId);
+    return true;
   }
 
   /**
@@ -917,7 +922,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   }
 
   function refreshSessions(targetMode: ConversationMode, selectCurrent: boolean) {
-    void refreshSidebarData();
+    refreshSidebarData();
     return refreshModeSessions(targetMode, selectCurrent);
   }
 
@@ -955,7 +960,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const currentId = activeSessionIdsRef.current[targetMode];
     const nextId = listed.some((session) => session.id === currentId) ? currentId : listed[0]?.id;
     if (nextId) {
-      await selectSession(nextId, targetMode, true);
+      await selectSession(nextId, targetMode, "refresh");
       return;
     }
     setActiveSessionIds((current) => {
@@ -968,24 +973,18 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     if (targetMode === activeModeRef.current) void store.setActiveSession(null, targetMode);
   }
 
-  async function refreshSidebarData() {
+  function refreshSidebarData() {
     const store = chatStore();
     if (!store) return;
     const request = ++sidebarRefresh.current.started;
-    try {
-      const [listed, organization] = await Promise.all([
-        store.list(),
-        store.getSidebarOrganization(),
-      ]);
-      if (request > sidebarRefresh.current.applied) {
-        sidebarRefresh.current.applied = request;
-        const workAndCode = listed.filter((session) => session.mode === "work" || session.mode === "code");
-        setSidebarSessions((current) => sessionMetaListEqual(current, workAndCode) ? current : workAndCode);
-      }
-      applySidebarSnapshot(organization);
-    } catch (error) {
-      console.error("[ChatPage] Failed to refresh sidebar organization:", error);
-    }
+    void store.list().then((listed) => {
+      if (request <= sidebarRefresh.current.applied) return;
+      sidebarRefresh.current.applied = request;
+      const workAndCode = listed.filter((session) => session.mode === "work" || session.mode === "code");
+      setSidebarSessions((current) => sessionMetaListEqual(current, workAndCode) ? current : workAndCode);
+    }).catch((error) => console.error("[ChatPage] Failed to refresh sidebar sessions:", error));
+    void store.getSidebarOrganization().then(applySidebarSnapshot)
+      .catch((error) => console.error("[ChatPage] Failed to refresh sidebar organization:", error));
   }
 
   function applySidebarSnapshot(snapshot: SidebarOrganizationSnapshot) {
@@ -1010,7 +1009,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       const result = await store.applySidebarOrganization(base.revision, cleanDraft);
       applySidebarSnapshot(result.snapshot);
       if (!result.ok) {
-        if (result.reason === "conflict") void refreshSidebarData();
+        if (result.reason === "conflict") refreshSidebarData();
         feedback.notice({ tone: "error", message: t("sidebar.organizationSaveFailed") });
         return false;
       }
@@ -1444,10 +1443,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
 
   async function createNewTask() {
     const targetMode = mode;
-    const pending = pendingModeRefresh.current[targetMode];
-    if (pending) pending.selectionGeneration = undefined;
     const store = chatStore();
     if (!store) return;
+    ++sessionSelectionGeneration.current;
 
     // 点“新建”不真正创建 session，只清空当前模式的状态并回到欢迎页。
     // 工作区保留：如果当前 session 已绑定项目，新任务继续在该项目下创建；
@@ -1969,7 +1967,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   // 外层回调引用恒定，配合 React.memo 让导航/侧栏子树在流式期间保持命中。
   const navActionsRef = useRef<NavActions>({
     createNewTask: () => Promise.resolve(),
-    selectSession: () => Promise.resolve(),
+    selectSession: () => Promise.resolve(false),
     handleRenameSession: () => Promise.resolve(),
     handleDeleteSession: () => Promise.resolve(),
     handleTogglePinSession: () => Promise.resolve(),
@@ -1978,7 +1976,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   // 渲染期同步最新实现（函数声明在组件体内提升，此处可安全引用）
   navActionsRef.current = {
     createNewTask,
-    selectSession,
+    selectSession: (id, targetMode) => selectSession(id, targetMode, "sidebar"),
     handleRenameSession,
     handleDeleteSession,
     handleTogglePinSession,
@@ -2007,8 +2005,8 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     if (targetMode && targetMode !== activeModeRef.current) setMode(targetMode);
     const modeToSelect = targetMode ?? activeModeRef.current;
     const requestId = ++sidebarSelectionRequest.current;
-    void navActionsRef.current.selectSession(sessionId, modeToSelect).then(() => {
-      if (sidebarSelectionRequest.current === requestId && activeSessionIdsRef.current[modeToSelect] === sessionId) {
+    void navActionsRef.current.selectSession(sessionId, modeToSelect).then((selected) => {
+      if (selected && sidebarSelectionRequest.current === requestId && activeSessionIdsRef.current[modeToSelect] === sessionId) {
         void chatStore()?.setActiveSession(sessionId, modeToSelect);
       }
     });
