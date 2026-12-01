@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { QqModuleManager } from "./manager";
 import { QqModuleRuntime } from "./runtime";
 import { FakeTransport, configuration, inbound } from "../../../scripts/verify/qq-module/fixtures";
-import { QQ_RUNTIME_API_SUPPORT, type QqDriverDelivery, type QqInvokeRequest, type QqRequest } from "../../shared/qq-module";
+import { QQ_RUNTIME_API_SUPPORT, QQ_CONTRACT_LIMITS, type QqDriverDelivery, type QqInvokeRequest, type QqRequest } from "../../shared/qq-module";
 
 const binding = { driverId: "onebot", accountId: "10000" };
 const v11 = { major: 1, minor: 1 };
@@ -107,6 +107,36 @@ describe("QQ API 1.1 negotiated host runtime", () => {
     allow.manager.updateAccessPolicy({ ...configuration().config, configRevision: 2, allowedPrivateUserIds: [] });
     expect(await allow.manager.invoke(request)).toMatchObject({ ok: false, error: { code: "unauthorized" } });
     expect(allow.peer.messages.filter(m => m.method === "invoke")).toHaveLength(1);
+  });
+  it("rejects an authorized private reply rather than reporting a plain message as a reply", async () => {
+    const { manager, peer } = setup({ authorizeDriverOperation: () => true });
+    await manager.start();
+    for (const replyContext of [{ messageId: "quoted" }, { messageId: "quoted", mentionUserId: "30000" }]) {
+      expect(await manager.invoke({ ...request, input: { ...request.input, replyContext } })).toEqual({ ok: false, error: { code: "unsupported" } });
+    }
+    expect(peer.messages.some(m => m.method === "getCapabilities" || m.method === "invoke")).toBe(false);
+    const group = { ...request, input: { ...request.input, conversation: { type: "group" as const, groupId: "20000" },
+      replyContext: { messageId: "quoted", mentionUserId: "30000" } } };
+    expect(await manager.invoke(group)).toMatchObject({ ok: true, value: { outcome: "sent" } });
+    expect(peer.messages.filter(m => m.method === "invoke")).toHaveLength(1);
+  });
+  it("accepts an intact versioned message delivery at the legacy payload budget", async () => {
+    const peer = peer11(), runtime = new QqModuleRuntime(peer, 1);
+    const listener = vi.fn();
+    runtime.onEvent(listener);
+    try {
+      await expect(runtime.negotiate()).resolves.toBe(true);
+      const payload = { ...inbound("near_limit"), attachments: Array.from({ length: 8 }, (_, i) => ({
+        kind: "file" as const, mediaId: "fixture_" + i, caption: "x".repeat(i < 7 ? 32768 : 0),
+      })) };
+      const legacy = { kind: "event", apiVersion: { major: 1, minor: 0 }, instanceId: runtime.instanceId, runtimeEpoch: 1, event: "inbound", payload };
+      payload.attachments[7].caption = "x".repeat(QQ_CONTRACT_LIMITS.maxJsonBytes - 64 - Buffer.byteLength(JSON.stringify(legacy)));
+      const delivery = { ...binding, event: "message.received", eventId: payload.eventId, deliveryId: "d".repeat(36),
+        timestamp: payload.timestampMs, connectionEpoch: payload.connectionEpoch, payload };
+      peer.event("driver-event", delivery, { apiVersion: v11 });
+      expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: "driver-event", payload: delivery }));
+      expect(runtime.isClosed).toBe(false);
+    } finally { await runtime.close(); }
   });
   it("rechecks host authorization after capability discovery and rejects an undeclared operation", async () => {
     let authorized = true;

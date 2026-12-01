@@ -1,6 +1,6 @@
 import { validateMediaBeginUpload, validateMediaWrite, validateMediaRead, validateMediaRelease, validateMediaChunk, type QqMediaBeginUpload, type QqMediaWrite, type QqMediaRead, type QqMediaRelease, type QqMediaChunk } from "./media";
 import type { QqApiSupport, QqApiVersion, QqCapabilitySnapshot, QqInboundMessageV1, QqSendRequestV1, QqSendResultV1 } from "./types";
-import { isBoundedJson, strictObject, validateCapabilitySnapshot, validateInboundMessage, validateSendRequest, validateSendResult } from "./validation";
+import { QQ_CONTRACT_LIMITS, isBoundedJson, strictObject, validateCapabilitySnapshot, validateInboundMessage, validateSendRequest, validateSendResult } from "./validation";
 import { validateApiSupport, negotiateQqApi } from "./version";
 import { validateDriverBindings, validateDriverBinding, validateDriverStatus, validateDriverCapabilities, validateDriverDelivery,
   validateInvokeRequest, validateInvokeResult, validateDeliveryAck, type QqDriverBinding, type QqDriverCapabilities,
@@ -147,9 +147,14 @@ const identity = {
 };
 /** Response payload is checked against its pending request separately. */
 export function validateEnvelope(v: unknown): v is QqEnvelope {
-  if (!isBoundedJson(v) || v === null || typeof v !== "object") return false;
+  // First validate the full JSON shape (including rejection of accessors)
+  // before inspecting any envelope fields. Only the narrow delivery wrapper
+  // may use the extra fixed budget; every other frame retains 256 KiB.
+  const ordinary = isBoundedJson(v);
+  if ((!ordinary && !isBoundedJson(v, QQ_CONTRACT_LIMITS.maxDriverDeliveryBytes)) || v === null || typeof v !== "object") return false;
   const value = v as Record<string, unknown>;
   const minor = (value.apiVersion as QqApiVersion | undefined)?.minor;
+  if (!ordinary && !(minor === 1 && value.kind === "event" && value.event === "driver-event")) return false;
   if (value.kind === "request") return strictObject(v, { ...identity, kind: (k) => k === "request", requestId: id, method: (m) => methods.includes(m as string), payload: () => true }) && validateRequestPayload(value.method as QqMethod, value.payload, minor);
   if (value.kind === "response") return value.ok === true
     ? strictObject(v, { ...identity, kind: (k) => k === "response", responseTo: id, ok: (o) => o === true, payload: () => true })

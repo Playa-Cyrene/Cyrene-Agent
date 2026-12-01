@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { QQ_API_SUPPORT, QQ_RUNTIME_API_SUPPORT, negotiateQqApi, validateEnvelope, validateRequestPayload,
+import { QQ_API_SUPPORT, QQ_RUNTIME_API_SUPPORT, QQ_CONTRACT_LIMITS, negotiateQqApi, validateEnvelope, validateRequestPayload,
   validateResponsePayload, type QqInvokeRequest } from "./index";
 const binding = { driverId: "onebot", accountId: "10000" };
 const input = { operationId: "op", runtimeEpoch: 1, connectionEpoch: 2, selfId: "10000",
@@ -43,6 +43,28 @@ describe("API 1.1 contract", () => {
     expect(validateResponsePayload("getDriverStatus", { ...binding, accountId: "wrong", available: false }, binding, 1)).toBe(false);
     expect(validateResponsePayload("getCapabilities", { ...binding, capabilities: [{ id: "messaging", version: 1,
       supported: true, available: true, authorized: true, operations: [{ name: "mediaRead" }] }] }, binding, 1)).toBe(false);
+  });
+  it("reserves bounded space for a 1.1 message delivery without relaxing the content or request budget", () => {
+    const payload = { eventId: "event", backendMessageId: "backend", selfId: binding.accountId, connectionEpoch: 2,
+      configRevision: 1, conversation: { type: "private", peerId: "30000" }, senderId: "30000", timestampMs: 10, text: "fixture",
+      attachments: Array.from({ length: 8 }, (_, i) => ({ kind: "file", mediaId: "fixture_" + i, caption: "x".repeat(i < 7 ? 32768 : 0) })) };
+    const legacy = { kind: "event", apiVersion: { major: 1, minor: 0 }, instanceId: "inst", runtimeEpoch: 1, event: "inbound", payload };
+    const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
+    payload.attachments[7].caption = "x".repeat(QQ_CONTRACT_LIMITS.maxJsonBytes - 64 - bytes(legacy));
+    const delivery = { ...binding, eventId: payload.eventId, deliveryId: "d".repeat(36), timestamp: payload.timestampMs,
+      connectionEpoch: payload.connectionEpoch, event: "message.received", payload };
+    const frame = { ...legacy, apiVersion: { major: 1, minor: 1 }, event: "driver-event", payload: delivery };
+    expect(validateEnvelope(legacy)).toBe(true);
+    expect(bytes(frame)).toBeGreaterThan(QQ_CONTRACT_LIMITS.maxJsonBytes);
+    expect(validateEnvelope(frame)).toBe(true);
+    expect(validateEnvelope({ ...frame, apiVersion: { major: 1, minor: 0 } })).toBe(false);
+    const excessive = { ...payload, text: "x".repeat(payload.text.length + QQ_CONTRACT_LIMITS.maxJsonBytes - bytes(payload) + 1) };
+    expect(bytes(excessive)).toBe(QQ_CONTRACT_LIMITS.maxJsonBytes + 1);
+    expect(validateEnvelope({ ...frame, payload: { ...delivery, payload: excessive } })).toBe(false);
+    const response = { apiVersion: { major: 1, minor: 1 }, instanceId: "inst", runtimeEpoch: 1, kind: "response", responseTo: "r", ok: true,
+      payload: delivery };
+    expect(bytes(response)).toBeGreaterThan(QQ_CONTRACT_LIMITS.maxJsonBytes);
+    expect(validateEnvelope(response)).toBe(false);
   });
   it("separates delivery identity from the business event and checks event metadata", () => {
     const payload = { ...binding, eventId: "event", deliveryId: "delivery", timestamp: 1, connectionEpoch: 2,

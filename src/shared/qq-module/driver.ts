@@ -1,7 +1,7 @@
 import type { QqInboundMessageV1, QqSendRequestV1, QqSendResultV1 } from "./types";
 import { validateMediaBeginUpload, validateMediaWrite, validateMediaRead, validateMediaRelease, validateMediaChunk,
   type QqMediaBeginUpload, type QqMediaWrite, type QqMediaRead, type QqMediaRelease, type QqMediaChunk } from "./media";
-import { isBoundedJson, strictObject, validateInboundMessage, validateSendRequest, validateSendResult } from "./validation";
+import { QQ_CONTRACT_LIMITS, isBoundedJson, strictObject, validateInboundMessage, validateSendRequest, validateSendResult } from "./validation";
 
 export const QQ_ONEBOT_DRIVER_ID = "onebot";
 export interface QqDriverBinding { driverId: string; accountId: string }
@@ -103,7 +103,7 @@ export function validateInvokeResult(v: unknown, request: unknown): v is QqInvok
   }
 }
 export function validateDriverDelivery(v: unknown): v is QqDriverDelivery {
-  if (!isBoundedJson(v) || !strictObject(v, { ...binding, eventId: id, deliveryId: id, timestamp: integer, connectionEpoch: integer,
+  if (!isBoundedJson(v, QQ_CONTRACT_LIMITS.maxDriverDeliveryBytes) || !strictObject(v, { ...binding, eventId: id, deliveryId: id, timestamp: integer, connectionEpoch: integer,
     event: (e) => e === "message.received" || e === "driver.notice", payload: () => true })) return false;
   const d = v as QqDriverDelivery;
   if (d.event === "message.received") return validateInboundMessage(d.payload) && d.eventId === d.payload.eventId

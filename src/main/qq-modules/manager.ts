@@ -412,7 +412,7 @@ export class QqModuleManager {
     const supported = () => {
       const cap = this.getCapabilities().messages;
       return request.input.parts.every(p => p.kind === "text" && cap.text && p.text.length <= cap.maxTextLength)
-        && (!request.input.replyContext || cap.reply && (!request.input.replyContext.mentionUserId || cap.mention));
+        && (!request.input.replyContext || conversation.type === "group" && cap.reply && (!request.input.replyContext.mentionUserId || cap.mention));
     };
     if (!permitted()) return error("unauthorized");
     if (!supported()) return error("unsupported");

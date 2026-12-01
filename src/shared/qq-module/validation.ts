@@ -3,6 +3,9 @@ import type { QqInboundMessageV1, QqSendRequestV1, QqSendResultV1, QqCapabilityS
 /** 候选契约上限，不代表后端实际支持；传输必须在解码前另限帧大小。 */
 export const QQ_CONTRACT_LIMITS = Object.freeze({
   maxJsonBytes: 256 * 1024,
+  // 1.1 message delivery only: fixed wrapper keys, five bounded ASCII
+  // identifiers (at most 128 bytes each), and bounded integer metadata.
+  maxDriverDeliveryBytes: 257 * 1024,
   maxTextLength: 32 * 1024,
   maxParts: 64,
   maxAttachments: 16,
@@ -24,7 +27,7 @@ export function strictObject(value: unknown, required: Record<string, Check>, op
     && Object.keys(record).every((key) => Object.hasOwn(required, key) || (Object.hasOwn(optional, key) && optional[key](record[key])));
 }
 /** Reject non-JSON objects, accessors, cycles, sparse arrays and silently lost properties. */
-export function isBoundedJson(value: unknown): boolean {
+export function isBoundedJson(value: unknown, maxBytes = QQ_CONTRACT_LIMITS.maxJsonBytes): boolean {
   const seen = new Set<object>();
   let nodes = 0;
   // Lower bound on encoded JSON size. Account before stringify so a wide object
@@ -32,7 +35,7 @@ export function isBoundedJson(value: unknown): boolean {
   let minimumBytes = 0;
   function account(bytes: number): boolean {
     minimumBytes += bytes;
-    return minimumBytes <= QQ_CONTRACT_LIMITS.maxJsonBytes;
+    return minimumBytes <= maxBytes;
   }
   function visit(v: unknown, depth: number): boolean {
     if (++nodes > 10000 || depth > 12 || !account(1)) return false;
@@ -58,7 +61,7 @@ export function isBoundedJson(value: unknown): boolean {
     return true;
   }
   try {
-    return visit(value, 0) && new TextEncoder().encode(JSON.stringify(value)).length <= QQ_CONTRACT_LIMITS.maxJsonBytes;
+    return visit(value, 0) && new TextEncoder().encode(JSON.stringify(value)).length <= maxBytes;
   } catch { return false; }
 }
 const conversation: Check = (v) => strictObject(v, { type: oneOf("private"), peerId: id }) || strictObject(v, { type: oneOf("group"), groupId: id });
