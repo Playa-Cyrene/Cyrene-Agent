@@ -14,6 +14,7 @@ const wait=async(test,label)=>{for(let i=0;i<160;i++){const value=await test();i
 const ctl=async(...args)=>(await exec('hyprctl',['-i',process.env.HYPRLAND_INSTANCE_SIGNATURE,...args],{timeout:2500})).stdout;
 const clients=async()=>JSON.parse(await ctl('-j','clients'));
 const mapped=window=>wait(async()=> (await clients()).find(c=>c.pid===process.pid&&c.title===window.getTitle()&&c.mapped&&!c.hidden),'mapped client');
+const stableClient=async(window,label,quietMs=600)=>{let previous='';let unchangedSince=0;return wait(async()=>{const client=await mapped(window);const signature=JSON.stringify([client.at,client.size,client.floating,client.fullscreen,client.hidden]);const now=Date.now();if(signature!==previous){previous=signature;unchangedSince=now;return false;}return now-unchangedSince>=quietMs&&client;},label);};
 app.whenReady().then(async()=>{
  let code=0;
  try{
@@ -36,7 +37,8 @@ app.whenReady().then(async()=>{
   const {createMusicPlayerWindow}=require(path.join(moduleRoot,'dist/main/main/windows/create-music-player-window.js'));
   createMusicPlayerWindow();const music=state.musicPlayerWindow;
   await wait(()=>music&&!music.isDestroyed()&&music.isVisible(),'music visible');
-  const musicClient=await wait(async()=>{const c=await mapped(music);return c.floating&&c.size[0]===960&&c.size[1]===660&&c;},'music placed');
+  await wait(async()=>{const c=await mapped(music);return c.floating&&c.size[0]===960&&c.size[1]===660;},'music placed');
+  const musicClient=await stableClient(music,'music position stable');
   const area={x:musicClient.at[0],y:musicClient.at[1],width:960,height:660};
   const behind=new BrowserWindow({...area,title:'Cyrene transparency background',show:false,frame:false,backgroundColor:'#ff00ff'});
   await behind.loadURL('data:text/html,<title>Cyrene transparency background</title><body style="margin:0;background:%23ff00ff">background</body>');
