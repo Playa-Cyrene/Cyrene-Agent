@@ -11,13 +11,13 @@ describe("control socket path", () => {
   it("uses XDG_RUNTIME_DIR when it is available", () => {
     const runtimeDir = path.join(path.sep, "run", "user", "1234");
     expect(resolveControlSocketDirectory({ XDG_RUNTIME_DIR: runtimeDir })).toBe(runtimeDir);
-    expect(resolveControlSocketPath({ XDG_RUNTIME_DIR: runtimeDir })).toBe(
+    expect(resolveControlSocketPath({ XDG_RUNTIME_DIR: runtimeDir }, "linux")).toBe(
       path.join(runtimeDir, "cyrene-control.sock"),
     );
   });
 
   it("uses a user-specific private fallback instead of the shared temp root", () => {
-    const socketPath = resolveControlSocketPath({ XDG_RUNTIME_DIR: "  " });
+    const socketPath = resolveControlSocketPath({ XDG_RUNTIME_DIR: "  " }, "linux");
     const uid = process.getuid?.();
     const expectedDirectory = uid === undefined
       ? path.join(os.tmpdir(), "cyrene-control-user-")
