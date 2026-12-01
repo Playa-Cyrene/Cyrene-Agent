@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseClipboardFileUris } from "./clipboard";
 
-describe("Wayland clipboard URI parsing", () => {
+describe.skipIf(process.platform !== "linux")("Wayland clipboard URI parsing", () => {
   it("keeps unique local file URIs and ignores comments or remote targets", () => {
     expect(parseClipboardFileUris([
       "# copied files",

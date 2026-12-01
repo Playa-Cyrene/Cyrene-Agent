@@ -80,7 +80,7 @@ describe("control socket", () => {
     }
   });
 
-  it("creates a 0600 socket and removes it on close", async () => {
+  it.skipIf(process.platform === "win32")("creates a 0600 socket and removes it on close", async () => {
     const root = path.dirname(makeSocketPath());
     const runtimeDir = path.join(root, "private-runtime");
     const socketPath = path.join(runtimeDir, "control.sock");

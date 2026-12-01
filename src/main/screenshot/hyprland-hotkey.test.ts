@@ -63,7 +63,7 @@ describe.skipIf(process.platform !== "linux")("toHyprlandBind", () => {
 });
 
 
-describe("installHyprlandScreenshotHotkey", () => {
+describe.skipIf(process.platform !== "linux")("installHyprlandScreenshotHotkey", () => {
   it("can be disabled while keeping HYPRLAND_INSTANCE_SIGNATURE for grim", () => {
     expect(installHyprlandScreenshotHotkey("Alt+Shift+S", {
       env: { HYPRLAND_INSTANCE_SIGNATURE: "test", CYRENE_HYPRLAND_HOTKEY: "0" },
@@ -104,7 +104,7 @@ describe("installHyprlandScreenshotHotkey", () => {
   });
 });
 
-describe("Hyprland 组合键占用", () => {
+describe.skipIf(process.platform !== "linux")("Hyprland 组合键占用", () => {
   it("匹配大小写/修饰键，允许唯一自身绑定，重复仍判冲突", () => {
     const run = () => JSON.stringify([{ key: "s", modmask: 9 }]);
     expect(hasHyprlandShortcutConflict("Alt+Shift+S", undefined, run)).toBe(true);

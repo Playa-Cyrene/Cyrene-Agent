@@ -80,7 +80,7 @@ describe.skipIf(process.platform !== "linux")("captureLinuxScreenshot (Hyprland 
   });
 });
 
-describe("screenshot retention", () => {
+describe.skipIf(process.platform !== "linux")("screenshot retention", () => {
   it("writes captured files with 0600", async () => {
     const outputDirectory = makeTempDir();
     const run = vi.fn(async (command: string, args: string[]) => {
@@ -114,7 +114,7 @@ describe("screenshot retention", () => {
   });
 });
 
-describe("window capture", () => {
+describe.skipIf(process.platform !== "linux")("window capture", () => {
   it("uses the active Hyprland window geometry", async () => {
     const outputDirectory = makeTempDir();
     const run = vi.fn(async (command: string, args: string[]) => {
@@ -135,7 +135,7 @@ describe("window capture", () => {
   });
 });
 
-describe("window capture fallback", () => {
+describe.skipIf(process.platform !== "linux")("window capture fallback", () => {
   it("uses cursor clients when activewindow is null", async () => {
     const outputDirectory = makeTempDir();
     const run = vi.fn(async (command: string, args: string[]) => {

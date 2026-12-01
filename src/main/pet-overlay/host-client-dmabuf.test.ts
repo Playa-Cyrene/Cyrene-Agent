@@ -24,7 +24,7 @@ afterEach(() => {
   channelState.headers.length = 0;
 });
 
-describe("PetOverlayHostClient DMA-BUF fallback", () => {
+describe.skipIf(process.platform !== "linux")("PetOverlayHostClient DMA-BUF fallback", () => {
   it("replays the current ordered state before the first bitmap frame", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-dmabuf-fallback-"));
     tempDirs.push(dir);

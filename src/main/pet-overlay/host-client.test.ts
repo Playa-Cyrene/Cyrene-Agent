@@ -49,7 +49,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("PetOverlayHostClient", () => {
+describe.skipIf(process.platform !== "linux")("PetOverlayHostClient", () => {
   it("starts the host, sends init, receives pointer events and cleans up", async () => {
     const script = makeFakeHost();
     const events: unknown[] = [];
@@ -77,7 +77,7 @@ describe("PetOverlayHostClient", () => {
   });
 });
 
-describe("PetOverlayHostClient DMA-BUF fallback", () => {
+describe.skipIf(process.platform !== "linux")("PetOverlayHostClient DMA-BUF fallback", () => {
   it("starts the bitmap host when the optional fd bridge cannot load", async () => {
     const logs: string[] = [];
     const client = new PetOverlayHostClient(
@@ -93,7 +93,7 @@ describe("PetOverlayHostClient DMA-BUF fallback", () => {
   });
 });
 
-describe("PetOverlayHostClient multi-instance", () => {
+describe.skipIf(process.platform !== "linux")("PetOverlayHostClient multi-instance", () => {
   it("allocates a unique socket path per client", () => {
     const callbacks = { onEvent: () => {}, onFailure: () => {}, onLog: () => {} };
     const first = new PetOverlayHostClient(makeFakeHost(), callbacks);
@@ -103,7 +103,7 @@ describe("PetOverlayHostClient multi-instance", () => {
   });
 });
 
-describe("PetOverlayHostClient failure paths", () => {
+describe.skipIf(process.platform !== "linux")("PetOverlayHostClient failure paths", () => {
   it.each([
     [{ version: "0.1.5", protocol: 2 }, /HOST_VERSION_MISMATCH/],
     [{ version: "0.2.0", protocol: 1 }, /PROTOCOL_MISMATCH/],
@@ -162,7 +162,7 @@ setTimeout(() => process.exit(0), 3000);
   });
 });
 
-describe("PetOverlayHostClient spawn failures", () => {
+describe.skipIf(process.platform !== "linux")("PetOverlayHostClient spawn failures", () => {
   it("rejects when the binary cannot be spawned", async () => {
     const failures: Error[] = [];
     const client = new PetOverlayHostClient("/definitely/not/a/host", {
