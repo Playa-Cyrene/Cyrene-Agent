@@ -236,6 +236,8 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const [unreadSessionIds, setUnreadSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const prevSidebarSessionsRef = useRef<ChatSessionMeta[] | null>(null);
   const [sidebarOrganization, setSidebarOrganization] = useState<SidebarOrganizationSnapshot | null>(null);
+  const latestSidebarRefresh = useRef(0);
+  const latestModeRefresh = useRef<Partial<Record<ConversationMode, symbol>>>({});
   const [activeSessionIds, setActiveSessionIds] = useState<Partial<Record<ConversationMode, string>>>({});
 
   const [modelBusyByMode, setModelBusyByMode] = useState<Partial<Record<ConversationMode, boolean>>>({});
@@ -600,8 +602,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const store = chatStore();
     if (!store) return;
     const refresh = () => {
-      void refreshSidebarData();
-      void refreshSessions(activeModeRef.current, true);
+      void refreshSessionsRef.current(activeModeRef.current, true);
       // 队列投影对账：刷新当前各模式活跃会话与所有仍有投影的会话
       // （其他窗口可能入队/删除/认领；会话已删时 pendingList 返回 null 清除投影）
       const sessionIds = new Set<string>(Object.keys(pendingQueueBySessionRef.current));
@@ -612,7 +613,8 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     };
     const off = store.onChanged(refresh);
     const offOrganization = store.onSidebarOrganizationChanged(refreshSidebarData);
-    void refreshSidebarData();
+    // 完整桥接由会话初始化触发首轮刷新。
+    if (!store.onReactSwitchSession) void refreshSidebarData();
     return () => { off(); offOrganization(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -910,10 +912,13 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   }
 
   async function refreshSessions(targetMode: ConversationMode, selectCurrent: boolean) {
+    const request = Symbol();
+    latestModeRefresh.current[targetMode] = request;
+    void refreshSidebarData();
     const store = chatStore();
     if (!store) return;
     const listed = await store.list({ mode: targetMode });
-    void refreshSidebarData();
+    if (latestModeRefresh.current[targetMode] !== request) return;
     // 内容未变时返回原引用：React 对同引用 state 会 bailout，导航/侧栏 memo 不再被重复刷新穿透
     setSessionsByMode((current) => {
       const existing = current[targetMode];
@@ -940,17 +945,25 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   async function refreshSidebarData() {
     const store = chatStore();
     if (!store) return;
+    const request = ++latestSidebarRefresh.current;
     try {
       const [listed, organization] = await Promise.all([
         store.list(),
         store.getSidebarOrganization(),
       ]);
-      const workAndCode = listed.filter((session) => session.mode === "work" || session.mode === "code");
-      setSidebarSessions((current) => sessionMetaListEqual(current, workAndCode) ? current : workAndCode);
-      setSidebarOrganization(organization);
+      if (request === latestSidebarRefresh.current) {
+        const workAndCode = listed.filter((session) => session.mode === "work" || session.mode === "code");
+        setSidebarSessions((current) => sessionMetaListEqual(current, workAndCode) ? current : workAndCode);
+      }
+      applySidebarSnapshot(organization);
     } catch (error) {
       console.error("[ChatPage] Failed to refresh sidebar organization:", error);
     }
+  }
+
+  function applySidebarSnapshot(snapshot: SidebarOrganizationSnapshot) {
+    // 读取与保存的回包可能交错，以主进程修订号为准。
+    setSidebarOrganization((current) => current && current.revision >= snapshot.revision ? current : snapshot);
   }
 
   const saveSidebarOrganization = useCallback(async (draft: SidebarOrganizationDraft): Promise<boolean> => {
@@ -968,7 +981,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         groupMembers: draft.groupMembers,
       };
       const result = await store.applySidebarOrganization(base.revision, cleanDraft);
-      setSidebarOrganization(result.snapshot);
+      applySidebarSnapshot(result.snapshot);
       if (!result.ok) {
         if (result.reason === "conflict") void refreshSidebarData();
         feedback.notice({ tone: "error", message: t("sidebar.organizationSaveFailed") });
