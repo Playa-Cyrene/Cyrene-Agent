@@ -121,7 +121,7 @@ interface ModeSessionState {
   started: number;
   applied: number;
   selectionGeneration: number;
-  pendingSessionId?: string;
+  pendingSelection?: { id: string; sidebarRequest?: number };
   deletedActiveId?: string;
   reselectGeneration?: number;
 }
@@ -840,7 +840,8 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const sidebarRequest = source === "sidebar" ? sidebarSelectionRequest.current : undefined;
     // 自动读取跟随已应用的列表，只有主动选择才会使同模式的选择代次前进。
     const generation = automatic ? state.selectionGeneration : ++state.selectionGeneration;
-    if (!automatic) state.pendingSessionId = sessionId;
+    const selection = automatic ? undefined : { id: sessionId, sidebarRequest };
+    if (selection) state.pendingSelection = selection;
     let session: ChatSession | null;
     try {
       session = await store.get(sessionId).catch((error) => {
@@ -849,9 +850,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         return null;
       });
       if (sidebarRequest !== undefined && sidebarRequest !== sidebarSelectionRequest.current) return false;
-      if (state.selectionGeneration !== generation || (!automatic && state.pendingSessionId !== sessionId)) return false;
+      if (state.selectionGeneration !== generation || (selection && state.pendingSelection !== selection)) return false;
     } finally {
-      if (!automatic && state.selectionGeneration === generation) delete state.pendingSessionId;
+      if (selection && state.pendingSelection === selection) delete state.pendingSelection;
     }
     if (automatic && (targetMode !== activeModeRef.current || applied !== state.applied)) return false;
     if (!session || (state.deletedActiveId === sessionId && applied !== state.applied)) {
@@ -992,10 +993,11 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     try {
       if (targetMode !== activeModeRef.current || generation !== state.selectionGeneration) return;
       if (generation !== state.reselectGeneration && !targetDeleted && currentId !== null) return;
-      if (state.pendingSessionId) {
-        // 保留切换目标。重选当前会话时由新列表刷新详情，旧的点选回包失效。
-        if (state.pendingSessionId !== currentId && listed.some((session) => session.id === state.pendingSessionId)) return;
-        delete state.pendingSessionId;
+      const pending = state.pendingSelection;
+      if (pending) {
+        const stillSelected = pending.sidebarRequest === undefined || pending.sidebarRequest === sidebarSelectionRequest.current;
+        if (stillSelected && pending.id !== currentId && listed.some((session) => session.id === pending.id)) return;
+        delete state.pendingSelection;
       }
       const nextId = currentListed ? currentId : listed.find((session) => session.id !== failedSessionId)?.id ?? listed[0]?.id;
       if (nextId) {
@@ -1490,7 +1492,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     if (!store) return;
     const state = sessionStateFor(targetMode);
     ++state.selectionGeneration;
-    delete state.pendingSessionId;
+    delete state.pendingSelection;
 
     // 点“新建”不真正创建 session，只清空当前模式的状态并回到欢迎页。
     // 工作区保留：如果当前 session 已绑定项目，新任务继续在该项目下创建；
@@ -2038,7 +2040,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     pageRef.current?.classList.toggle("is-collapsed");
   }, []);
   const navModeChange = useCallback((nextMode: string) => {
-    if (isConversationMode(nextMode)) setMode(nextMode);
+    if (!isConversationMode(nextMode) || nextMode === activeModeRef.current) return;
+    ++sidebarSelectionRequest.current;
+    setMode(nextMode);
   }, []);
   const navNewTask = useCallback(() => {
     void navActionsRef.current.createNewTask();

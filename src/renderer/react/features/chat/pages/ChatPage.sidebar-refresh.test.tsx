@@ -418,7 +418,7 @@ it.each(["成功", "读取失败", "已删除", "列表为空"])("点选期间�
   expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(target.id, expect.anything());
 });
 
-it("跨模式点选后忽略旧点选的未读和队列副作用", async () => {
+it.each(["侧栏点选", "顶部切换"])("通过%s离开模式后，迟到的点选保留未读且不认领队列", async (entry) => {
   localStorage.setItem(LAST_MODE_STORAGE_KEY, "code");
   const a = { ...session, id: "A", mode: "code" as const, messages: [], schemaVersion: 1 as const };
   const b = { ...a, id: "B" };
@@ -433,7 +433,10 @@ it("跨模式点选后忽略旧点选的未读和队列副作用", async () => {
   const history = Promise.withResolvers<typeof b>();
   store.get.mockReturnValueOnce(history.promise);
   await act(async () => sidebar().onSelectSession(b.id, "code"));
-  await act(async () => sidebar().onSelectSession(c.id, "work"));
+  await act(async () => {
+    if (entry === "顶部切换") sidebar().onModeChange("work");
+    else sidebar().onSelectSession(c.id, "work");
+  });
   expect(sidebar().activeSessionId).toBe(c.id);
   store.pendingClaim.mockClear();
   await act(async () => history.resolve(b));
@@ -442,6 +445,38 @@ it("跨模式点选后忽略旧点选的未读和队列副作用", async () => {
   expect(store.pendingClaim).not.toHaveBeenCalledWith(b.id);
   await act(async () => sidebar().onModeChange("code"));
   expect(sidebar().activeSessionId).toBe(a.id);
+});
+
+it.each(["侧栏点选", "顶部切换"])("通过%s离开再切回时，无需等待已作废的点选即可恢复发送", async (entry) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "code");
+  const a = { ...session, id: "A", mode: "code" as const, messages: [], schemaVersion: 1 as const };
+  const b = { ...a, id: "B" };
+  const work = { ...a, id: "work", mode: "work" as const };
+  const remaining = { ...a, id: "remaining" };
+  let entries = [a, remaining, b, work];
+  store.list.mockImplementation(async (options) => entries.filter((item) => !options?.mode || item.mode === options.mode));
+  store.get.mockImplementation(async (id) => entries.find((item) => item.id === id) ?? null);
+  await mount();
+  expect(sidebar().activeSessionId).toBe(a.id);
+
+  const history = Promise.withResolvers<typeof b>();
+  store.get.mockReturnValueOnce(history.promise);
+  await act(async () => sidebar().onSelectSession(b.id, "code"));
+  entries = [remaining, b, work];
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  expect(composer.mock.lastCall![0].restoringSession).toBe(true);
+  await act(async () => {
+    if (entry === "顶部切换") sidebar().onModeChange("work");
+    else sidebar().onSelectSession(work.id, "work");
+  });
+  expect(sidebar().activeSessionId).toBe(work.id);
+  await act(async () => sidebar().onModeChange("code"));
+  expect(composer.mock.lastCall![0].restoringSession).toBe(false);
+  await act(async () => composer.mock.lastCall![0].onSubmit("切回后发送"));
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(remaining.id, expect.anything());
+  await act(async () => history.resolve(b));
+  expect(sidebar().activeSessionId).toBe(remaining.id);
+  expect(store.pendingClaim).not.toHaveBeenCalledWith(b.id);
 });
 
 it("重选当前会话时，迟到的历史无法覆盖跨窗口更新的模型", async () => {
