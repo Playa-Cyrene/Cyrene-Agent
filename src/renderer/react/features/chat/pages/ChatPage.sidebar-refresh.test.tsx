@@ -34,14 +34,19 @@ function makeStore() {
     onSidebarOrganizationChanged: vi.fn<ChatStoreApi["onSidebarOrganizationChanged"]>(() => () => {}),
     onReactSwitchSession: () => () => {},
     setActiveSession: vi.fn(),
+    delete: vi.fn<ChatStoreApi["delete"]>().mockResolvedValue(true),
+    setPinned: vi.fn<ChatStoreApi["setPinned"]>().mockResolvedValue(null),
+    pendingList: vi.fn<ChatStoreApi["pendingList"]>().mockResolvedValue([]),
+    pendingClaim: vi.fn<ChatStoreApi["pendingClaim"]>().mockResolvedValue({ ok: true, claimed: false }),
   };
 }
 
 let root: Root;
 let store: ReturnType<typeof makeStore>;
 const sidebar = () => navigation.mock.lastCall![0];
+const mount = () => act(async () => root.render(<ChatPage />));
 
-beforeEach(async () => {
+beforeEach(() => {
   store = makeStore();
   vi.stubGlobal("chatStore", store);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -49,17 +54,18 @@ beforeEach(async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
   root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<ChatPage />));
 });
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  window.history.replaceState(null, "", "/");
   localStorage.clear();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
 it.each(["初始加载", "会话变更"])("%s 只读取一次侧栏列表和组织快照", async (event) => {
+  await mount();
   if (event === "会话变更") {
     store.list.mockClear();
     store.getSidebarOrganization.mockClear();
@@ -70,6 +76,7 @@ it.each(["初始加载", "会话变更"])("%s 只读取一次侧栏列表和组�
 });
 
 it("连续刷新时迟到的会话列表不能恢复旧标题", async () => {
+  await mount();
   const oldList = Promise.withResolvers<ChatSessionMeta[]>();
   store.list.mockReturnValue(oldList.promise);
   const notify = store.onChanged.mock.calls[0][0];
@@ -82,6 +89,7 @@ it("连续刷新时迟到的会话列表不能恢复旧标题", async () => {
 });
 
 it("忽略晚于跨窗口更新返回的读取和保存快照", async () => {
+  await mount();
   const read = Promise.withResolvers<SidebarOrganizationSnapshot>();
   const save = Promise.withResolvers<Awaited<ReturnType<ChatStoreApi["applySidebarOrganization"]>>>();
   store.getSidebarOrganization.mockReturnValueOnce(read.promise);
@@ -98,4 +106,63 @@ it("忽略晚于跨窗口更新返回的读取和保存快照", async () => {
   expect(sidebar().sidebarOrganization?.revision).toBe(3);
   await act(async () => save.resolve({ ok: true, snapshot: { ...organization, revision: 2 } }));
   expect(sidebar().sidebarOrganization?.revision).toBe(3);
+});
+
+it.each(["本窗口删除", "其他窗口删除"])("%s后置顶另一会话，最新列表仍会校正活动会话", async (source) => {
+  const first = { ...session, messages: [], schemaVersion: 1 as const };
+  const remaining = { ...first, id: "work-2" };
+  store.list.mockResolvedValue([first, remaining]);
+  store.get.mockImplementation(async (id) => id === first.id ? first : remaining);
+  await mount();
+  expect(sidebar().activeSessionId).toBe(first.id);
+
+  const deleting = Promise.withResolvers<ChatSessionMeta[]>();
+  const pinning = Promise.withResolvers<ChatSessionMeta[]>();
+  const pending = [deleting, pinning];
+  store.list.mockImplementation(async (options) => options?.mode ? pending.shift()!.promise : [remaining]);
+  await act(async () => {
+    if (source === "本窗口删除") sidebar().onDeleteSession(first.id);
+    else store.onChanged.mock.calls[0][0]();
+  });
+  await act(async () => sidebar().onTogglePinSession(remaining.id, true));
+  // 两种回复顺序都必须由最新列表完成重选。
+  const replies = source === "本窗口删除" ? [deleting, pinning] : [pinning, deleting];
+  for (const reply of replies) await act(async () => reply.resolve([remaining]));
+  expect(sidebar().sessions.map((entry) => entry.id)).toEqual([remaining.id]);
+  expect(sidebar().activeSessionId).toBe(remaining.id);
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(remaining.id, "work");
+});
+
+it("等待校正时用户新建草稿，置顶刷新不再重选已有会话", async () => {
+  const current = { ...session, messages: [], schemaVersion: 1 as const };
+  store.list.mockResolvedValue([current]);
+  store.get.mockResolvedValue(current);
+  await mount();
+  const oldList = Promise.withResolvers<ChatSessionMeta[]>();
+  store.list.mockImplementation((options) => options?.mode ? oldList.promise : Promise.resolve([current]));
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  await act(async () => sidebar().onNewTask());
+  store.list.mockResolvedValue([current]);
+  await act(async () => sidebar().onTogglePinSession(current.id, true));
+  await act(async () => oldList.resolve([current]));
+  expect(sidebar().activeSessionId).toBeUndefined();
+});
+
+it("带会话链接启动时先显示侧栏，历史返回后不重复加载", async () => {
+  const target = { ...session, messages: [], schemaVersion: 1 as const };
+  window.history.replaceState(null, "", `?sessionId=${target.id}`);
+  const history = Promise.withResolvers<typeof target>();
+  store.list.mockResolvedValue([target]);
+  store.get.mockReturnValueOnce(history.promise).mockResolvedValue(target);
+  await mount();
+  try {
+    expect(store.get).toHaveBeenCalledWith(target.id);
+    expect(sidebar().sidebarSessions.map((entry) => entry.id)).toEqual([target.id]);
+    expect(sidebar().sidebarOrganization?.revision).toBe(organization.revision);
+  } finally {
+    await act(async () => history.resolve(target));
+  }
+  expect(sidebar().activeSessionId).toBe(target.id);
+  expect(store.list.mock.calls.filter(([options]) => !options?.mode)).toHaveLength(1);
+  expect(store.getSidebarOrganization).toHaveBeenCalledTimes(1);
 });

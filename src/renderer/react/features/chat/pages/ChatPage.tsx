@@ -237,7 +237,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const prevSidebarSessionsRef = useRef<ChatSessionMeta[] | null>(null);
   const [sidebarOrganization, setSidebarOrganization] = useState<SidebarOrganizationSnapshot | null>(null);
   const latestSidebarRefresh = useRef(0);
-  const latestModeRefresh = useRef<Partial<Record<ConversationMode, symbol>>>({});
+  const pendingModeRefresh = useRef<Partial<Record<ConversationMode, { selectionGeneration?: number }>>>({});
   const [activeSessionIds, setActiveSessionIds] = useState<Partial<Record<ConversationMode, string>>>({});
 
   const [modelBusyByMode, setModelBusyByMode] = useState<Partial<Record<ConversationMode, boolean>>>({});
@@ -613,8 +613,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     };
     const off = store.onChanged(refresh);
     const offOrganization = store.onSidebarOrganizationChanged(refreshSidebarData);
-    // 完整桥接由会话初始化触发首轮刷新。
-    if (!store.onReactSwitchSession) void refreshSidebarData();
+    void refreshSidebarData();
     return () => { off(); offOrganization(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -677,7 +676,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       currentMode: activeModeRef.current as ReactSessionMode,
       openSession: openSessionById,
       refreshSessions: async (targetMode, selectCurrent) => {
-        await refreshSessions(targetMode as ConversationMode, selectCurrent);
+        await refreshModeSessions(targetMode as ConversationMode, selectCurrent);
       },
     }).catch((error) => {
       console.error("[ChatPage] Failed to bootstrap React session:", error);
@@ -911,14 +910,25 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     return opened;
   }
 
-  async function refreshSessions(targetMode: ConversationMode, selectCurrent: boolean) {
-    const request = Symbol();
-    latestModeRefresh.current[targetMode] = request;
+  function refreshSessions(targetMode: ConversationMode, selectCurrent: boolean) {
     void refreshSidebarData();
+    return refreshModeSessions(targetMode, selectCurrent);
+  }
+
+  async function refreshModeSessions(targetMode: ConversationMode, requestSelection: boolean) {
+    // 同一模式的新列表接手待办的重选，用户在此期间切换会话则以新选择为准。
+    const request = {
+      selectionGeneration: requestSelection
+        ? sessionSelectionGeneration.current
+        : pendingModeRefresh.current[targetMode]?.selectionGeneration,
+    };
+    pendingModeRefresh.current[targetMode] = request;
     const store = chatStore();
     if (!store) return;
     const listed = await store.list({ mode: targetMode });
-    if (latestModeRefresh.current[targetMode] !== request) return;
+    if (pendingModeRefresh.current[targetMode] !== request) return;
+    delete pendingModeRefresh.current[targetMode];
+    const selectCurrent = request.selectionGeneration === sessionSelectionGeneration.current;
     // 内容未变时返回原引用：React 对同引用 state 会 bailout，导航/侧栏 memo 不再被重复刷新穿透
     setSessionsByMode((current) => {
       const existing = current[targetMode];
@@ -1417,6 +1427,8 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
 
   async function createNewTask() {
     const targetMode = mode;
+    const pending = pendingModeRefresh.current[targetMode];
+    if (pending) pending.selectionGeneration = undefined;
     const store = chatStore();
     if (!store) return;
 
