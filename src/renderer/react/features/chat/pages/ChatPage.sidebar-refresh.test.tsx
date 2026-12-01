@@ -12,7 +12,8 @@ import { ChatPage } from "./ChatPage";
 const { navigation, composer, panel } = vi.hoisted(() => ({
   panel: vi.fn((_props: { onOpenSession: (id: string) => void }) => null),
   navigation: vi.fn((_props: ChatPageNavigationProps) => null),
-  composer: vi.fn((_props: { onSubmit: (value: string) => void }) => null),
+  composer: vi.fn((_props: Pick<React.ComponentProps<typeof import("../components/ChatComposer").ChatComposer>,
+    "onSubmit" | "onChange" | "value" | "restoringSession" | "activeSessionModel">) => null),
 }));
 vi.mock("../components/ChatPageNavigation", () => ({ ChatPageNavigation: navigation }));
 vi.mock("../components/ChatPagePanelHost", () => ({ ChatPagePanelHost: panel }));
@@ -34,6 +35,7 @@ function makeStore() {
   return {
     list: vi.fn<ChatStoreApi["list"]>().mockResolvedValue([]),
     get: vi.fn<ChatStoreApi["get"]>().mockResolvedValue(null),
+    create: vi.fn<ChatStoreApi["create"]>(),
     getSidebarOrganization: vi.fn<ChatStoreApi["getSidebarOrganization"]>().mockResolvedValue(organization),
     applySidebarOrganization: vi.fn<ChatStoreApi["applySidebarOrganization"]>(),
     onChanged: vi.fn<ChatStoreApi["onChanged"]>(() => () => {}),
@@ -377,4 +379,80 @@ it.each([true, false])("点选期间的变更通知会更新列表，仅保留�
   expect(sidebar().sessions[0]?.title).toBe("更新后的标题");
   await act(async () => click.resolve(second));
   expect(sidebar().activeSessionId).toBe(stillExists ? second.id : first.id);
+});
+
+it.each(["成功", "读取失败", "已删除", "列表为空"])("点选期间确认原会话已删除，保留输入并恢复发送（%s）", async (result) => {
+  const a = { ...session, id: "A", messages: [], schemaVersion: 1 as const };
+  const b = { ...a, id: "B" };
+  const c = { ...a, id: "C" };
+  let entries = [a, b, c];
+  store.list.mockImplementation(async () => entries);
+  store.get.mockImplementation(async (id) => entries.find((entry) => entry.id === id) ?? null);
+  await mount();
+  const history = Promise.withResolvers<typeof b | null>();
+  store.get.mockReturnValueOnce(history.promise);
+  await act(async () => composer.mock.lastCall![0].onChange("保留这段草稿"));
+  await act(async () => sidebar().onSelectSession(b.id, "work"));
+  entries = [b, c];
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  expect(sidebar().activeSessionId).toBeUndefined();
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(null, "work");
+  expect(composer.mock.lastCall![0]).toMatchObject({ value: "保留这段草稿", restoringSession: true });
+  await act(async () => composer.mock.lastCall![0].onSubmit("保留这段草稿"));
+  expect(store.pendingEnqueue).not.toHaveBeenCalled();
+  expect(store.create).not.toHaveBeenCalled();
+  if (result === "已删除") entries = [c];
+  if (result === "列表为空") entries = [];
+  await act(async () => {
+    if (result === "读取失败") history.reject(new Error("读取 B 失败"));
+    else history.resolve(result === "成功" ? b : null);
+  });
+  expect(composer.mock.lastCall![0].restoringSession).toBe(false);
+  if (result === "列表为空") {
+    expect(sidebar().activeSessionId).toBeUndefined();
+    return;
+  }
+  const target = result === "成功" ? b : c;
+  expect(sidebar().activeSessionId).toBe(target.id);
+  await act(async () => composer.mock.lastCall![0].onSubmit("确认后发送"));
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(target.id, expect.anything());
+});
+
+it("跨模式点选后忽略旧点选的未读和队列副作用", async () => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "code");
+  const a = { ...session, id: "A", mode: "code" as const, messages: [], schemaVersion: 1 as const };
+  const b = { ...a, id: "B" };
+  const c = { ...a, id: "C", mode: "work" as const };
+  let entries = [a, b, c];
+  store.list.mockImplementation(async (options) => entries.filter((entry) => !options?.mode || entry.mode === options.mode));
+  store.get.mockImplementation(async (id) => entries.find((entry) => entry.id === id) ?? null);
+  await mount();
+  entries = [a, { ...b, messageCount: 1 }, c];
+  await act(async () => store.onSidebarOrganizationChanged.mock.calls[0][0]());
+  expect(sidebar().unreadSessionIds.has(b.id)).toBe(true);
+  const history = Promise.withResolvers<typeof b>();
+  store.get.mockReturnValueOnce(history.promise);
+  await act(async () => sidebar().onSelectSession(b.id, "code"));
+  await act(async () => sidebar().onSelectSession(c.id, "work"));
+  expect(sidebar().activeSessionId).toBe(c.id);
+  store.pendingClaim.mockClear();
+  await act(async () => history.resolve(b));
+  expect(sidebar().activeSessionId).toBe(c.id);
+  expect(sidebar().unreadSessionIds.has(b.id)).toBe(true);
+  expect(store.pendingClaim).not.toHaveBeenCalledWith(b.id);
+  await act(async () => sidebar().onModeChange("code"));
+  expect(sidebar().activeSessionId).toBe(a.id);
+});
+
+it("重选当前会话时，迟到的历史无法覆盖跨窗口更新的模型", async () => {
+  const current = { ...session, messages: [], schemaVersion: 1 as const, model: "old" };
+  store.list.mockResolvedValue([current]);
+  store.get.mockResolvedValue(current);
+  await mount();
+  const history = Promise.withResolvers<typeof current>();
+  store.get.mockReturnValueOnce(history.promise).mockResolvedValue({ ...current, model: "new" });
+  await act(async () => sidebar().onSelectSession(current.id, "work"));
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  await act(async () => history.resolve(current));
+  expect(composer.mock.lastCall![0].activeSessionModel).toBe("new");
 });
