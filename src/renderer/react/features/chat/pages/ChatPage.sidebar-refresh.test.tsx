@@ -9,12 +9,13 @@ import type { ChatStoreApi } from "./chat-page-bridge";
 import { LAST_MODE_STORAGE_KEY } from "./chat-page-normalizers";
 import { ChatPage } from "./ChatPage";
 
-const { navigation, composer } = vi.hoisted(() => ({
+const { navigation, composer, panel } = vi.hoisted(() => ({
+  panel: vi.fn((_props: { onOpenSession: (id: string) => void }) => null),
   navigation: vi.fn((_props: ChatPageNavigationProps) => null),
   composer: vi.fn((_props: { onSubmit: (value: string) => void }) => null),
 }));
 vi.mock("../components/ChatPageNavigation", () => ({ ChatPageNavigation: navigation }));
-vi.mock("../components/ChatPagePanelHost", () => ({ ChatPagePanelHost: () => null }));
+vi.mock("../components/ChatPagePanelHost", () => ({ ChatPagePanelHost: panel }));
 vi.mock("../components/ChatMessageList", () => ({ ChatMessageList: () => null }));
 vi.mock("../components/ChatComposer", async (load) => ({
   ...await load<typeof import("../components/ChatComposer")>(), ChatComposer: composer,
@@ -296,4 +297,84 @@ it.each(["分组", "列表"])("单次变更通知中%s读取失败，另一项�
     expect(sidebar().sidebarSessions.map((entry) => entry.id)).toEqual([session.id]);
   }
   expect(store.getSidebarOrganization).toHaveBeenCalledTimes(1);
+});
+
+it("在 Work 打开 Code 计划任务历史时，删除通知仍会校正 Work 的发送目标", async () => {
+  const first = { ...session, messages: [], schemaVersion: 1 as const };
+  const remaining = { ...first, id: "work-2" };
+  const history = { ...first, id: "code-history", mode: "code" as const };
+  let entries = [first, remaining, history];
+  store.list.mockImplementation(async (options) => entries.filter((entry) => !options?.mode || entry.mode === options.mode));
+  store.get.mockImplementation(async (id) => entries.find((entry) => entry.id === id) ?? null);
+  await mount();
+  await act(async () => sidebar().onTogglePanel("scheduledTasks"));
+
+  entries = [remaining, history];
+  const workList = Promise.withResolvers<ChatSessionMeta[]>();
+  store.list.mockImplementation(async (options) => options?.mode === "work" ? workList.promise : entries);
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  await act(async () => panel.mock.lastCall![0].onOpenSession(history.id));
+  expect(new URL(window.location.href).searchParams.get("sessionId")).toBe(history.id);
+  // 外部导航也可能切到 Code；回到 Work 后检查该模式的发送目标。
+  if (sidebar().mode !== "work") await act(async () => sidebar().onModeChange("work"));
+  await act(async () => workList.resolve([remaining]));
+  await act(async () => composer.mock.lastCall![0].onSubmit("发送到 Work"));
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(remaining.id, expect.anything());
+});
+
+it("连续两次变更用各自成功的列表及时校正发送目标", async () => {
+  const first = { ...session, messages: [], schemaVersion: 1 as const };
+  const second = { ...first, id: "work-2" };
+  const third = { ...first, id: "work-3" };
+  store.list.mockResolvedValue([first, second, third]);
+  store.get.mockImplementation(async (id) => [first, second, third].find((entry) => entry.id === id) ?? null);
+  await mount();
+  const earlier = Promise.withResolvers<ChatSessionMeta[]>();
+  const later = Promise.withResolvers<ChatSessionMeta[]>();
+  const lists = [earlier, later];
+  store.list.mockImplementation(async (options) => options?.mode ? lists.shift()!.promise : [third]);
+  const notify = store.onChanged.mock.calls[0][0];
+  await act(async () => { notify(); notify(); });
+  await act(async () => earlier.resolve([second, third]));
+  await act(async () => composer.mock.lastCall![0].onSubmit("第二次刷新还在等待"));
+  expect(store.pendingEnqueue).toHaveBeenLastCalledWith(second.id, expect.anything());
+  await act(async () => later.resolve([third]));
+  await act(async () => composer.mock.lastCall![0].onSubmit("第二次刷新已返回"));
+  expect(store.pendingEnqueue).toHaveBeenLastCalledWith(third.id, expect.anything());
+});
+
+it("较新列表已清空时，迟到的自动会话读取不能恢复旧发送目标", async () => {
+  const first = { ...session, messages: [], schemaVersion: 1 as const };
+  const remaining = { ...first, id: "work-2" };
+  store.list.mockResolvedValue([first, remaining]);
+  store.get.mockResolvedValue(first);
+  await mount();
+  const history = Promise.withResolvers<typeof remaining>();
+  store.get.mockReturnValue(history.promise);
+  store.list.mockResolvedValue([remaining]);
+  const notify = store.onChanged.mock.calls[0][0];
+  await act(async () => notify());
+  expect(store.get).toHaveBeenLastCalledWith(remaining.id);
+  store.list.mockResolvedValue([]);
+  await act(async () => notify());
+  await act(async () => history.resolve(remaining));
+  expect(sidebar().activeSessionId).toBeUndefined();
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(null, "work");
+});
+
+it.each([true, false])("点选期间的变更通知会更新列表，仅保留仍存在的选择（点选目标存在=%s）", async (stillExists) => {
+  const first = { ...session, messages: [], schemaVersion: 1 as const };
+  const second = { ...first, id: "work-2" };
+  store.list.mockResolvedValue([first, second]);
+  store.get.mockResolvedValue(first);
+  await mount();
+  const click = Promise.withResolvers<typeof second>();
+  store.get.mockReturnValueOnce(click.promise);
+  await act(async () => sidebar().onSelectSession(second.id, "work"));
+  const updated = { ...first, title: "更新后的标题" };
+  store.list.mockResolvedValue(stillExists ? [updated, second] : [updated]);
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  expect(sidebar().sessions[0]?.title).toBe("更新后的标题");
+  await act(async () => click.resolve(second));
+  expect(sidebar().activeSessionId).toBe(stillExists ? second.id : first.id);
 });
