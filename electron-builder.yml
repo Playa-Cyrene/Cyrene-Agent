@@ -62,6 +62,9 @@ win:
     - "!**/onnxruntime-node/bin/napi-v3/darwin/**/*"
     - "!**/onnxruntime-node/bin/napi-v3/linux/**/*"
     - "!**/onnxruntime-node/bin/napi-v3/win32/arm64/**/*"
+    # Linux D-Bus/usocket 原生依赖不参与 Windows 运行时。
+    - "!**/node_modules/dbus-next/**/*"
+    - "!**/node_modules/usocket/**/*"
   extraResources:
     - from: resources/bin/cyrene-screenshot.exe
       to: bin/cyrene-screenshot.exe
