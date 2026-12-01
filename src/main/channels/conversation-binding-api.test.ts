@@ -47,13 +47,40 @@ describe("conversation binding IPC API", () => {
     expect(store.resolve(sessionId)).toBeNull();
   });
 
+  it("keeps a completed unbind when an earlier rebind finishes validating", async () => {
+    const { store, sessionId, filePath } = makeStore();
+    store.bind(sessionId, "original");
+    const rebind = bindContextConversation(store, { sessionId, conversationId: "replacement" }, async () => true);
+
+    expect(unbindContextConversation(store, sessionId)).toEqual({ ok: true });
+
+    const result = await rebind;
+    expect(new ChannelConversationBindingStore(filePath).resolve(sessionId)).toBeNull();
+    expect(result.ok).toBe(false);
+  });
+
+  it("keeps the later binding when the earlier lookup finishes last", async () => {
+    const { store, sessionId, filePath } = makeStore();
+    let finishLookup!: (exists: boolean) => void;
+    const lookup = new Promise<boolean>((resolve) => { finishLookup = resolve; });
+    const earlier = bindContextConversation(store, { sessionId, conversationId: "first" }, () => lookup);
+
+    expect(await bindContextConversation(store, { sessionId, conversationId: "second" }, async () => true)).toEqual({ ok: true });
+    finishLookup(true);
+
+    const result = await earlier;
+    expect(new ChannelConversationBindingStore(filePath).resolve(sessionId)).toBe("second");
+    expect(result.ok).toBe(false);
+  });
+
   it("binds only validated ids and unbinds the selected external chat", async () => {
     const { store, sessionId } = makeStore();
     const secondSessionId = makeSessionId("wechat", "chat-2");
     store.observe({ sessionId: secondSessionId, channel: "wechat", chatId: "chat-2", chatType: "private", lastAt: 2 });
     expect(await bindContextConversation(store, { sessionId, conversationId: "conversation-1" }, async () => true)).toEqual({ ok: true });
-    expect(await bindContextConversation(store, { sessionId: secondSessionId, conversationId: "conversation-2" }, () => true)).toEqual({ ok: true });
+    const secondBind = bindContextConversation(store, { sessionId: secondSessionId, conversationId: "conversation-2" }, () => true);
     expect(unbindContextConversation(store, sessionId)).toEqual({ ok: true });
+    expect(await secondBind).toEqual({ ok: true });
     expect(store.resolve(sessionId)).toBeNull();
     expect(store.resolve(secondSessionId)).toBe("conversation-2");
   });
