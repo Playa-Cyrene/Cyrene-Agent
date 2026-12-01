@@ -123,7 +123,8 @@ interface ModeSessionState {
   selectionGeneration: number;
   pendingSelection?: { id: string; sidebarRequest?: number };
   deletedActiveId?: string;
-  reselectGeneration?: number;
+  reselecting: Map<number, number>;
+  detailRead?: { id: string; generation: number; request: number; history: Promise<ChatSession | null> };
 }
 
 // 会话列表内容浅比较：run 结束等触发的重复刷新内容未变时保持原引用，
@@ -828,20 +829,18 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   }
 
   function sessionStateFor(targetMode: ConversationMode): ModeSessionState {
-    return modeSessions.current[targetMode] ??= { started: 0, applied: 0, selectionGeneration: 0 };
+    return modeSessions.current[targetMode] ??= { started: 0, applied: 0, selectionGeneration: 0, reselecting: new Map() };
   }
 
-  async function selectSession(sessionId: string, targetMode: ConversationMode = mode, source?: "sidebar" | "refresh"): Promise<boolean> {
+  async function selectSession(sessionId: string, targetMode: ConversationMode = mode, source?: "sidebar"): Promise<boolean> {
     const store = chatStore();
     if (!store) return false;
     const state = sessionStateFor(targetMode);
     const applied = state.applied;
-    const automatic = source === "refresh";
     const sidebarRequest = source === "sidebar" ? sidebarSelectionRequest.current : undefined;
-    // 自动读取跟随已应用的列表，只有主动选择才会使同模式的选择代次前进。
-    const generation = automatic ? state.selectionGeneration : ++state.selectionGeneration;
-    const selection = automatic ? undefined : { id: sessionId, sidebarRequest };
-    if (selection) state.pendingSelection = selection;
+    const generation = ++state.selectionGeneration;
+    const selection = { id: sessionId, sidebarRequest };
+    state.pendingSelection = selection;
     let session: ChatSession | null;
     try {
       session = await store.get(sessionId).catch((error) => {
@@ -850,15 +849,21 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         return null;
       });
       if (sidebarRequest !== undefined && sidebarRequest !== sidebarSelectionRequest.current) return false;
-      if (state.selectionGeneration !== generation || (selection && state.pendingSelection !== selection)) return false;
+      if (state.selectionGeneration !== generation || state.pendingSelection !== selection) return false;
     } finally {
-      if (selection && state.pendingSelection === selection) delete state.pendingSelection;
+      if (state.pendingSelection === selection) delete state.pendingSelection;
     }
-    if (automatic && (targetMode !== activeModeRef.current || applied !== state.applied)) return false;
     if (!session || (state.deletedActiveId === sessionId && applied !== state.applied)) {
       if (source === "sidebar" && targetMode === activeModeRef.current) await refreshModeSessions(targetMode, true, sessionId);
       return false;
     }
+    applySessionSelection(session, targetMode);
+    return true;
+  }
+
+  function applySessionSelection(session: ChatSession, targetMode: ConversationMode) {
+    const sessionId = session.id;
+    const state = sessionStateFor(targetMode);
     if (state.deletedActiveId === sessionId) delete state.deletedActiveId;
     if (targetMode === activeModeRef.current) setActiveSession(session);
     // 环形图快照初始化：session 级（压缩后写入）与消息级（最近 run 留下）取最新；
@@ -907,12 +912,11 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       ...current,
       [targetMode]: session.workspaceBinding?.displayName,
     }));
-    if (targetMode === activeModeRef.current) void store.setActiveSession(sessionId, targetMode);
+    if (targetMode === activeModeRef.current) void chatStore()?.setActiveSession(sessionId, targetMode);
     // 切到会话即对账队列投影，并尝试消费队列/恢复残留认领
     // （页面刷新、进程重启后队列消费的恢复入口；会话忙或队列空时内部直接返回）
     void queueFlow.syncProjection(sessionId);
     void queueFlow.consume(targetMode, sessionId);
-    return true;
   }
 
   /**
@@ -960,39 +964,40 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const request = ++state.started;
     const generation = state.selectionGeneration;
     const activeAtStart = activeSessionIdsRef.current[targetMode];
-    if (requestSelection) state.reselectGeneration = generation;
-    let listed: ChatSessionMeta[];
+    // 同一选择下的每次刷新只负责释放自己继承的重选意图。
+    const reselect = requestSelection || state.reselecting.has(generation);
+    if (reselect) state.reselecting.set(generation, (state.reselecting.get(generation) ?? 0) + 1);
     try {
-      listed = await store.list({ mode: targetMode });
-    } catch (error) {
-      console.error("[ChatPage] Failed to refresh mode sessions:", error);
-      return;
-    }
-    if (request <= state.applied) return;
-    state.applied = request;
-    const currentId = activeSessionIdsRef.current[targetMode];
-    const currentListed = listed.some((session) => session.id === currentId);
-    // 保留原草稿的作用域，列表确认删除后立即停用它的发送入口。
-    const targetDeleted = !!currentId && !currentListed
-      && (currentId === activeAtStart || generation === state.selectionGeneration);
-    if (targetDeleted) {
-      state.deletedActiveId = currentId;
-      setActiveSessionIds((current) => {
-        const next = { ...current, [targetMode]: null };
-        activeSessionIdsRef.current = next;
-        return next;
+      const listed = await store.list({ mode: targetMode }).catch((error) => {
+        console.error("[ChatPage] Failed to refresh mode sessions:", error);
+        return null;
       });
-      if (targetMode === activeModeRef.current) void store.setActiveSession(null, targetMode);
-    }
-    // 内容未变时返回原引用：React 对同引用 state 会 bailout，导航/侧栏 memo 不再被重复刷新穿透
-    setSessionsByMode((current) => {
-      const existing = current[targetMode];
-      if (existing && sessionMetaListEqual(existing, listed)) return current;
-      return { ...current, [targetMode]: listed };
-    });
-    try {
+      if (!listed || request <= state.applied) return;
+      state.applied = request;
+      const previousRead = state.detailRead;
+      delete state.detailRead;
+      const currentId = activeSessionIdsRef.current[targetMode];
+      const currentListed = listed.some((session) => session.id === currentId);
+      // 保留原草稿的作用域，列表确认删除后立即停用它的发送入口。
+      const targetDeleted = !!currentId && !currentListed
+        && (currentId === activeAtStart || generation === state.selectionGeneration);
+      if (targetDeleted) {
+        state.deletedActiveId = currentId;
+        setActiveSessionIds((current) => {
+          const next = { ...current, [targetMode]: null };
+          activeSessionIdsRef.current = next;
+          return next;
+        });
+        if (targetMode === activeModeRef.current) void store.setActiveSession(null, targetMode);
+      }
+      // 内容未变时返回原引用：React 对同引用 state 会 bailout，导航/侧栏 memo 不再被重复刷新穿透
+      setSessionsByMode((current) => {
+        const existing = current[targetMode];
+        if (existing && sessionMetaListEqual(existing, listed)) return current;
+        return { ...current, [targetMode]: listed };
+      });
       if (targetMode !== activeModeRef.current || generation !== state.selectionGeneration) return;
-      if (generation !== state.reselectGeneration && !targetDeleted && currentId !== null) return;
+      if (!state.reselecting.has(generation) && !targetDeleted && currentId !== null) return;
       const pending = state.pendingSelection;
       if (pending) {
         const stillSelected = pending.sidebarRequest === undefined || pending.sidebarRequest === sidebarSelectionRequest.current;
@@ -1001,7 +1006,17 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       }
       const nextId = currentListed ? currentId : listed.find((session) => session.id !== failedSessionId)?.id ?? listed[0]?.id;
       if (nextId) {
-        await selectSession(nextId, targetMode, "refresh");
+        const previous = previousRead?.id === nextId && previousRead.generation === generation ? previousRead.history : undefined;
+        // 置顶和改名只更新列表。会话变更要读新详情，读取异常时仍可用同一目标的在途结果。
+        const history = !requestSelection && previous ? previous : store.get(nextId).catch((error) => {
+          console.error("[ChatPage] Failed to read selected session:", error);
+          return previous ?? null;
+        });
+        state.detailRead = { id: nextId, generation, request, history };
+        const session = await history;
+        if (session && state.applied === request && state.selectionGeneration === generation && targetMode === activeModeRef.current) {
+          applySessionSelection(session, targetMode);
+        }
         return;
       }
       setActiveSessionIds((current) => {
@@ -1013,8 +1028,12 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       setWorkspaceNames((current) => ({ ...current, [targetMode]: undefined }));
       if (!targetDeleted && currentId !== null) void store.setActiveSession(null, targetMode);
     } finally {
-      // 在途的后续列表仍可接手校正，包括仅由置顶触发的列表。
-      if (request === state.started) delete state.reselectGeneration;
+      if (state.detailRead?.request === request) delete state.detailRead;
+      if (reselect) {
+        const remaining = state.reselecting.get(generation)! - 1;
+        if (remaining) state.reselecting.set(generation, remaining);
+        else state.reselecting.delete(generation);
+      }
     }
   }
 

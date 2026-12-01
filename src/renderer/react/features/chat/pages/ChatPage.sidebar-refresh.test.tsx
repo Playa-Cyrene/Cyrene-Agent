@@ -43,6 +43,7 @@ function makeStore() {
     onReactSwitchSession: () => () => {},
     setActiveSession: vi.fn(),
     delete: vi.fn<ChatStoreApi["delete"]>().mockResolvedValue(true),
+    rename: vi.fn<ChatStoreApi["rename"]>().mockResolvedValue(null),
     setPinned: vi.fn<ChatStoreApi["setPinned"]>().mockResolvedValue(null),
     pendingList: vi.fn<ChatStoreApi["pendingList"]>().mockResolvedValue([]),
     pendingEnqueue: vi.fn<ChatStoreApi["pendingEnqueue"]>().mockResolvedValue({ ok: true, queue: [] }),
@@ -490,4 +491,91 @@ it("重选当前会话时，迟到的历史无法覆盖跨窗口更新的模型"
   await act(async () => store.onChanged.mock.calls[0][0]());
   await act(async () => history.resolve(current));
   expect(composer.mock.lastCall![0].activeSessionModel).toBe("new");
+});
+
+it("置顶没有改变替代会话时，复用正在加载的历史并恢复发送", async () => {
+  const deleted = { ...session, messages: [], schemaVersion: 1 as const };
+  const remaining = { ...deleted, id: "work-2" };
+  store.list.mockResolvedValue([deleted, remaining]);
+  store.get.mockResolvedValue(deleted);
+  await mount();
+  const history = Promise.withResolvers<typeof remaining>();
+  store.list.mockResolvedValue([remaining]);
+  store.get.mockClear().mockReturnValueOnce(history.promise).mockRejectedValue(new Error("重复的历史读取失败"));
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  expect(composer.mock.lastCall![0].restoringSession).toBe(true);
+  await act(async () => sidebar().onTogglePinSession(remaining.id, true));
+  expect(store.get).toHaveBeenCalledExactlyOnceWith(remaining.id);
+  store.get.mockResolvedValue(remaining);
+  await act(async () => history.resolve(remaining));
+  expect(composer.mock.lastCall![0].restoringSession).toBe(false);
+  await act(async () => composer.mock.lastCall![0].onSubmit("发给剩余会话"));
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(remaining.id, expect.anything());
+});
+
+it("替代会话的内容刷新失败时，采用同一会话已成功的历史", async () => {
+  const deleted = { ...session, messages: [], schemaVersion: 1 as const };
+  const remaining = { ...deleted, id: "work-2" };
+  store.list.mockResolvedValue([deleted, remaining]);
+  store.get.mockResolvedValue(deleted);
+  await mount();
+  const history = Promise.withResolvers<typeof remaining>();
+  const update = Promise.withResolvers<typeof remaining>();
+  store.list.mockResolvedValue([remaining]);
+  store.get.mockClear().mockReturnValueOnce(history.promise).mockReturnValueOnce(update.promise).mockResolvedValue(remaining);
+  const notify = store.onChanged.mock.calls[0][0];
+  await act(async () => notify());
+  await act(async () => notify());
+  expect(store.get.mock.calls).toEqual([[remaining.id], [remaining.id]]);
+  await act(async () => history.resolve(remaining));
+  await act(async () => update.reject(new Error("新详情读取失败")));
+  expect(composer.mock.lastCall![0].restoringSession).toBe(false);
+  await act(async () => composer.mock.lastCall![0].onSubmit("采用已读取的历史"));
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(remaining.id, expect.anything());
+});
+
+it("一轮模式列表读取失败时，仍在等待的初始化可以由置顶刷新完成", async () => {
+  const current = { ...session, messages: [], schemaVersion: 1 as const };
+  const initial = Promise.withResolvers<ChatSessionMeta[]>();
+  store.list.mockImplementation(async (options) => options?.mode ? initial.promise : [current]);
+  store.get.mockResolvedValue(current);
+  await mount();
+  store.list.mockImplementation(async (options) => {
+    if (options?.mode) throw new Error("模式列表读取失败");
+    return [current];
+  });
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  store.list.mockResolvedValue([current]);
+  await act(async () => sidebar().onTogglePinSession(current.id, true));
+  expect(sidebar().activeSessionId).toBe(current.id);
+  await act(async () => initial.resolve([]));
+  expect(sidebar().activeSessionId).toBe(current.id);
+});
+
+it.each(["置顶", "重命名"])("变更通知读取失败后，%s保留新草稿和发送目标", async (action) => {
+  const old = { ...session, messages: [], schemaVersion: 1 as const };
+  const created = { ...old, id: "new-work" };
+  store.list.mockResolvedValue([old]);
+  store.get.mockResolvedValue(old);
+  store.create.mockResolvedValue(created);
+  await mount();
+  await act(async () => sidebar().onNewTask());
+  await act(async () => composer.mock.lastCall![0].onChange("新草稿的内容"));
+  store.list.mockImplementation(async (options) => {
+    if (options?.mode) throw new Error("模式列表读取失败");
+    return [old];
+  });
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  store.list.mockResolvedValue([old]);
+  await act(async () => {
+    if (action === "置顶") sidebar().onTogglePinSession(old.id, true);
+    else sidebar().onRenameSession(old.id, "新标题");
+  });
+  expect(sidebar().activeSessionId).toBeUndefined();
+  expect(composer.mock.lastCall![0].value).toBe("新草稿的内容");
+  store.list.mockResolvedValue([created, old]);
+  store.get.mockResolvedValue(created);
+  await act(async () => composer.mock.lastCall![0].onSubmit(composer.mock.lastCall![0].value));
+  expect(store.create).toHaveBeenCalledOnce();
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(created.id, expect.anything());
 });
