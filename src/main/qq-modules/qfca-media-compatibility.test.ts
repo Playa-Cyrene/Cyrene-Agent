@@ -15,6 +15,13 @@ import { pngFixture } from "../../../scripts/verify/qq-module/image-fixtures";
 import { buildImageOptions } from "../../../scripts/verify/qq-module/image-options";
 const candidateEntry = process.env.QFCA_ENTRY;
 const cleanups: (() => Promise<void>)[] = [];
+// Assert the same media payload and release ordering on either negotiated wire version.
+const isMessage = (value: any) => value.event === "inbound" || (value.event === "driver-event" && value.payload.event === "message.received");
+const messagePayload = (value: any) => value.event === "driver-event" ? value.payload.payload : value.payload;
+const isAck = (value: any) => value.method === "ackInbound" || value.method === "ackDelivery";
+const acknowledges = (value: any, event: any) => event.event === "driver-event"
+  ? value.method === "ackDelivery" && value.payload.deliveryId === event.payload.deliveryId
+  : value.method === "ackInbound" && value.payload.eventId === event.payload.eventId;
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 interface Action { action: string; params: Record<string, any>; echo: string }
 async function startPair(options: { stream?: boolean; corruptDownload?: boolean; broker?: boolean; quarantine?: boolean; filename?: string | null } = {}) {
@@ -120,8 +127,8 @@ it.skipIf(!candidateEntry).each([null, "image.bin", "image.txt", "picture.png", 
   expect(await readFile(attachment.filePath!)).toEqual(pngFixture);
   const result = await buildImageOptions(attachment);
   expect(result.options.messages.at(-1)?.content).toContainEqual({ type: "image_url", image_url: { url: `data:image/png;base64,${pngFixture.toString("base64")}` } });
-  const inbound = p.envelopes.find((value: any) => value.event === "inbound") as any;
-  expect(inbound.payload.attachments[0].filename).toBe(filename ?? undefined);
+  const inbound = p.envelopes.find(isMessage);
+  expect(messagePayload(inbound).attachments[0].filename).toBe(filename ?? undefined);
   expect(p.envelopes.filter((value: any) => value.method === "mediaRelease")).toHaveLength(1);
   expect(JSON.stringify(p.envelopes)).not.toContain(p.directory);
 }, 10000);
@@ -176,16 +183,16 @@ it.skipIf(!candidateEntry)("releases rejected migration media before ACK so acti
   // not queue overflow. Each ACK must make capacity available for the next event.
   for (let index = 0; index < 257; index++) {
     p.incoming(1000 + index, [{ type: "file", data: { file: "document" } }]);
-    await vi.waitFor(() => expect(p.envelopes.filter((value: any) => value.method === "ackInbound")).toHaveLength(index + 1), { timeout: 1000, interval: 2 });
+    await vi.waitFor(() => expect(p.envelopes.filter(isAck)).toHaveLength(index + 1), { timeout: 1000, interval: 2 });
   }
   expect(p.received).toEqual([]);
-  const events = p.envelopes.filter((value: any) => value.event === "inbound") as any[];
-  expect(events).toHaveLength(257); expect(events.every((value) => value.payload.attachments?.length === 1)).toBe(true);
+  const events = p.envelopes.filter(isMessage);
+  expect(events).toHaveLength(257); expect(events.every((value) => messagePayload(value).attachments?.length === 1)).toBe(true);
   expect(p.envelopes.filter((value: any) => value.method === "mediaRelease")).toHaveLength(257);
   expect(p.envelopes.filter((value: any) => value.method === "mediaRead")).toHaveLength(0);
   for (const event of events) {
-    const releasedAt = p.envelopes.findIndex((value: any) => value.method === "mediaRelease" && value.payload.mediaId === event.payload.attachments[0].mediaId);
-    const acknowledgedAt = p.envelopes.findIndex((value: any) => value.method === "ackInbound" && value.payload.eventId === event.payload.eventId);
+    const releasedAt = p.envelopes.findIndex((value: any) => value.method === "mediaRelease" && value.payload.mediaId === messagePayload(event).attachments[0].mediaId);
+    const acknowledgedAt = p.envelopes.findIndex((value: any) => acknowledges(value, event));
     expect(releasedAt).toBeGreaterThanOrEqual(0); expect(releasedAt).toBeLessThan(acknowledgedAt);
   }
   expect(p.manager.activateMigration()).toBe(true);

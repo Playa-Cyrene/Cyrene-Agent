@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { negotiateQqApi, QQ_API_SUPPORT, QQ_RUNTIME_TIMEOUTS, validateRequestPayload, validateRuntimeConfig, validateSendRequest,
+import { QQ_ONEBOT_DRIVER_ID, QQ_RUNTIME_TIMEOUTS, validateDriverBinding, validateInvokeRequest, validateRequestPayload, validateRuntimeConfig, validateSendRequest,
   type QqBackendStatus, type QqCapabilitySnapshot, type QqInboundAck, type QqInboundMessageV1, type QqInitialize,
-  type QqRuntimeConfig, type QqSendRequestV1, type QqSendResultV1 } from "../../shared/qq-module";
+  type QqRuntimeConfig, type QqSendRequestV1, type QqSendResultV1, type QqDriverBinding, type QqDriverCapabilities,
+  type QqDriverStatus, type QqDriverDelivery, type QqInvokeRequest, type QqInvokeResult } from "../../shared/qq-module";
 import { isQqModuleLoopbackHost } from "./listen-policy";
 import type { IncomingMessage, MessageHandler, OutgoingMessage } from "../channels/types";
 import { QqMediaBroker } from "./media-broker";
@@ -10,8 +11,13 @@ import { QqModuleRuntime, QqRuntimeError, type QqProcessTransport } from "./runt
 
 export type QqModulePhase = "disabled" | "module-missing" | "config-missing" | "starting" | "waiting-backend" | "running" | "draining" | "stopped" | "incompatible" | "account-mismatch" | "crashed" | "failed";
 export interface QqModuleState { phase: QqModulePhase; runtimeEpoch: number; enabled: boolean }
+type DriverNotice = Extract<QqDriverDelivery, { event: "driver.notice" }>;
 interface Generation {
   runtime: QqModuleRuntime;
+  binding: QqDriverBinding;
+  deliveries: Set<string>;
+  noticesSeen: Set<string>;
+  noticesPending: number;
   config: QqRuntimeConfig;
   policy: QqRuntimeConfig;
   capabilities: QqCapabilitySnapshot | null;
@@ -36,6 +42,10 @@ export interface QqModuleManagerOptions {
   createTransport?: () => QqProcessTransport;
   /** Explicit trusted host composition; absence disables every media capability. */
   mediaBroker?: QqMediaBroker;
+  /** Main-process composition only. No raw renderer/agent capability port. Default deny. */
+  authorizeDriverOperation?: (request: QqInvokeRequest) => boolean;
+  authorizeDriverEvent?: (event: DriverNotice) => boolean;
+  onDriverEvent?: (event: DriverNotice) => void | Promise<void>;
   requestTimeoutMs?: number;
   /** Dedicated delivery budget; control RPC timeout must not truncate text chunks. */
   sendTimeoutMs?: number;
@@ -153,7 +163,7 @@ export class QqModuleManager {
       if (this.options.mediaBroker) initialize.mediaTransfer = "chunked-v1";
       else delete initialize.mediaTransfer;
       const runtime = new QqModuleRuntime(this.options.createTransport(), this.state.runtimeEpoch, this.options.requestTimeoutMs);
-      gen = { runtime, config: initialize.config, policy: initialize.config, capabilities: null, highestConnectionEpoch: -1, startComplete: false, mediaEpoch: 0, mediaAbort: new AbortController(), accepting: false, authorized: true, seen: new Set(), turns: new Set(), mediaPreparations: new Set(), sends: new Set() };
+      gen = { runtime, binding: { driverId: QQ_ONEBOT_DRIVER_ID, accountId: initialize.config.expectedSelfId }, deliveries: new Set(), noticesSeen: new Set(), noticesPending: 0, config: initialize.config, policy: initialize.config, capabilities: null, highestConnectionEpoch: -1, startComplete: false, mediaEpoch: 0, mediaAbort: new AbortController(), accepting: false, authorized: true, seen: new Set(), turns: new Set(), mediaPreparations: new Set(), sends: new Set() };
       this.current = gen;
       const instance = gen;
       runtime.onClose(() => {
@@ -170,11 +180,11 @@ export class QqModuleManager {
           }
         } else if (event.event === "capability-changed") {
           if (instance.capabilities) instance.capabilities = event.payload;
-        } else { this.acceptInbound(instance, event.payload); }
+        } else if (event.event === "inbound") this.acceptInbound(instance, event.payload);
+        else if (event.event === "driver-event") this.acceptDelivery(instance, event.payload);
       });
-      const hello = await runtime.request("hello", {});
-      const agreement = negotiateQqApi(QQ_API_SUPPORT, hello.apiSupport);
-      if (!agreement.ok) { this.setPhase("incompatible"); runtime.close(); return; }
+      if (!await runtime.negotiate()) { this.setPhase("incompatible"); runtime.close(); return; }
+      if (runtime.apiVersion.minor === 1) initialize.driverBindings = [{ ...instance.binding }];
       const initialized = await runtime.request("initialize", initialize);
       instance.capabilities = initialized.capabilities;
       await runtime.request("start", {}, undefined, undefined, (status) => {
@@ -216,8 +226,42 @@ export class QqModuleManager {
     gen.policy = JSON.parse(JSON.stringify(config));
     gen.mediaAbort.abort(); gen.mediaAbort = new AbortController(); gen.mediaEpoch++;
   }
-  private ack(gen: Generation, eventId: string, outcome: QqInboundAck["outcome"]): void {
-    void gen.runtime.request("ackInbound", { eventId, outcome }).catch(() => {});
+  private ack(gen: Generation, eventId: string, outcome: QqInboundAck["outcome"], deliveryId?: string): void {
+    const request = deliveryId === undefined
+      ? gen.runtime.request("ackInbound", { eventId, outcome })
+      : gen.runtime.request("ackDelivery", { deliveryId, outcome });
+    void request.catch(() => {});
+  }
+  private sameBinding(gen: Generation, binding: QqDriverBinding): boolean {
+    return binding.driverId === gen.binding.driverId && binding.accountId === gen.binding.accountId;
+  }
+  private acceptDelivery(gen: Generation, delivery: QqDriverDelivery): void {
+    // Remember every distinct delivery for the lifetime of this bounded process.
+    // Never evict IDs into a window where a replay could cause a second ACK.
+    if (gen.deliveries.has(delivery.deliveryId)) return;
+    if (gen.deliveries.size >= 10000) { void gen.runtime.close("protocol"); return; }
+    gen.deliveries.add(delivery.deliveryId);
+    if (!this.sameBinding(gen, delivery)) { this.ack(gen, delivery.eventId, "stale-instance", delivery.deliveryId); return; }
+    if (delivery.event === "message.received") { this.acceptInbound(gen, delivery.payload, delivery.deliveryId); return; }
+    const ack = (outcome: QqInboundAck["outcome"]) => this.ack(gen, delivery.eventId, outcome, delivery.deliveryId);
+    if (!gen.accepting || !gen.authorized || this.current !== gen || delivery.connectionEpoch !== gen.connectionEpoch || this.migrationQuarantine) { ack("stale-instance"); return; }
+    const policy = gen.policy;
+    let allowed = false;
+    try { allowed = this.options.authorizeDriverEvent?.(structuredClone(delivery)) === true; } catch { /* default deny */ }
+    if (!allowed || gen.policy !== policy) { ack("rejected-policy"); return; }
+    if (this.current !== gen || !gen.accepting || !gen.authorized || delivery.connectionEpoch !== gen.connectionEpoch) { ack("stale-instance"); return; }
+    if (!this.options.onDriverEvent) { ack("unsupported"); return; }
+    if (gen.noticesSeen.has(delivery.eventId)) { ack("duplicate"); return; }
+    if (gen.noticesPending >= 16) { ack("busy"); return; }
+    gen.noticesSeen.add(delivery.eventId);
+    if (gen.noticesSeen.size > 1024) gen.noticesSeen.delete(gen.noticesSeen.values().next().value!);
+    gen.noticesPending++;
+    try {
+      // The callback is not a chat turn and does not share the chat quota/history.
+      const result = this.options.onDriverEvent(structuredClone(delivery));
+      ack("accepted");
+      void Promise.resolve(result).catch(() => {}).finally(() => { gen.noticesPending--; });
+    } catch { gen.noticesPending--; ack("unsupported"); }
   }
   private async releaseInboundMedia(gen: Generation, connectionEpoch: number, mediaIds: Iterable<string>): Promise<void> {
     // Releasing opaque handles needs no broker, local file access or active lease.
@@ -226,7 +270,14 @@ export class QqModuleManager {
       try { await gen.runtime.request("mediaRelease", { connectionEpoch, mediaId }); } catch { /* best effort on a closed/unresponsive module */ }
     }));
   }
-  private acceptInbound(gen: Generation, message: QqInboundMessageV1): void {
+  private acceptInbound(gen: Generation, message: QqInboundMessageV1, deliveryId?: string): void {
+    let acknowledged = false;
+    const ack = (outcome: QqInboundAck["outcome"]) => {
+      // Preserve legacy event-ID ACK; in 1.1 only this specific delivery may be settled.
+      if (deliveryId !== undefined && acknowledged) return;
+      acknowledged = true;
+      this.ack(gen, message.eventId, outcome, deliveryId);
+    };
     let rejection: QqInboundAck["outcome"] | undefined;
     const conversation = message.conversation;
     const allowed = conversation.type === "private"
@@ -242,10 +293,10 @@ export class QqModuleManager {
       // module handles must be released before allowing the next event through.
       // A previously accepted event still owns its handles, even if a duplicate
       // arrives after policy revocation or stop changes the rejection reason.
-      if (!message.attachments?.length || gen.seen.has(message.eventId)) { this.ack(gen, message.eventId, rejection); return; }
+      if (!message.attachments?.length || gen.seen.has(message.eventId)) { ack(rejection); return; }
       const outcome = rejection;
       const cleanup = this.releaseInboundMedia(gen, message.connectionEpoch, new Set(message.attachments.map((media) => media.mediaId)))
-        .then(() => this.ack(gen, message.eventId, outcome));
+        .then(() => ack(outcome));
       gen.turns.add(cleanup);
       void cleanup.finally(() => gen.turns.delete(cleanup));
       return;
@@ -291,7 +342,7 @@ export class QqModuleManager {
           catch { incoming.text += `${incoming.text ? "\n" : ""}[附件加载失败]`; }
         }
         check(); if (attachments.length) incoming.attachments = attachments;
-        if (message.attachments?.length) this.ack(gen, message.eventId, "accepted");
+        if (message.attachments?.length) ack("accepted");
         dispatched = true;
         prepared();
         return await handler(incoming);
@@ -302,13 +353,83 @@ export class QqModuleManager {
           finally { prepared(); }
           // Remote handles are best effort; no local work remains in this turn.
           await released;
-          this.ack(gen, message.eventId, "stale-instance");
+          ack("stale-instance");
         }
       }
     }).catch(() => {}).finally(() => { lease.active = false; });
     gen.turns.add(turn);
     void turn.finally(() => gen.turns.delete(turn));
-    if (!message.attachments?.length) this.ack(gen, message.eventId, "accepted");
+    if (!message.attachments?.length) ack("accepted");
+  }
+  private driverGeneration(binding?: QqDriverBinding): Generation | undefined {
+    const gen = this.current;
+    if (!gen || !gen.authorized || !gen.startComplete || gen.runtime.isClosed || gen.runtime.apiVersion.minor !== 1 || this.migrationQuarantine
+      || !["running", "waiting-backend"].includes(this.state.phase)
+      || (binding !== undefined && (!validateDriverBinding(binding) || !this.sameBinding(gen, binding)))) return undefined;
+    return gen;
+  }
+  async listDrivers(): Promise<QqDriverBinding[]> {
+    const gen = this.driverGeneration();
+    if (!gen) return [];
+    const result = await gen.runtime.request("listDrivers", {});
+    if (this.driverGeneration() !== gen) return [];
+    if (result.drivers.length !== 1 || !this.sameBinding(gen, result.drivers[0])) { void gen.runtime.close("protocol"); return []; }
+    return result.drivers;
+  }
+  async getDriverCapabilities(binding: QqDriverBinding): Promise<QqDriverCapabilities | null> {
+    const gen = this.driverGeneration(binding);
+    if (!gen) return null;
+    const result = await gen.runtime.request("getCapabilities", { ...binding });
+    return this.driverGeneration(binding) === gen ? result : null;
+  }
+  async getDriverStatus(binding: QqDriverBinding): Promise<QqDriverStatus | null> {
+    const gen = this.driverGeneration(binding);
+    if (!gen) return null;
+    const result = await gen.runtime.request("getDriverStatus", { ...binding });
+    return this.driverGeneration(binding) === gen && (!result.available || result.connectionEpoch === gen.connectionEpoch) ? result : null;
+  }
+  /** Explicit trusted use only; raw media handles stay exclusively under QqMediaBroker. */
+  async invoke(input: QqInvokeRequest): Promise<QqInvokeResult> {
+    const error = (code: Extract<QqInvokeResult, { ok: false }>["error"]["code"]): QqInvokeResult => ({ ok: false, error: { code } });
+    if (!validateInvokeRequest(input)) return error("invalid-input");
+    const request = structuredClone(input);
+    if (request.operation !== "send") return error("unsupported");
+    const binding = { driverId: request.driverId, accountId: request.accountId };
+    const gen = this.driverGeneration(binding);
+    if (!gen) return error("unauthorized");
+    const lease = this.context.getStore();
+    const conversation = request.input.conversation;
+    const permitted = () => {
+      let approved = false;
+      try { approved = this.options.authorizeDriverOperation?.(structuredClone(request)) === true; } catch { /* default deny */ }
+      if (!approved || this.driverGeneration(binding) !== gen || !gen.accepting || this.state.phase !== "running"
+        || request.input.runtimeEpoch !== gen.runtime.runtimeEpoch || request.input.connectionEpoch !== gen.connectionEpoch
+        || (lease && (!lease.active || lease.generation !== gen || lease.connectionEpoch !== gen.connectionEpoch))) return false;
+      const target = conversation.type === "private" ? conversation.peerId : conversation.groupId;
+      if (lease && (lease.conversation.type !== conversation.type || target !== (lease.conversation.type === "private" ? lease.conversation.peerId : lease.conversation.groupId))) return false;
+      return conversation.type === "private" ? gen.policy.allowedPrivateUserIds.includes(target) : gen.policy.allowedGroupIds.includes(target);
+    };
+    const supported = () => {
+      const cap = this.getCapabilities().messages;
+      return request.input.parts.every(p => p.kind === "text" && cap.text && p.text.length <= cap.maxTextLength)
+        && (!request.input.replyContext || cap.reply && (!request.input.replyContext.mentionUserId || cap.mention));
+    };
+    if (!permitted()) return error("unauthorized");
+    if (!supported()) return error("unsupported");
+    let snapshot: QqDriverCapabilities | null;
+    try { snapshot = await this.getDriverCapabilities(binding); } catch { return error("unavailable"); }
+    const capability = snapshot?.capabilities.find(c => c.id === request.capabilityId && c.version === request.capabilityVersion);
+    if (!permitted()) return error("unauthorized");
+    if (!supported() || !capability?.supported || !capability.operations.some(op => op.name === request.operation)) return error("unsupported");
+    if (!capability.authorized) return error("unauthorized");
+    if (!capability.available) return error("unavailable");
+    const operation = gen.runtime.request("invoke", request, undefined, this.options.sendTimeoutMs ?? QQ_RUNTIME_TIMEOUTS.sendResponseMs)
+      .catch((failure): QqInvokeResult => failure instanceof QqRuntimeError && failure.transmitted
+        ? { ok: true, value: { operationId: request.input.operationId, outcome: "unknown", parts: request.input.parts.map((_, partIndex) => ({
+          partIndex, outcome: "unknown", errorCode: failure.code === "timeout" ? "timeout" : "disconnected" })) } }
+        : error("unavailable"));
+    gen.sends.add(operation);
+    try { return await operation; } finally { gen.sends.delete(operation); }
   }
   async send(input: OutgoingMessage): Promise<QqSendResultV1> {
     const message: OutgoingMessage = structuredClone(input);
