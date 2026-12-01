@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { QQ_RUNTIME_TIMEOUTS, QQ_RUNTIME_API_SUPPORT, negotiateQqApi, type QqApiVersion, validateEnvelope, validateRequestPayload, validateResponsePayload, type QqEvent, type QqMethod, type QqRequestPayloads, type QqResponsePayloads } from "../../shared/qq-module";
+import { QQ_RUNTIME_TIMEOUTS, QQ_RUNTIME_API_SUPPORT, negotiateQqApi, type QqApiVersion, validateEnvelope, validateRequestPayload, validateResponsePayload, type QqEvent, type QqMethod, type QqRequestPayloads, type QqResponsePayloads, type QqRuntimeErrorCode } from "../../shared/qq-module";
 
 /** Private parent/child IPC only; no HTTP server, shell or renderer-facing raw port. */
 export interface QqProcessTransport {
@@ -11,7 +11,7 @@ export interface QqProcessTransport {
   terminate(): Promise<void>;
 }
 export class QqRuntimeError extends Error {
-  constructor(readonly code: "timeout" | "cancelled" | "closed" | "protocol" | "busy" | "remote", readonly transmitted: boolean) {
+  constructor(readonly code: "timeout" | "cancelled" | "closed" | "protocol" | "busy" | "remote", readonly transmitted: boolean, readonly remoteCode?: QqRuntimeErrorCode) {
     super(`QQ_MODULE_${code.toUpperCase()}`);
   }
 }
@@ -107,10 +107,10 @@ export class QqModuleRuntime {
       } catch { this.fail(requestId, "closed"); this.close(); }
     });
   }
-  private fail(requestId: string, code: QqRuntimeError["code"]): void {
+  private fail(requestId: string, code: QqRuntimeError["code"], remoteCode?: QqRuntimeErrorCode): void {
     const pending = this.pending.get(requestId);
     if (!pending) return;
-    this.pending.delete(requestId); pending.cleanup(); pending.reject(new QqRuntimeError(code, pending.transmitted));
+    this.pending.delete(requestId); pending.cleanup(); pending.reject(new QqRuntimeError(code, pending.transmitted, remoteCode));
   }
   private receive(value: unknown): void {
     if (this.closed) return;
@@ -121,7 +121,7 @@ export class QqModuleRuntime {
       const pending = this.pending.get(value.responseTo);
       if (!pending) return;
       if (value.apiVersion.minor !== pending.minor) { void this.close("protocol"); return; }
-      if (!value.ok) { this.fail(value.responseTo, "remote"); return; }
+      if (!value.ok) { this.fail(value.responseTo, "remote", value.error.code); return; }
       if (!validateResponsePayload(pending.method, value.payload, pending.payload, pending.minor)) { this.close("protocol"); return; }
       this.pending.delete(value.responseTo); pending.cleanup(); pending.resolve(value.payload);
     } else if (value.kind === "event") {

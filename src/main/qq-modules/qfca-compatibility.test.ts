@@ -4,8 +4,9 @@ import { isAbsolute } from "node:path";
 import { WebSocket } from "ws";
 import { afterEach, expect, it, vi } from "vitest";
 import { QqModuleManager } from "./manager";
-import type { QqProcessTransport } from "./runtime";
-import { configuration } from "../../../scripts/verify/qq-module/fixtures";
+import { QqModuleRuntime, type QqProcessTransport } from "./runtime";
+import { configuration, inbound } from "../../../scripts/verify/qq-module/fixtures";
+import { QQ_CONTRACT_LIMITS, validateEnvelope, type QqEvent } from "../../shared/qq-module";
 
 // Explicit opt-in against a locally reviewed and built candidate, never download
 // or execute a release automatically. The peer below is fake QQ on loopback only.
@@ -83,4 +84,53 @@ it.skipIf(!candidateEntry)("interoperates with the real QFCA candidate through p
   socket.send(JSON.stringify({ self_id: 10000, post_type: "message", message_type: "group", message_id: 124, group_id: 20000, user_id: 30000, time: 1700000001, message: [{ type: "at", data: { qq: "10000" } }, { type: "text", data: { text: "revoked" } }] }));
   await new Promise((resolve) => setTimeout(resolve, 40)); expect(received).toHaveBeenCalledOnce();
   await manager.stop(); await exited; expect(manager.getState().phase).toBe("stopped");
+}, 10_000);
+
+it.skipIf(!candidateEntry)("preserves a near-limit normalized chat payload and ACK over real QFCA child IPC", async () => {
+  if (!candidateEntry || !isAbsolute(candidateEntry)) throw new Error("QFCA_ENTRY must be an absolute reviewed candidate entry");
+  const child = fork(new URL("../../../scripts/verify/qq-module/qfca-ipc-boundary-child.cjs", import.meta.url), [candidateEntry],
+    { execArgv: [], env: {}, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced" });
+  const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
+  const sent: unknown[] = [];
+  const runtime = new QqModuleRuntime({
+    postMessage: message => { sent.push(message); child.send(message as object); },
+    onMessage: listener => { child.on("message", listener); return () => { child.removeListener("message", listener); }; },
+    onExit: listener => { child.on("exit", listener); return () => { child.removeListener("exit", listener); }; },
+    onError: listener => { child.on("error", listener); return () => { child.removeListener("error", listener); }; },
+    terminate: async () => { child.kill(); await exited; },
+  }, 1, 2500);
+  try {
+    expect(await runtime.negotiate()).toBe(true);
+    const minor = runtime.apiVersion.minor;
+    const binding = { driverId: "onebot", accountId: "10000" };
+    await runtime.request("initialize", { ...configuration(), ...(minor === 1 ? { driverBindings: [binding] } : {}) });
+    await runtime.request("start", {});
+    const payload = { ...inbound("near_limit_ipc"), attachments: Array.from({ length: 8 }, (_, i) => ({
+      kind: "file" as const, mediaId: "fixture_" + i, caption: "x".repeat(i < 7 ? 32768 : 0),
+    })) };
+    const legacy = { kind: "event", apiVersion: { major: 1, minor: 0 }, instanceId: runtime.instanceId, runtimeEpoch: 1, event: "inbound", payload };
+    payload.attachments[7].caption = "x".repeat(QQ_CONTRACT_LIMITS.maxJsonBytes - 64 - Buffer.byteLength(JSON.stringify(legacy)));
+    expect(validateEnvelope(legacy)).toBe(true);
+    const events: QqEvent[] = [];
+    runtime.onEvent(event => { if (event.event === "inbound" || event.event === "driver-event") events.push(event); });
+    child.send({ kind: "fixture-inbound", payload });
+    await vi.waitFor(() => expect(events).toHaveLength(1), { timeout: 2500 });
+    const event = events[0];
+    expect(event.apiVersion.minor).toBe(minor);
+    if (minor === 1) {
+      expect(event).toMatchObject({ event: "driver-event", payload: { ...binding, event: "message.received", payload } });
+      if (event.event !== "driver-event") throw new Error("Expected driver delivery");
+      expect(Buffer.byteLength(JSON.stringify(event))).toBeGreaterThan(QQ_CONTRACT_LIMITS.maxJsonBytes);
+      expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThanOrEqual(QQ_CONTRACT_LIMITS.maxDriverDeliveryBytes);
+      await runtime.request("ackDelivery", { deliveryId: event.payload.deliveryId, outcome: "accepted" });
+      expect(sent.filter(message => (message as { method?: string }).method === "ackDelivery")).toHaveLength(1);
+    } else {
+      expect(event).toEqual(legacy);
+      await runtime.request("ackInbound", { eventId: payload.eventId, outcome: "accepted" });
+    }
+    // The fixture's stop waits for the real endpoint delivery promise to settle.
+    await runtime.request("stop", {});
+    expect(runtime.isClosed).toBe(false);
+    expect(events).toHaveLength(1);
+  } finally { await runtime.close(); }
 }, 10_000);

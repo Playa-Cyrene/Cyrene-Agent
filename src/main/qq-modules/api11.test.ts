@@ -120,6 +120,25 @@ describe("QQ API 1.1 negotiated host runtime", () => {
     expect(await manager.invoke(group)).toMatchObject({ ok: true, value: { outcome: "sent" } });
     expect(peer.messages.filter(m => m.method === "invoke")).toHaveLength(1);
   });
+  it.each(["busy", "internal", "timeout", "closed"] as const)("preserves invoke outcome semantics when the module returns %s", async (failure) => {
+    const { manager, peer } = setup({ authorizeDriverOperation: () => true, sendTimeoutMs: 20 });
+    await manager.start();
+    const original = peer.behavior;
+    peer.behavior = req => {
+      if (req.method !== "invoke") return original(req);
+      if (failure === "closed") return peer.crash();
+      if (failure !== "timeout") peer.emit({ apiVersion: req.apiVersion, instanceId: req.instanceId, runtimeEpoch: req.runtimeEpoch,
+        kind: "response", responseTo: req.requestId, ok: false, error: { code: failure } });
+    };
+    const result = await manager.invoke(request);
+    if (failure === "busy") {
+      expect(result).toEqual({ ok: false, error: { code: "unavailable" } });
+    } else {
+      expect(result).toMatchObject({ ok: true, value: { operationId: request.input.operationId, outcome: "unknown", parts: [
+        { partIndex: 0, outcome: "unknown", errorCode: failure === "timeout" ? "timeout" : "disconnected" }] } });
+    }
+    expect(peer.messages.filter(m => m.method === "invoke")).toHaveLength(1);
+  });
   it("accepts an intact versioned message delivery at the legacy payload budget", async () => {
     const peer = peer11(), runtime = new QqModuleRuntime(peer, 1);
     const listener = vi.fn();

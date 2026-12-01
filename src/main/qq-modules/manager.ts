@@ -424,7 +424,8 @@ export class QqModuleManager {
     if (!capability.authorized) return error("unauthorized");
     if (!capability.available) return error("unavailable");
     const operation = gen.runtime.request("invoke", request, undefined, this.options.sendTimeoutMs ?? QQ_RUNTIME_TIMEOUTS.sendResponseMs)
-      .catch((failure): QqInvokeResult => failure instanceof QqRuntimeError && failure.transmitted
+      // A validated remote busy response is a pre-dispatch rejection, unlike a lost send response.
+      .catch((failure): QqInvokeResult => failure instanceof QqRuntimeError && failure.transmitted && failure.remoteCode !== "busy"
         ? { ok: true, value: { operationId: request.input.operationId, outcome: "unknown", parts: request.input.parts.map((_, partIndex) => ({
           partIndex, outcome: "unknown", errorCode: failure.code === "timeout" ? "timeout" : "disconnected" })) } }
         : error("unavailable"));
