@@ -123,6 +123,8 @@ interface ModeSessionState {
   selectionGeneration: number;
   pendingSelection?: { id: string; sidebarRequest?: number };
   deletedActiveId?: string;
+  // 没有可用的替代会话时，新草稿继续沿用旧会话的文字和附件。
+  draftScope?: string;
   reselecting: Map<number, number>;
   detailRead?: { id: string; generation: number; request: number; history: Promise<ChatSession | null> };
 }
@@ -459,7 +461,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
 
   const activeSessionId = activeSessionIds[mode] ?? undefined;
   const restoringDeletedSession = activeSessionIds[mode] === null;
-  const scopeKey = activeSessionId ?? (restoringDeletedSession ? modeSessions.current[mode]?.deletedActiveId : undefined) ?? `mode:${mode}`;
+  const scopeKey = activeSessionId ?? modeSessions.current[mode]?.draftScope ?? `mode:${mode}`;
   useEffect(() => {
     setPreview(null);
     setActiveTabId((id) => id === "preview" ? null : id);
@@ -864,6 +866,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   function applySessionSelection(session: ChatSession, targetMode: ConversationMode) {
     const sessionId = session.id;
     const state = sessionStateFor(targetMode);
+    delete state.draftScope;
     if (state.deletedActiveId === sessionId) delete state.deletedActiveId;
     if (targetMode === activeModeRef.current) setActiveSession(session);
     // 环形图快照初始化：session 级（压缩后写入）与消息级（最近 run 留下）取最新；
@@ -983,13 +986,15 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         && (currentId === activeAtStart || generation === state.selectionGeneration);
       if (targetDeleted) {
         state.deletedActiveId = currentId;
+        state.draftScope = currentId;
         setActiveSessionIds((current) => {
           const next = { ...current, [targetMode]: null };
           activeSessionIdsRef.current = next;
           return next;
         });
-        if (targetMode === activeModeRef.current) void store.setActiveSession(null, targetMode);
       }
+      const replacingDeleted = targetDeleted || currentId === null;
+      if (replacingDeleted && targetMode === activeModeRef.current) void store.setActiveSession(null, targetMode);
       // 内容未变时返回原引用：React 对同引用 state 会 bailout，导航/侧栏 memo 不再被重复刷新穿透
       setSessionsByMode((current) => {
         const existing = current[targetMode];
@@ -1004,8 +1009,17 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         if (stillSelected && pending.id !== currentId && listed.some((session) => session.id === pending.id)) return;
         delete state.pendingSelection;
       }
-      const nextId = currentListed ? currentId : listed.find((session) => session.id !== failedSessionId)?.id ?? listed[0]?.id;
-      if (nextId) {
+      const firstId = currentListed ? currentId : listed.find((entry) => entry.id !== failedSessionId)?.id ?? listed[0]?.id;
+      const candidates = new Set<string>();
+      if (replacingDeleted && !requestSelection && previousRead?.generation === generation
+        && listed.some((entry) => entry.id === previousRead.id)) candidates.add(previousRead.id);
+      if (firstId) candidates.add(firstId);
+      if (replacingDeleted) {
+        for (const { id } of listed) {
+          if (id !== failedSessionId) candidates.add(id);
+        }
+      }
+      for (const nextId of candidates) {
         const previous = previousRead?.id === nextId && previousRead.generation === generation ? previousRead.history : undefined;
         // 置顶和改名只更新列表。会话变更要读新详情，读取异常时仍可用同一目标的在途结果。
         const history = !requestSelection && previous ? previous : store.get(nextId).catch((error) => {
@@ -1014,10 +1028,12 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         });
         state.detailRead = { id: nextId, generation, request, history };
         const session = await history;
-        if (session && state.applied === request && state.selectionGeneration === generation && targetMode === activeModeRef.current) {
+        if (state.applied !== request || state.selectionGeneration !== generation || targetMode !== activeModeRef.current) return;
+        if (session) {
           applySessionSelection(session, targetMode);
+          return;
         }
-        return;
+        if (!replacingDeleted) return;
       }
       setActiveSessionIds((current) => {
         const next = { ...current };
@@ -1026,7 +1042,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         return next;
       });
       setWorkspaceNames((current) => ({ ...current, [targetMode]: undefined }));
-      if (!targetDeleted && currentId !== null) void store.setActiveSession(null, targetMode);
+      if (!replacingDeleted) void store.setActiveSession(null, targetMode);
     } finally {
       if (state.detailRead?.request === request) delete state.detailRead;
       if (reselect) {
@@ -1525,6 +1541,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         }
       : pendingWorkspaceByMode[targetMode];
 
+    delete state.draftScope;
     setActiveSessionIds((current) => {
       const next = { ...current };
       delete next[targetMode];

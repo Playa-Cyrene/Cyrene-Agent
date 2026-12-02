@@ -534,6 +534,91 @@ it("替代会话的内容刷新失败时，采用同一会话已成功的历史"
   expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(remaining.id, expect.anything());
 });
 
+it("后台删除最后一个 Work 会话，切回空 Work 时清除窗口的语音目标", async () => {
+  const work = { ...session, messages: [], schemaVersion: 1 as const };
+  const code = { ...work, mode: "code" as const, id: "code-1" };
+  let entries = [work, code];
+  store.list.mockImplementation(async (options) => entries.filter((entry) => !options?.mode || entry.mode === options.mode));
+  store.get.mockImplementation(async (id) => entries.find((entry) => entry.id === id) ?? null);
+  const deletion = Promise.withResolvers<boolean>();
+  store.delete.mockReturnValueOnce(deletion.promise);
+  await mount();
+  await act(async () => sidebar().onDeleteSession(work.id));
+  await act(async () => sidebar().onModeChange("code"));
+  entries = [code];
+  await act(async () => deletion.resolve(true));
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(code.id, "code");
+  await act(async () => sidebar().onModeChange("work"));
+  expect(sidebar().activeSessionId).toBeUndefined();
+  expect(composer.mock.lastCall![0].restoringSession).toBe(false);
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(null, "work");
+});
+
+it.each(["异常", "不存在", "全部不可用"])("自动读取替代会话遇到%s后恢复发送", async (failure) => {
+  const a = { ...session, id: "A", messages: [], schemaVersion: 1 as const };
+  const b = { ...a, id: "B" };
+  const c = { ...a, id: "C" };
+  const created = { ...a, id: "新会话" };
+  store.list.mockResolvedValue([a, b, c]);
+  store.get.mockResolvedValue(a);
+  await mount();
+  await act(async () => composer.mock.lastCall![0].onChange("未发草稿"));
+  store.list.mockResolvedValue([b, c]);
+  store.get.mockClear().mockImplementation(async (id) => {
+    if (id === b.id && failure === "异常") throw new Error("替代会话读取失败");
+    return id === c.id && failure !== "全部不可用" ? c : null;
+  });
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  expect(store.get.mock.calls.slice(0, 2)).toEqual([[b.id], [c.id]]);
+  expect(composer.mock.lastCall![0].restoringSession).toBe(false);
+  if (failure === "全部不可用") {
+    expect(sidebar().activeSessionId).toBeUndefined();
+    expect(composer.mock.lastCall![0].value).toBe("未发草稿");
+    expect(store.setActiveSession).toHaveBeenLastCalledWith(null, "work");
+    store.create.mockResolvedValue(created);
+    store.list.mockResolvedValue([created]);
+    store.get.mockResolvedValue(created);
+    await act(async () => composer.mock.lastCall![0].onSubmit(composer.mock.lastCall![0].value));
+    expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(created.id, expect.objectContaining({ rawContent: "未发草稿" }));
+  } else {
+    expect(sidebar().activeSessionId).toBe(c.id);
+    await act(async () => composer.mock.lastCall![0].onSubmit("确认目标后发送"));
+    expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(c.id, expect.anything());
+  }
+});
+
+it.each(["置顶", "新建草稿"])("读取第二个替代会话时%s，保留最新选择", async (action) => {
+  const a = { ...session, id: "A", messages: [], schemaVersion: 1 as const };
+  const b = { ...a, id: "B" };
+  const c = { ...a, id: "C" };
+  const d = { ...a, id: "D" };
+  store.list.mockResolvedValue([a, b, c, d]);
+  store.get.mockResolvedValue(a);
+  await mount();
+  const history = Promise.withResolvers<typeof c | null>();
+  store.list.mockResolvedValue([b, c, d]);
+  store.get.mockClear().mockImplementation(async (id) => {
+    if (id === c.id) return history.promise;
+    return id === d.id ? d : null;
+  });
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  expect(store.get.mock.calls).toEqual([[b.id], [c.id]]);
+  if (action === "置顶") {
+    store.list.mockResolvedValue([d, b, c]);
+    await act(async () => sidebar().onTogglePinSession(d.id, true));
+    expect(store.get.mock.calls).toEqual([[b.id], [c.id]]);
+    await act(async () => history.resolve(c));
+    expect(sidebar().activeSessionId).toBe(c.id);
+  } else {
+    await act(async () => sidebar().onNewTask());
+    await act(async () => composer.mock.lastCall![0].onChange("新草稿"));
+    await act(async () => history.resolve(null));
+    expect(store.get).not.toHaveBeenCalledWith(d.id);
+    expect(sidebar().activeSessionId).toBeUndefined();
+    expect(composer.mock.lastCall![0]).toMatchObject({ restoringSession: false, value: "新草稿" });
+  }
+});
+
 it("一轮模式列表读取失败时，仍在等待的初始化可以由置顶刷新完成", async () => {
   const current = { ...session, messages: [], schemaVersion: 1 as const };
   const initial = Promise.withResolvers<ChatSessionMeta[]>();
