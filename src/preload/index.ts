@@ -415,8 +415,8 @@ const settingsApi = {
   channelsGetStatus: () => ipcRenderer.invoke(IPC.CHANNELS_GET_STATUS),
   channelsRestart: (requiredTarget?: ChannelRestartTarget): Promise<ChannelRestartResult> => ipcRenderer.invoke(IPC.CHANNELS_RESTART, requiredTarget),
   channelsWechatInstall: () => ipcRenderer.invoke(IPC.CHANNELS_WECHAT_INSTALL),
-  channelsWechatLoginStart: () => ipcRenderer.invoke(IPC.CHANNELS_WECHAT_LOGIN_START),
-  channelsWechatLoginCancel: () => ipcRenderer.invoke(IPC.CHANNELS_WECHAT_LOGIN_CANCEL),
+  channelsWechatLoginStart: (attemptId?: string) => ipcRenderer.invoke(IPC.CHANNELS_WECHAT_LOGIN_START, attemptId),
+  channelsWechatLoginCancel: (attemptId?: string) => ipcRenderer.invoke(IPC.CHANNELS_WECHAT_LOGIN_CANCEL, attemptId),
   channelsWechatPairingList: () => ipcRenderer.invoke(IPC.CHANNELS_WECHAT_PAIRING_LIST),
   channelsWechatPairingApprove: (code: string) => ipcRenderer.invoke(IPC.CHANNELS_WECHAT_PAIRING_APPROVE, code),
   channelsWechatLogout: () => ipcRenderer.invoke(IPC.CHANNELS_WECHAT_LOGOUT),
@@ -450,14 +450,14 @@ const settingsApi = {
     return () => ipcRenderer.off(IPC.CHANNELS_STATUS_CHANGED, listener);
   },
   // 微信扫码：订阅 Main 推送的 QR PNG dataURL
-  onChannelsWechatQrcode: (callback: (dataUrl: string) => void) => {
-    const listener = (_e: unknown, dataUrl: string) => callback(dataUrl);
+  onChannelsWechatQrcode: (callback: (dataUrl: string, attemptId?: string) => void) => {
+    const listener = (_e: unknown, dataUrl: string, attemptId?: string) => callback(dataUrl, attemptId);
     ipcRenderer.on(IPC.CHANNELS_WECHAT_QRCODE, listener);
     return () => ipcRenderer.off(IPC.CHANNELS_WECHAT_QRCODE, listener);
   },
   // 微信扫码：订阅 Main 推送的登录结果
-  onChannelsWechatLoginDone: (callback: (payload: { ok: boolean; botId?: string; error?: string }) => void) => {
-    const listener = (_e: unknown, payload: { ok: boolean; botId?: string; error?: string }) => callback(payload);
+  onChannelsWechatLoginDone: (callback: (payload: { ok: boolean; botId?: string; error?: string; attemptId?: string }) => void) => {
+    const listener = (_e: unknown, payload: { ok: boolean; botId?: string; error?: string; attemptId?: string }) => callback(payload);
     ipcRenderer.on(IPC.CHANNELS_WECHAT_LOGIN_DONE, listener);
     return () => ipcRenderer.off(IPC.CHANNELS_WECHAT_LOGIN_DONE, listener);
   },

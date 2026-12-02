@@ -43,6 +43,35 @@ function buttonByText(host: ParentNode, text: string): HTMLButtonElement | undef
   return Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.trim() === text);
 }
 
+async function openWechatSettings(cancel: (id?: string) => Promise<{ ok: boolean; connected?: boolean; botId?: string }>) {
+  let emitQr = (_url: string, _id?: string) => {};
+  let emitDone = (_result: { ok: boolean; botId?: string; attemptId?: string }) => {};
+  const start = vi.fn(async (_id?: string) => ({ ok: true }));
+  Object.assign(window, { settings: {
+    getGeneral: async () => ({}),
+    channelsGetConfig: async () => ({}),
+    channelsGetStatus: async () => ({}),
+    channelsLogGet: async () => [],
+    channelsContextBindingsGet: async () => ({ externalChats: [], bindings: [], conversations: [] }),
+    onChannelsStatusChanged: () => () => {},
+    onChannelsWechatQrcode: (callback: typeof emitQr) => { emitQr = callback; return () => {}; },
+    onChannelsWechatLoginDone: (callback: typeof emitDone) => { emitDone = callback; return () => {}; },
+    channelsWechatLoginStart: start,
+    channelsWechatLoginCancel: cancel,
+  } });
+  const host = await renderSettings();
+  await act(async () => { buttonByText(host, "连接手机")!.click(); });
+  const wechat = Array.from(host.querySelectorAll("button")).find(button => button.textContent?.includes("微信"))!;
+  await act(async () => { wechat.click(); });
+  return {
+    start,
+    login: () => act(async () => { buttonByText(document, "扫码登录")!.click(); }),
+    close: () => act(async () => { document.querySelector<HTMLButtonElement>('[role="dialog"] .ant-modal-close')!.click(); }),
+    qr: (url: string, id?: string) => act(async () => { emitQr(url, id); }),
+    done: (ok: boolean, id?: string, botId?: string) => act(async () => { emitDone({ ok, attemptId: id, botId }); }),
+  };
+}
+
 afterEach(async () => {
   await act(async () => { for (const root of roots) root.unmount(); });
   roots.length = 0;
@@ -112,6 +141,57 @@ describe("external channel settings migration", () => {
     const iconLabels = Array.from(host.querySelectorAll(".cy-channels-provider__icon [role='img']"))
       .map((icon) => icon.getAttribute("aria-label"));
     expect(iconLabels).toEqual(["微信", "飞书", "QQ（NapCat）", "QQ 机器人"]);
+  });
+
+  it("取消扫码时通知后台并忽略晚到的二维码，关闭登录弹窗也会取消", async () => {
+    const cancel = vi.fn(async () => ({ ok: true }));
+    const ui = await openWechatSettings(cancel);
+    await ui.login();
+    await ui.qr("fixture");
+    expect(document.querySelector('img[alt="微信登录二维码"]')).not.toBeNull();
+    await act(async () => { document.querySelector<HTMLButtonElement>(".cy-channels-qr button")!.click(); });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await ui.qr("obsolete");
+    expect(document.querySelector('img[alt="微信登录二维码"]')).toBeNull();
+    await ui.login();
+    await ui.close();
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["cancel-result", "done-event"])("keeps an already connected account visible when closing the QR dialog (%s)", async (completion) => {
+    const pending = Promise.withResolvers<{ ok: boolean; connected: boolean; botId: string }>();
+    const cancel = vi.fn(() => pending.promise);
+    const ui = await openWechatSettings(cancel);
+    await ui.login();
+    const attempt = ui.start.mock.calls[0][0];
+    await ui.qr("fixture", attempt);
+    await ui.close();
+    expect(document.querySelector('img[alt="微信登录二维码"]')).not.toBeNull();
+    await ui.close();
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(attempt);
+    if (completion === "done-event") await ui.done(true, attempt, "fixture");
+    await act(async () => { pending.resolve({ ok: false, connected: true, botId: "fixture" }); });
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("微信登录成功 · fixture");
+    expect(document.querySelector('img[alt="微信登录二维码"]')).toBeNull();
+  });
+
+  it("ignores obsolete QR and completion events and cancels only the latest scan on unmount", async () => {
+    const previousCancel = Promise.withResolvers<{ ok: boolean }>();
+    const cancel = vi.fn(async (_id?: string) => ({ ok: true })).mockImplementationOnce(() => previousCancel.promise);
+    const ui = await openWechatSettings(cancel);
+    await ui.login();
+    await ui.close();
+    await ui.login();
+    const [oldId, currentId] = ui.start.mock.calls.map(([id]) => id);
+    expect(currentId).toEqual(expect.any(String));
+    expect(oldId).not.toBe(currentId);
+    await ui.qr("latest", currentId);
+    await ui.qr("obsolete", oldId);
+    await ui.done(true, oldId);
+    await act(async () => { previousCancel.resolve({ ok: true }); });
+    expect(document.querySelector('img[alt="微信登录二维码"]')?.getAttribute("src")).toBe("latest");
+    await act(async () => { roots.pop()!.unmount(); });
+    expect(cancel.mock.calls).toEqual([[oldId], [currentId]]);
   });
 
   it("does not send the saved Feishu secret back when saving the channel without replacing it", async () => {

@@ -9,7 +9,7 @@
 //   - shutdownChannels()：停 adapter + inbound-server，并复位两个 flag
 //
 // 注意：startChannels 必须晚于 initRAG / initMcpManager / loadModelSettings。
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { getQqStartupMode } from "../qq-modules/startup-recovery";
 import { registerQqModuleActionIpc, type QqModuleActionBinding } from "../qq-modules/action-ipc";
 import { getQqModuleInstallationStatus } from "../qq-modules/installation-status";
@@ -56,6 +56,13 @@ export function setChannelsConversationLifecycle(lifecycle: typeof conversationL
 }
 /** 微信 adapter 全局引用（UI 登录按钮需要） */
 let wxAdapter: ILinkBotAdapter | null = null;
+type WechatLoginAttempt = {
+  controller: AbortController;
+  ownerId: number;
+  id?: string;
+};
+let wechatLogin: WechatLoginAttempt | undefined;
+let connectedWechatLogin: { ownerId: number; id?: string; botId: string } | undefined;
 let qqAdapter: NapCatAdapter | null = null;
 let qqRouting: QqRoutingAdapter | null = null;
 let qqModuleActions: QqModuleActionBinding | undefined;
@@ -158,6 +165,7 @@ export async function startChannels(signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw signal.reason;
   if (started) return;
   started = true;
+  const lifetime = channelsLifetime.signal;
 
   // 启动 inbound-server
   try {
@@ -172,8 +180,14 @@ export async function startChannels(signal?: AbortSignal): Promise<void> {
     throw signal.reason;
   }
 
-  // 启动所有已注册 adapter
+  if (lifetime.aborted) {
+    await stopInboundServer();
+    return;
+  }
+
+  // startAll 的取消由管理器负责，退出时必须能立即调用 stopAll。
   await channelManager.startAll();
+  if (lifetime.aborted) return;
 
   logger.info(LogTag.Channels, "channels module started");
   broadcastChannelsStatus();
@@ -184,6 +198,10 @@ export async function shutdownChannels(): Promise<void> {
   // Do not wait for ordinary restart: stopAll owns cancellation of in-flight
   // starts, and this signal prevents a restart still stopping from starting later.
   channelsLifetime.abort();
+  wechatLogin?.controller.abort();
+  wechatLogin = undefined;
+  connectedWechatLogin = undefined;
+  wxAdapter = null;
   // Confirmed lifecycle work must settle before channel teardown can finish.
   // The trusted binding prevents a late candidate start after shutdown.
   try {
@@ -274,45 +292,72 @@ function registerChannelsIpc(
     return { installed: true, version: "ilink/1.0.0" };
   });
 
-	  // 扫码登录：Main Process 生成 PNG dataURL，推给 Renderer 显示 <img>
-	  ipc.handle(IPC.CHANNELS_WECHAT_LOGIN_START, async () => {
-	    if (!wxAdapter) return { ok: false, error: "adapter 未初始化" };
-	    try {
-	      const { fetchQrCode } = await import("./adapters/wechat/ilink-protocol-client.js");
-	      const { createQrDataUrl } = await import("./adapters/wechat/qr.js");
+  ipc.handle(IPC.CHANNELS_WECHAT_LOGIN_START, async (event: IpcMainInvokeEvent, attemptId?: string) => {
+    const adapter = wxAdapter;
+    if (!adapter) return { ok: false, error: "adapter 未初始化" };
+    const owner = event.sender;
+    if (owner.isDestroyed()) return { ok: false, error: "窗口已关闭" };
+    wechatLogin?.controller.abort();
+    const attempt: WechatLoginAttempt = { controller: new AbortController(), ownerId: owner.id, id: attemptId };
+    wechatLogin = attempt;
+    const { signal } = attempt.controller;
+    const abandon = () => attempt.controller.abort();
+    const onNavigation = (navigation: Electron.WebContentsDidStartNavigationEventParams) => {
+      if (navigation.isMainFrame && !navigation.isSameDocument) abandon();
+    };
+    owner.once("destroyed", abandon);
+    owner.once("render-process-gone", abandon);
+    owner.on("did-start-navigation", onNavigation);
+    const detach = () => {
+      owner.removeListener("destroyed", abandon);
+      owner.removeListener("render-process-gone", abandon);
+      owner.removeListener("did-start-navigation", onNavigation);
+    };
+    signal.addEventListener("abort", detach, { once: true });
+    const finish = () => {
+      detach();
+      signal.removeEventListener("abort", detach);
+      if (wechatLogin === attempt) wechatLogin = undefined;
+    };
+    const resultId = attemptId === undefined ? {} : { attemptId };
+    try {
+      const { fetchQrCode } = await import("./adapters/wechat/ilink-protocol-client.js");
+      const { createQrDataUrl } = await import("./adapters/wechat/qr.js");
+      const { qrcode, qrcode_img_content } = await fetchQrCode(signal);
+      signal.throwIfAborted();
+      const dataUrl = await createQrDataUrl(qrcode_img_content, 256);
+      signal.throwIfAborted();
+      owner.send(IPC.CHANNELS_WECHAT_QRCODE, dataUrl, attemptId);
 
-	      // 1. 拿原始 qrcode 字符串 + liteapp 二维码 URL
-	      //    - qrcode: 32 hex ticket（轮询 get_qrcode_status 用）
-	      //    - qrcode_img_content: liteapp.weixin.qq.com/q/... URL（扫了会拉起 iLink 灰度插件）
-	      const { qrcode, qrcode_img_content } = await fetchQrCode();
+      void (async () => {
+        try {
+          const creds = await adapter.login(qrcode, signal);
+          signal.throwIfAborted();
+          await channelManager.startOne(adapter.id);
+          signal.throwIfAborted();
+          await adapter.confirmLogin(creds, signal);
+          connectedWechatLogin = { ownerId: owner.id, id: attemptId, botId: creds.ilinkBotId };
+          if (!signal.aborted) owner.send(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: true, botId: creds.ilinkBotId, ...resultId });
+        } catch (error) {
+          if (!signal.aborted) owner.send(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: false, error: String(error), ...resultId });
+        } finally {
+          finish();
+        }
+      })();
+      return { ok: true, hint: "请扫描二维码" };
+    } catch (error) {
+      finish();
+      return { ok: false, error: String(error) };
+    }
+  });
 
-	      // 2. Main Process 生成 PNG dataURL（用 liteapp URL 而不是裸 ticket，
-	      //    否则微信只识别为纯文本、不会触发 iLink 确认流程）
-	      const dataUrl = await createQrDataUrl(qrcode_img_content, 256);
-
-	      // 3. 推给 Renderer
-	      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
-	      win?.webContents.send(IPC.CHANNELS_WECHAT_QRCODE, dataUrl);
-
-	      // 4. 后台轮询扫码状态
-	      void (async () => {
-	        try {
-	          const creds = await wxAdapter!.login(qrcode);
-	          await wxAdapter!.stop();
-	          await wxAdapter!.start();
-	          win?.webContents.send(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: true, botId: creds.ilinkBotId });
-	        } catch (err) {
-	          win?.webContents.send(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: false, error: String(err) });
-	        }
-	      })();
-
-	      return { ok: true, hint: "请扫描二维码" };
-	    } catch (err) {
-	      return { ok: false, error: String(err) };
-	    }
-	  });
-
-  ipc.handle(IPC.CHANNELS_WECHAT_LOGIN_CANCEL, () => {
+  ipc.handle(IPC.CHANNELS_WECHAT_LOGIN_CANCEL, (event: IpcMainInvokeEvent, attemptId?: string) => {
+    const attempt = wechatLogin;
+    if (attempt && attempt.ownerId === event.sender.id && attempt.id === attemptId) {
+      attempt.controller.abort();
+    } else if (connectedWechatLogin?.ownerId === event.sender.id && connectedWechatLogin.id === attemptId) {
+      return { ok: false, connected: true, botId: connectedWechatLogin.botId };
+    }
     return { ok: true };
   });
 
@@ -334,8 +379,12 @@ function registerChannelsIpc(
   ipc.handle(IPC.CHANNELS_WECHAT_PAIRING_APPROVE, () => ({ ok: false, error: "iLink 模式不支持 pairing" }));
 
   ipc.handle(IPC.CHANNELS_WECHAT_LOGOUT, async () => {
-    if (!wxAdapter) return { ok: false };
-    await wxAdapter.logout();
+    wechatLogin?.controller.abort();
+    wechatLogin = undefined;
+    connectedWechatLogin = undefined;
+    const adapter = wxAdapter;
+    if (!adapter) return { ok: false };
+    await adapter.logout();
     return { ok: true };
   });
 
@@ -347,9 +396,11 @@ function registerChannelsIpc(
   ipc.handle(IPC.CHANNELS_WECHAT_RUNTIME_UPDATE, () => ({ ok: true }));
 
   ipc.handle(IPC.CHANNELS_WECHAT_INSTALL, async () => {
-    if (!wxAdapter) return { ok: false };
-    await wxAdapter.stop();
-    await wxAdapter.start();
+    const adapter = wxAdapter;
+    if (!adapter) return { ok: false };
+    await channelManager.startOne(adapter.id);
+    if (restartSignal.aborted) return { ok: false };
+    await adapter.restart();
     return { ok: true, phase: "ready" };
   });
 
