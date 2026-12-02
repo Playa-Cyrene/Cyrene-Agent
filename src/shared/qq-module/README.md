@@ -20,8 +20,17 @@
 
 ## 媒体传输候选
 
-`media.ts` 增加四个窄操作 `mediaBeginUpload / mediaWrite / mediaRead / mediaRelease`，不提供任意路径、URL、OneBot action 或文件系统 API。完整 envelope 仍受 256 KiB 限制；单块解码最多 64 KiB、单文件最多 100 MiB。上传 SHA256、严格 base64、偏移、长度、EOF 与句柄绑定由实际 broker/模块重复核对。
+`media.ts` 增加四个窄操作 `mediaBeginUpload / mediaWrite / mediaRead / mediaRelease`，不提供任意路径、URL、OneBot action 或文件系统 API。媒体操作及 1.0 envelope 仍受 256 KiB 限制；单块解码最多 64 KiB、单文件最多 100 MiB。上传 SHA256、严格 base64、偏移、长度、EOF 与句柄绑定由实际 broker/模块重复核对。
 
 `initialize.mediaTransfer = "chunked-v1"` 是可信宿主显式选择，只有注入媒体 broker 才发送。省略时新模块保持文本模式，旧宿主不会突然收到不可读取附件；旧 QFCA 基础候选不接受该新增初始化字段，因此媒体必须与配套候选共同使用。它仍是未发布 API 1.0 的演进，不是已发布版本间兼容承诺。主仓仍未切换 `initializeChannels`，不因为契约存在就启用 QQ 模块。
 
 实现/限制见 `src/main/qq-modules/MEDIA.md` 和 `docs/design/2026-11-11-qq-module-media.md`。媒体已在隔离 fake 后端验证，不意味着安装、迁移、签名或真实 QQ 验收完成。
+## API 1.1 配套候选（PR4B）
+
+兼容握手：先以 1.0 envelope 发送空 hello，模块返回原始形状及支持范围。若交集最高为 1.1，再用 1.0 envelope 发送 hello { hostApiSupport }，模块响应显式 negotiatedVersion=1.1。确认响应本身仍为 1.0；其后所有请求、相关响应和事件必须使用选定版本。不因错误或超时隐式降级，不在协商完成前发送凭据。旧宿主或旧模块继续交换完整的 1.0 帧和初始化配置。
+
+1.1 initialize 新增必填 driverBindings；本轮绑定唯一的 OneBot Driver 到宿主确认的 expectedSelfId，不实现多账号或动态注册。新增 listDrivers/getCapabilities/getDriverStatus/invoke。invoke 的 driverId/accountId、capabilityId/version 和 operation/输入/输出由共享封闭契约验证，再由模块能力描述及宿主授权复核。旧 send 及媒体路径不改变。宿主的独立通用调用只允许显式授权、当前账号/代次/白名单/会话租约均合法的文字发送；私聊引用与 @ 尚未在 OneBot 通用发送中实现，1.1 invoke 明确返回 unsupported；原始媒体 RPC 仍由既有 broker 持有，不允许用通用调用绕过它。没有新增 renderer、Agent、普通插件或工具入口。
+
+1.1 的 status、capability-changed 仍为即时控制通知，不因业务事件 ACK 额度饱和而丢弃。driver-event 承载正常 message.received 或严格的 driver.notice；后者只提供合成验收与受信主进程可选独立回调，默认无授权、无处理器，不进入聊天历史。eventId 用于业务去重，deliveryId 每次投递独立；ackDelivery 只关联该 deliveryId，已完成/超时/停止后的未知或重复 ACK 不影响另一投递。宿主同一实例对同一 deliveryId 最多尝试一次 ACK，达到有界去重容量时关闭实例而不清空并复用旧 ID。仍无自动重放或恰好一次承诺。聊天 DTO 的 256 KiB 内容上限（包含附件描述，不含独立二进制流）不变；仅 1.1 消息投递使用额外 1 KiB 的有界外层元数据预算。所有其他 frame 与 1.0 仍限制在 256 KiB。1.0 的 inbound/ackInbound 继续原样使用。
+
+QQ_RUNTIME_API_SUPPORT 单独声明 wire 1.0–1.1；既有 QQ_API_SUPPORT 包兼容门槛未放宽，不改变安装、迁移、签名或生产启用政策。本阶段只用合成后端和隔离进程验收。
