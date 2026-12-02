@@ -66,6 +66,19 @@ export class ConversationDatabase {
    CREATE TABLE IF NOT EXISTS tool_operations(scope_id TEXT NOT NULL, operation_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
     status TEXT NOT NULL, outcome_json TEXT, PRIMARY KEY(scope_id,operation_id));
    INSERT OR IGNORE INTO schema_migrations VALUES(1);`);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS conversation_page_index(
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        through_seq INTEGER NOT NULL, message_count INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS conversation_page_messages(
+        conversation_id TEXT NOT NULL REFERENCES conversation_page_index(conversation_id) ON DELETE CASCADE,
+        position INTEGER NOT NULL, message_json TEXT NOT NULL,
+        PRIMARY KEY(conversation_id,position)) WITHOUT ROWID;
+      CREATE TRIGGER IF NOT EXISTS invalidate_deleted_transcript_page AFTER DELETE ON transcript_entries
+        BEGIN DELETE FROM conversation_page_index WHERE conversation_id=OLD.conversation_id; END;
+      CREATE TRIGGER IF NOT EXISTS invalidate_updated_transcript_page AFTER UPDATE ON transcript_entries
+        BEGIN DELETE FROM conversation_page_index WHERE conversation_id IN (OLD.conversation_id,NEW.conversation_id); END;
+    `);
     if (!this.db.prepare("SELECT version FROM schema_migrations WHERE version=2").get()) {
       this.transaction(() => {
         this.db.exec("ALTER TABLE conversation_requests ADD COLUMN dispatch_json TEXT; INSERT INTO schema_migrations VALUES(2)");

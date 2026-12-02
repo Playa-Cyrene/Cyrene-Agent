@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { ProjectionPage } from "./conversation-journal-service";
 import { getConversationDatabase } from "../storage/conversation-database-client";
 import { assertValidPresentationPatch, assertValidTranscriptDraft, type TranscriptAppendInput, type TranscriptEntry, type TranscriptSnapshotV2, type TranscriptPresentationPatch } from "./conversation-transcript-types";
 export interface ConversationTranscriptStoreOptions {
@@ -35,6 +36,9 @@ export class ConversationTranscriptStore {
     return this.database.call('transcript.presentation', id, messageId, mutationKey, patch, this.now());
   }
   read(id: string, includeArchived = false): Promise<TranscriptSnapshotV2> { return this.database.call('transcript.read', id, includeArchived); }
+  readProjectionPage(id: string, before: number | null, limit: number): Promise<ProjectionPage> {
+    return this.database.call("transcript.page", id, before, limit);
+  }
   readAuditEntries(id: string): Promise<TranscriptEntry[]> { return this.database.call('transcript.audit', id); }
   readShellCompletionEntries(id: string, includeSourceBranch = false): Promise<TranscriptEntry[]> {
     return this.database.call('transcript.shellEvents', id, includeSourceBranch);
