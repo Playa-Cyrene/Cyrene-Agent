@@ -11,6 +11,7 @@
  * 任一条目失败就留在旧目录，下次启动或用 scripts/migrate-user-data.ps1 重试。
  */
 
+import { randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { renameWithRetrySync } from "./storage/rename-with-retry";
@@ -96,7 +97,7 @@ export function migrateLegacyUserData(
   const backupRoot = path.join(
     input.targetUserDataPath,
     OVERWRITTEN_BACKUP_DIR_NAME,
-    new Date().toISOString().replace(/[:.]/g, "-"),
+    `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`,
   );
   let failures = 0;
   for (const entry of fs.readdirSync(legacyPath)) {
@@ -112,16 +113,19 @@ export function migrateLegacyUserData(
     }
     const to = path.join(input.targetUserDataPath, entry);
     try {
-      if (fs.existsSync(to)) moveAside(to, backupRoot, entry);
-      fs.renameSync(from, to);
-    } catch {
-      try {
-        // rename 失败（文件被占用等）时退化为复制，旧目录原样保留
-        fs.cpSync(from, to, { recursive: true, force: true });
-      } catch (err) {
-        failures += 1;
-        console.warn(`[Cyrene] 迁移条目失败，已保留在旧目录: ${entry}`, err);
+      if (fs.lstatSync(to, { throwIfNoEntry: false })) {
+        fs.mkdirSync(backupRoot, { recursive: true });
+        fs.renameSync(to, path.join(backupRoot, entry));
       }
+      try {
+        fs.renameSync(from, to);
+      } catch {
+        // 仅在目标已腾空后尝试复制，备份失败直接保留新旧两份数据。
+        fs.cpSync(from, to, { recursive: true, force: false, errorOnExist: true });
+      }
+    } catch (err) {
+      failures += 1;
+      console.warn(`[Cyrene] 迁移条目失败，已保留在旧目录: ${entry}`, err);
     }
   }
 
@@ -139,16 +143,6 @@ export function migrateLegacyUserData(
   // 部分失败不写标记：残留条目还在旧目录，下次启动需要继续并入
   if (status === "merged") writeMigrationMarker(markerPath, status);
   return { status };
-}
-
-/** 把即将被覆盖的目标条目移进备份目录；移不动时退回原先的删除行为，不阻断迁移。 */
-function moveAside(target: string, backupRoot: string, entry: string): void {
-  try {
-    fs.mkdirSync(backupRoot, { recursive: true });
-    fs.renameSync(target, path.join(backupRoot, entry));
-  } catch {
-    fs.rmSync(target, { recursive: true, force: true });
-  }
 }
 
 /** 尽力写入完成标记；写不进去只记日志，不影响本次启动。 */
