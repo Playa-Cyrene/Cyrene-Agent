@@ -245,10 +245,14 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
         setUnsyncedSource("form");
       }
     } else if (jsonText.trim()) {
-      // JSON → 表单：解析成功时把第一个服务器填回表单；失败则保留表单现状
+      // 表单一次只能编辑一个服务器，批量配置留在 JSON 编辑器。
       try {
         const servers = parseJsonServers(jsonText);
-        if (servers.length > 0) {
+        if (servers.length > 1) {
+          setError(t("settingsPage.mcp.batchJsonOnly"));
+          return;
+        }
+        if (servers.length === 1) {
           const patch = entryToFormPatch(servers[0].name, servers[0].entry);
           setForm((current) => ({ ...current, ...patch }));
           setUnsyncedSource(null);
