@@ -102,6 +102,39 @@ describe("pet window move controller", () => {
     expect(window.setBounds).toHaveBeenLastCalledWith({ x: 200, y: 250, width: 500, height: 625 }, false);
   });
 
+  it("serializes asynchronous compositor moves and keeps only the newest queued target", async () => {
+    vi.useFakeTimers();
+    const window = createWindow();
+    let resolveFirst!: () => void;
+    const firstMove = new Promise<void>((resolve) => { resolveFirst = resolve; });
+    const move = vi.fn()
+      .mockImplementationOnce(() => firstMove)
+      .mockResolvedValue(undefined);
+    const controller = new PetWindowMoveController(
+      () => window,
+      getWindowSize,
+      vi.fn(),
+      undefined,
+      move,
+    );
+
+    controller.queueAbsolute(120, 220);
+    vi.advanceTimersByTime(16);
+    expect(move).toHaveBeenCalledTimes(1);
+
+    controller.queueAbsolute(130, 230);
+    vi.advanceTimersByTime(16);
+    controller.queueAbsolute(140, 240);
+    vi.advanceTimersByTime(16);
+    expect(move).toHaveBeenCalledTimes(1);
+
+    resolveFirst();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(move).toHaveBeenCalledTimes(2);
+    expect(move).toHaveBeenLastCalledWith(window, { x: 140, y: 240, width: 400, height: 500 });
+  });
+
   it("rejects invalid coordinates without moving or persisting them", () => {
     vi.useFakeTimers();
     const window = createWindow();

@@ -12,7 +12,7 @@
 
 
 
-**Cyrene-Agent is a Windows Live2D AI desktop companion centered around Cyrene from _Honkai: Star Rail_.**
+**Cyrene-Agent is a Live2D AI desktop companion centered around Cyrene from _Honkai: Star Rail_. It supports Windows and provides a validated Linux adaptation for Arch Linux / Hyprland x64.**
 
 > A desktop Live2D conversational Agent built with Electron and TypeScript.  
 > Centered around Cyrene's character design and powered by the self-developed CyreneHarness engine and DMAE memory engine,  
@@ -142,6 +142,16 @@ Building a distributable Windows version (automatically builds both the Electron
 pnpm run package:win:dir
 ```
 
+Linux is currently validated on Arch Linux / Hyprland x64. Install Rust, `pkgconf`, `libxkbcommon`, and the required Wayland utilities, then run:
+
+```bash
+pnpm run build:overlay-host
+pnpm run package:linux:dir   # unpacked directory
+pnpm run package:linux       # AppImage + tar.gz
+```
+
+See the [Linux / Hyprland guide](./docs/linux.md) for dependencies, input-region behavior, screenshots, and known limitations. Other desktops and X11 are not currently supported.
+
 ### 3. Install BGE-M3 (Recommended)
 
 Cyrene can chat normally without running a local large language model. However, installing the **BGE-M3 Embedding model** is recommended (used for semantic sticker matching, Worldbook semantic retrieval, and RAG retrieval):
@@ -245,7 +255,7 @@ Cyrene currently targets and is primarily tested on **Windows 10 / 11**.
 |---|:---:|---|
 | Windows 10 / 11 | ✅ Tested | Primary supported platform |
 | macOS | ⚠️ Not fully verified | The Electron application may run, but transparent windows, mouse passthrough, and window layering may have compatibility issues |
-| Linux | ⚠️ Not fully verified | Differences in desktop environments and system keyrings may affect some features |
+| Linux | ✅ Hyprland x64 tested | Validated on Arch Linux / Hyprland; other desktops and X11 are not currently supported |
 
 The `game-bot` module uses the native `nut.js` dependency and has only been tested end to end on Windows.
 

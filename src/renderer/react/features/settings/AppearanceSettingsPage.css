@@ -1180,3 +1180,19 @@
 /* 空白标题栏可拖动；搜索框与窗口按钮仍单独响应点击。 */
 .cy-settings-page .cy-settings-titlebar { app-region: drag; -webkit-app-region: drag; }
 .cy-settings-page .cy-window-controls { app-region: no-drag; -webkit-app-region: no-drag; }
+
+.cy-settings-hotkey-input {
+  width: 180px;
+  padding: 7px 10px;
+  border: 1px solid var(--rb-border-default);
+  border-radius: 7px;
+  background: var(--rb-surface-elevated);
+  color: var(--rb-text-primary);
+  font: 12px ui-monospace, monospace;
+}
+
+.cy-shortcut-control { display: flex; flex-direction: column; gap: 8px; }
+.cy-shortcut-control__actions { display: flex; align-items: center; gap: 8px; }
+.cy-shortcut-control button { background: var(--rb-surface-elevated); color: var(--rb-text-primary); border: 1px solid var(--rb-border-default); border-radius: 7px; padding: 7px 10px; }
+.cy-shortcut-control label { display: flex; align-items: center; gap: 6px; color: var(--rb-text-secondary); }
+.cy-shortcut-control [role="status"] { color: var(--rb-text-secondary); font-size: 12px; }

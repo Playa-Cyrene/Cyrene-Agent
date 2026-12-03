@@ -7,10 +7,19 @@ export interface ScreenshotHelperPathEnvironment {
   envOverride: string | undefined;
 }
 
-export function resolveScreenshotHelperPath(environment: ScreenshotHelperPathEnvironment): string {
+/** 当前平台的原生截图助手文件名。非 Windows 平台预留同名无扩展名二进制。 */
+export function screenshotHelperBinaryName(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? "cyrene-screenshot.exe" : "cyrene-screenshot";
+}
+
+export function resolveScreenshotHelperPath(
+  environment: ScreenshotHelperPathEnvironment,
+  platform: NodeJS.Platform = process.platform,
+): string {
   if (environment.envOverride?.trim()) return environment.envOverride;
+  const binaryName = screenshotHelperBinaryName(platform);
   if (environment.isPackaged) {
-    return path.win32.join(environment.resourcesPath, "bin", "cyrene-screenshot.exe");
+    return path.join(environment.resourcesPath, "bin", binaryName);
   }
-  return path.win32.join(environment.appPath, "native", "cyrene-screenshot", "target", "release", "cyrene-screenshot.exe");
+  return path.join(environment.appPath, "native", "cyrene-screenshot", "target", "release", binaryName);
 }

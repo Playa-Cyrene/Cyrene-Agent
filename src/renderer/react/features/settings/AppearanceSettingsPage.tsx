@@ -1,3 +1,4 @@
+import { ScreenshotShortcutControl } from "./ScreenshotShortcutControl";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Spin } from "antd";
 import { ArrowLeft, AudioLines, BarChart3, BookOpen, Bot, Boxes, Brain, FileText, Globe, Headphones, Heart, Mail, Monitor, Palette, Search, Power, Puzzle, Settings2, Smartphone, Sparkles, Type, Wrench } from "lucide-react";
@@ -52,6 +53,8 @@ interface AppearanceValues {
   petAlwaysOnTop: boolean;
   petVisible: boolean;
   petZoom: number;
+  screenshotHotkey: string;
+  screenshotHotkeyEnabled: boolean;
 }
 
 const defaults: AppearanceValues = {
@@ -60,6 +63,8 @@ const defaults: AppearanceValues = {
   petAlwaysOnTop: false,
   petVisible: true,
   petZoom: 1,
+  screenshotHotkey: "Alt+Shift+S",
+  screenshotHotkeyEnabled: true,
 };
 
 function objectValue(value: unknown): Record<string, unknown> {
@@ -78,6 +83,10 @@ function readAppearance(value: unknown): AppearanceValues {
     petAlwaysOnTop: typeof input.petAlwaysOnTop === "boolean" ? input.petAlwaysOnTop : defaults.petAlwaysOnTop,
     petVisible: typeof input.petVisible === "boolean" ? input.petVisible : defaults.petVisible,
     petZoom: finiteNumber(input.petZoom, defaults.petZoom),
+    screenshotHotkeyEnabled: input.screenshotHotkeyEnabled !== false,
+    screenshotHotkey: typeof input.screenshotHotkey === "string"
+      ? input.screenshotHotkey
+      : defaults.screenshotHotkey,
   };
 }
 
@@ -406,6 +415,10 @@ export function AppearanceSettingsPage({ section, onSelectSection, onBackToWorks
                       <SettingsSlider min={0.5} max={2} step={0.1} value={values.petZoom} ariaLabel={t("settingsPage.petZoom")} onChange={(value) => updateNumber("petZoom", value)} onChangeComplete={(zoom) => { window.settings?.setPetZoom(zoom); setStatus(t("settingsPage.applied")); }} />
                       <span>{Math.round(values.petZoom * 100)}%</span>
                     </div>
+                  </div>
+                  <div className="cy-settings-row">
+                    <div className="cy-settings-row__copy"><strong data-settings-search-id="settingsPage.screenshotHotkey">{t("settingsPage.screenshotHotkey")}</strong><span>{t("settingsPage.screenshotHotkeyDescription")}</span></div>
+                    <ScreenshotShortcutControl initialShortcut={values.screenshotHotkey} initialEnabled={values.screenshotHotkeyEnabled} />
                   </div>
                 </Card>
               </section>

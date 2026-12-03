@@ -70,8 +70,11 @@ jobs:
       - name: Prepare mpv
         run: pnpm run prepare:mpv
 
+      # dbus-next's optional `usocket` addon is Linux-only. Skipping native rebuild
+      # uses the Windows prebuilt packages installed by pnpm; the packaged app is
+      # exercised below rather than assuming an electron-rebuild result.
       - name: Build NSIS installer
-        run: pnpm exec electron-builder --win nsis --publish never
+        run: pnpm exec electron-builder --win nsis --publish never --config.npmRebuild=false
 
       # 验证安装器、latest.yml 更新元数据与 win-unpacked 内随包二进制齐全
       - name: Verify installer artifacts

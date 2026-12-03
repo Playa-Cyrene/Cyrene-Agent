@@ -14,7 +14,7 @@
 </p>
 
 
-**Cyrene-Agent 是一个以《崩坏：星穹铁道》昔涟为核心角色的 Windows Live2D AI 桌面伴侣。**
+**Cyrene-Agent 是一个以《崩坏：星穹铁道》昔涟为核心角色的 Live2D AI 桌面伴侣，当前支持 Windows，并在 Arch Linux / Hyprland x64 上提供 Linux 适配。**
 
 > 基于 Electron + TypeScript 开发的桌面端 Live2D 智能对话 Agent。  
 > 项目围绕昔涟（Cyrene）的角色设定，结合自研 CyreneHarness 引擎与 DMAE 记忆引擎，  
@@ -91,6 +91,16 @@ pnpm run dev
 ```bash
 pnpm run package:win:dir
 ```
+
+Linux 当前在 Arch Linux / Hyprland x64 上验证。首次构建需安装 Rust、`pkgconf`、`libxkbcommon` 及常用 Wayland 工具：
+
+```bash
+pnpm run build:overlay-host
+pnpm run package:linux:dir   # 解包目录
+pnpm run package:linux       # AppImage + tar.gz
+```
+
+依赖、输入穿透、截图和已知限制见 [Linux / Hyprland 文档](./docs/linux.md)。其他桌面环境和 X11 暂不在支持范围内。
 
 <details>
 <summary><b>可选步骤</b>（3. BGE-M3 嵌入模型 / 4. cyrene 命令行入口）</summary>
