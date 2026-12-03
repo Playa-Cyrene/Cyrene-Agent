@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { decodeBoundShortcutIds, decodePortalActivation, matchesBoundActivation, toPortalTrigger } from "./global-shortcuts";
+import { describe, expect, it, vi } from "vitest";
+import { decodeBoundShortcutIds, decodePortalActivation, GlobalShortcutsPortal, matchesBoundActivation, toPortalTrigger } from "./global-shortcuts";
 
 describe("toPortalTrigger", () => {
   it("maps Electron accelerators to portal triggers", () => {
@@ -35,6 +35,28 @@ describe("Activated filtering", () => {
     const expected = { sessionHandle: "/session/1", shortcutId: "screenshot", timestamp: 42 };
     expect(decodePortalActivation([expected.sessionHandle, expected.shortcutId, expected.timestamp, {}])).toEqual(expected);
     expect(decodePortalActivation([[expected.sessionHandle, expected.shortcutId, expected.timestamp, {}]])).toEqual(expected);
+  });
+
+  it("accepts the uint64 bigint shape produced by dbus-next", () => {
+    expect(decodePortalActivation(["/session/1", "screenshot", 1234n, {}])).toEqual({
+      sessionHandle: "/session/1", shortcutId: "screenshot", timestamp: 1234n,
+    });
+  });
+
+  it("dispatches an Activated signal whose uint64 timestamp is a bigint", () => {
+    const portal = new GlobalShortcutsPortal() as any;
+    portal.dbus = { MessageType: { SIGNAL: 4 } };
+    portal.sessionHandle = "/session/1";
+    portal.boundShortcutIds = new Set(["screenshot"]);
+    const listener = vi.fn();
+    portal.onActivated(listener);
+    portal.onMessage({
+      type: 4,
+      interface: "org.freedesktop.portal.GlobalShortcuts",
+      member: "Activated",
+      body: ["/session/1", "screenshot", 1234n, {}],
+    });
+    expect(listener).toHaveBeenCalledWith({ shortcutId: "screenshot", timestamp: 1234n });
   });
 
   it("only dispatches the expected session and bound shortcut", () => {

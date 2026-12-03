@@ -202,7 +202,7 @@ export function initializeScreenshotService(
         lastRegistration = Promise.resolve(true);
         return true;
       }
-      const trigger = toPortalTrigger(accelerator);
+      const trigger = useLinuxCapture ? toPortalTrigger(accelerator) : null;
       if (!trigger) {
         let registered = false;
         try { registered = globalShortcut.register(accelerator, callback); } catch { /* unavailable */ }

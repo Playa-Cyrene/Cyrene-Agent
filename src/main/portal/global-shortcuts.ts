@@ -8,7 +8,7 @@ export interface PortalShortcut {
 
 export interface PortalActivation {
   shortcutId: string;
-  timestamp: number;
+  timestamp: number | bigint;
 }
 
 export interface PortalActivationSignal extends PortalActivation {
@@ -70,7 +70,8 @@ export function decodePortalActivation(body: unknown): PortalActivationSignal | 
   const [sessionHandle, shortcutId, timestamp] = args;
   if (typeof sessionHandle !== "string" || !sessionHandle
     || typeof shortcutId !== "string" || !shortcutId
-    || typeof timestamp !== "number" || !Number.isFinite(timestamp)) return null;
+    || (typeof timestamp !== "number" && typeof timestamp !== "bigint")) return null;
+  if (typeof timestamp === "number" && !Number.isFinite(timestamp)) return null;
   return { sessionHandle, shortcutId, timestamp };
 }
 

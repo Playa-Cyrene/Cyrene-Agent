@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,6 +77,23 @@ describe("Hyprland 截图绑定生命周期", () => {
     mocks.quit[0]();
     expect([...mocks.active]).toEqual([]);
   });
+  it("Windows 直接使用 Electron，不创建 GlobalShortcuts portal", async () => {
+    vi.restoreAllMocks();
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.stubEnv("WAYLAND_DISPLAY", "");
+    vi.stubEnv("XDG_SESSION_TYPE", "");
+    const helperPath = path.join(mocks.directory, "helper.exe");
+    writeFileSync(helperPath, "helper");
+    vi.stubEnv("CYRENE_SCREENSHOT_HELPER_PATH", helperPath);
+    mocks.failures.add("Alt+Shift+S");
+    mocks.fallback.mockReturnValue(true);
+    const service = createService();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mocks.fallback).toHaveBeenCalledWith("Alt+Shift+S", expect.any(Function));
+    expect(mocks.portalBind).not.toHaveBeenCalled();
+    await service.shutdown();
+  });
+
   it("Hyprland 注册不可用时使用 Electron 回退，停止后注销", async () => {
     mocks.failures.add("Alt+Shift+S"); mocks.fallback.mockReturnValue(true);
     const service = createService();
