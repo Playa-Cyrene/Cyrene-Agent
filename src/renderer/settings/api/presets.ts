@@ -27,13 +27,18 @@ export const MODEL_PRESETS: ModelPreset[] = [
   ...VENDOR_REGISTRY.map((entry): ModelPreset => {
     const defaults: VendorPresetDefaults = entry.presetDefaults;
     const visionModels = getBuiltinModels(entry.capability.id, "vision");
+    // OpenCode Go has a provider-maintained catalogue. Show its safe default
+    // immediately, then let the settings UI replace it with GET /models data.
+    const mainModels = entry.capability.id === "opencode-go"
+      ? [entry.capability.defaultModel].filter(Boolean)
+      : [...getBuiltinModels(entry.capability.id, "chat")];
     return {
       providerName: entry.capability.displayName,
       providerId: entry.capability.id,
       shortName: entry.shortName,
       ...defaults,
       ...PRESENTATION[entry.capability.id],
-      mainModels: [...getBuiltinModels(entry.capability.id, "chat")],
+      mainModels,
       ...(entry.capability.id === "opencode-go" ? { modelDiscovery: "openai" as const } : {}),
       ...(visionModels.length ? { visionModels: [...visionModels] } : {}),
     };

@@ -49,13 +49,8 @@ describe("provider preset transport endpoints", () => {
     const opencode = MODEL_PRESETS.find((preset) => preset.providerId === "opencode-go")!;
     expect(opencode.providerName).toBe("OpenCode Go");
     expect(opencode.baseUrl).toBe("https://opencode.ai/inference/go/openai/v1");
-    expect(opencode.mainModels).toHaveLength(27);
-    expect(opencode.mainModels[0]).toBe("deepseek-v4.1-flash");
-    expect(opencode.mainModels).toContain("gpt-6-luna");
-    expect(opencode.mainModels).toContain("kimi-k3.1-pro");
-    expect(opencode.mainModels).not.toContain("iceman-contributor-free");
-    expect(opencode.mainModels).not.toContain("beam-free");
-    expect(opencode.mainModels).not.toContain("beam-contributor");
+    expect(opencode.mainModels).toEqual(["deepseek-v4.1-flash"]);
+    expect(opencode.modelDiscovery).toBe("openai");
     expect(opencode.visionModels).toContain("deepseek-v4.1-flash");
     expect(opencode.defaultVisionModel).toBe("deepseek-v4.1-flash");
   });
