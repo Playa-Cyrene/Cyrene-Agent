@@ -49,7 +49,7 @@ function discoveryUrl(baseUrl: string): URL | null {
   try {
     const url = new URL(baseUrl);
     if (url.protocol !== "https:" || url.username || url.password || !isOpenCodeGoEndpoint(baseUrl)) return null;
-    url.pathname = `${url.pathname.replace(/\/+$/, "")}/models`;
+    url.pathname = "/inference/go/v1/models";
     url.search = "";
     url.hash = "";
     return url;

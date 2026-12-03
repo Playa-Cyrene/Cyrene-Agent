@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   AutoComplete,
@@ -253,6 +253,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
   );
   const [newModel, setNewModel] = useState("");
   const [refreshingModels, setRefreshingModels] = useState(false);
+  const refreshEpoch = useRef(0);
   const [modelOptionModalOpen, setModelOptionModalOpen] = useState(false);
   const [editingModelId, setEditingModelId] = useState<string>();
   const [modelOptionModelId, setModelOptionModelId] = useState("");
@@ -289,6 +290,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
 
   const preset = useMemo(() => findPreset(provider), [provider]);
   const customMode = getCustomEndpointMode(provider);
+  const discoveryPreset = isOpenCodeGoEndpoint(baseUrl.trim()) ? findPreset("OpenCode Go") : preset;
   const canRefreshModels = transport === "openai"
     && (preset.modelDiscovery === "openai" || isOpenCodeGoEndpoint(baseUrl.trim()));
   const endpointPreview = baseUrl.trim() ? resolveApiEndpoint(baseUrl, transport).url : "";
@@ -309,6 +311,11 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
     value: item.providerName,
     label: <span className="cy-model-provider-option">{providerIcon(item.providerName, 20)}<span>{item.shortName}</span></span>,
   }));
+
+  useEffect(() => {
+    refreshEpoch.current += 1;
+    setRefreshingModels(false);
+  }, [activeId, provider, baseUrl, transport]);
 
   useEffect(() => {
     const panel = searchTarget && searchTargetPanels[searchTarget.id];
@@ -360,6 +367,8 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
   }, []);
 
   function applyProfile(profile: ModelProfile) {
+    refreshEpoch.current += 1;
+    setRefreshingModels(false);
     const nextPreset = profilePreset(profile.provider);
     const nextTransport = profile.explicitTransport ?? nextPreset.transport;
     const nextDisplayName = profile.displayName ?? nextPreset.shortName;
@@ -421,6 +430,8 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
   }
 
   function changeProvider(nextProvider: string) {
+    refreshEpoch.current += 1;
+    setRefreshingModels(false);
     const nextPreset = findPreset(nextProvider);
     const nextMode = getCustomEndpointMode(nextProvider);
     setProvider(nextProvider);
@@ -594,15 +605,22 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
 
   async function refreshProviderModels() {
     if (!canRefreshModels || !window.settings?.discoverModels) return;
+    const epoch = ++refreshEpoch.current;
+    const requested = { activeId, provider, baseUrl: baseUrl.trim(), transport };
     setRefreshingModels(true);
     setStatus({ kind: "info", text: t("settingsPage.modelSettings.modelListRefreshing") });
     try {
       const result = await window.settings.discoverModels({
-        provider,
-        baseUrl: baseUrl.trim(),
+        provider: requested.provider,
+        baseUrl: requested.baseUrl,
         apiKey: currentApiKey(),
-        explicitTransport: transport,
+        explicitTransport: requested.transport,
       });
+      if (epoch !== refreshEpoch.current
+        || activeId !== requested.activeId
+        || provider !== requested.provider
+        || baseUrl.trim() !== requested.baseUrl
+        || transport !== requested.transport) return;
       if (!result.ok) {
         setStatus({
           kind: "error",
@@ -620,7 +638,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
         });
         return;
       }
-      const knownVisionModels = new Set(preset.visionModels ?? []);
+      const knownVisionModels = new Set(discoveryPreset.visionModels ?? []);
       setModels(discovered);
       setModelOptions(Object.fromEntries(discovered.map((item) => [
         item,
@@ -632,6 +650,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
         text: t("settingsPage.modelSettings.modelListRefreshSuccess", { count: discovered.length }),
       });
     } catch (error) {
+      if (epoch !== refreshEpoch.current) return;
       setStatus({
         kind: "error",
         text: t("settingsPage.modelSettings.modelListRefreshFailed", {
@@ -639,7 +658,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
         }),
       });
     } finally {
-      setRefreshingModels(false);
+      if (epoch === refreshEpoch.current) setRefreshingModels(false);
     }
   }
 

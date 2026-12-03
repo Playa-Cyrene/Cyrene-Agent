@@ -407,6 +407,30 @@ describe("模型清单编辑组件", () => {
       baseUrl: "https://opencode.ai/inference/go/openai/v1",
     }));
     expect(listItems(host).map(rowText)).toEqual(["deepseek-v4-pro", "hy4-flash"]);
+    const payload = await saveAndGetPayload(settings);
+    expect(payload.modelOptions).toMatchObject({
+      "deepseek-v4-pro": { multimodal: false },
+      "hy4-flash": { multimodal: true },
+    });
+  });
+
+  it("切换档案后丢弃迟到的模型刷新结果", async () => {
+    let finishRefresh!: (value: { ok: true; models: string[] }) => void;
+    const settings = installSettings([
+      OPENCODE_PROFILE,
+      { ...OPENCODE_PROFILE, id: "p-other", provider: PROVIDER, displayName: "Other profile", model: "glm-x", models: ["glm-x"] },
+    ], "p-opencode");
+    settings.discoverModels.mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve as typeof finishRefresh; }));
+    const host = await renderPanel();
+    const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
+    if (!refresh) throw new Error("OpenCode refresh button not found");
+    await act(async () => { refresh.click(); });
+    const otherProfile = Array.from(host.querySelectorAll<HTMLButtonElement>(".cy-model-profile"))
+      .find((button) => button.textContent?.includes("Other profile"));
+    if (!otherProfile) throw new Error("second profile not found");
+    await act(async () => { otherProfile.click(); });
+    await act(async () => { finishRefresh({ ok: true, models: ["late-model"] }); });
+    expect(listItems(host).map(rowText)).toEqual(["glm-x"]);
   });
 
   it("新建档案预填：清单 = preset mainModels 去重、默认模型居首", async () => {

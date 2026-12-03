@@ -30,7 +30,7 @@ describe("OpenCode Go provider model discovery", () => {
 
     expect(result).toEqual({ ok: true, models: ["deepseek-v4.1-flash", "kimi-k3"] });
     expect(fetchImpl).toHaveBeenCalledWith(
-      new URL("https://opencode.ai/inference/go/openai/v1/models"),
+      new URL("https://opencode.ai/inference/go/v1/models"),
       expect.objectContaining({
         method: "GET",
         headers: expect.objectContaining({
