@@ -373,6 +373,11 @@ describe("模型清单编辑组件", () => {
     });
     expect(listItems(host).map(rowText)).toEqual(["deepseek-v4-pro", "kimi-k3.1-pro"]);
     expect(listItems(host)[0].classList.contains("is-selected")).toBe(true);
+    const payload = await saveAndGetPayload(settings);
+    expect(payload.modelOptions).toMatchObject({
+      "deepseek-v4-pro": { multimodal: false },
+      "kimi-k3.1-pro": { multimodal: true },
+    });
   });
 
   it("新建档案预填：清单 = preset mainModels 去重、默认模型居首", async () => {

@@ -221,8 +221,8 @@ function parseContextWindow(value: string): number | undefined {
   return Number.isSafeInteger(tokens) && tokens >= 4096 ? tokens : undefined;
 }
 
-function defaultModelOption(): ModelOptionDraft {
-  return { multimodal: true, contextWindowTokens: "256000" };
+function defaultModelOption(multimodal = true): ModelOptionDraft {
+  return { multimodal, contextWindowTokens: "256000" };
 }
 
 const searchTargetPanels: Record<string, "advanced" | "runtime"> = {
@@ -617,8 +617,12 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
         });
         return;
       }
+      const knownVisionModels = new Set(preset.visionModels ?? []);
       setModels(discovered);
-      setModelOptions(Object.fromEntries(discovered.map((item) => [item, modelOptions[item] ?? defaultModelOption()])));
+      setModelOptions(Object.fromEntries(discovered.map((item) => [
+        item,
+        modelOptions[item] ?? defaultModelOption(knownVisionModels.has(item)),
+      ])));
       if (!discovered.includes(model)) setModel(discovered[0]);
       setStatus({
         kind: "success",
