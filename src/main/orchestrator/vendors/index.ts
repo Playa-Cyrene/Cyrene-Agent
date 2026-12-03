@@ -3,8 +3,7 @@
 import { OpenAICompatAdapter } from "./openai-adapter";
 import { AnthropicAdapter } from "./anthropic-adapter";
 import { ResponsesAdapter } from "./responses-adapter";
-import { getCapability, getCapabilityOrOpenAI, PROVIDER_CAPABILITIES } from "./capabilities";
-import { isOpenCodeGoEndpoint } from "./request-metadata";
+import { getCapability, getCapabilityForEndpoint, getCapabilityOrOpenAI, PROVIDER_CAPABILITIES } from "./capabilities";
 import { resolveTransport } from "./transport-detector";
 import { resolveApiEndpoint } from "../../../shared/api-endpoint";
 import type {
@@ -18,7 +17,7 @@ export type {
   ProviderCapability, StreamChunk, StreamEvent, TestConnectionResult, ToolCall, ToolExecutionResult,
   StructuredOutputRequest, ToolSpec, Transport, VendorConfig,
 };
-export { getCapability, getCapabilityOrOpenAI, PROVIDER_CAPABILITIES };
+export { getCapability, getCapabilityForEndpoint, getCapabilityOrOpenAI, PROVIDER_CAPABILITIES };
 export { resolveTransport } from "./transport-detector";
 export { CyreneStreamAccumulator } from "./sdk-stream/accumulator";
 export { streamChatWithSdk } from "./sdk-stream/runtime";
@@ -53,9 +52,7 @@ export function getAdapterForConfig(cfg: VendorConfig): ChatVendorAdapter {
     provider: cfg.provider,
   });
   // 旧自定义档案通常仍叫“自定义供应商”；官方 Go URL 才是可靠的能力标识。
-  const cap = isOpenCodeGoEndpoint(cfg.baseUrl) && transport === "openai"
-    ? getCapability("OpenCode Go") ?? getCapabilityOrOpenAI(cfg.provider)
-    : getCapabilityOrOpenAI(cfg.provider);
+  const cap = getCapabilityForEndpoint(cfg.provider, cfg.baseUrl, transport);
   const cacheKey = `${cfg.provider}::${transport}::${cap.id}`;
   const existing = cache.get(cacheKey);
   if (existing) return existing;

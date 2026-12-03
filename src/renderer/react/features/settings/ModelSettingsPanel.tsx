@@ -251,6 +251,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
     Object.fromEntries(presetModelsOf(MODEL_PRESETS[0]).map((item) => [item, defaultModelOption()])),
   );
   const [newModel, setNewModel] = useState("");
+  const [refreshingModels, setRefreshingModels] = useState(false);
   const [modelOptionModalOpen, setModelOptionModalOpen] = useState(false);
   const [editingModelId, setEditingModelId] = useState<string>();
   const [modelOptionModelId, setModelOptionModelId] = useState("");
@@ -586,6 +587,53 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
 
   function currentApiKey() {
     return customMode === "local" && !apiKey.trim() ? LOCAL_ENDPOINT_AUTH_FALLBACK : apiKey.trim();
+  }
+
+  async function refreshProviderModels() {
+    if (!preset.modelDiscovery || !window.settings?.discoverModels) return;
+    setRefreshingModels(true);
+    setStatus({ kind: "info", text: t("settingsPage.modelSettings.modelListRefreshing") });
+    try {
+      const result = await window.settings.discoverModels({
+        provider,
+        baseUrl: baseUrl.trim(),
+        apiKey: currentApiKey(),
+        explicitTransport: transport,
+      });
+      if (!result.ok) {
+        setStatus({
+          kind: "error",
+          text: t("settingsPage.modelSettings.modelListRefreshFailed", { error: result.error }),
+        });
+        return;
+      }
+      const discovered = [...new Set(result.models.map((item) => item.trim()).filter(Boolean))];
+      if (discovered.length === 0) {
+        setStatus({
+          kind: "error",
+          text: t("settingsPage.modelSettings.modelListRefreshFailed", {
+            error: t("settingsPage.modelSettings.modelListRefreshEmpty"),
+          }),
+        });
+        return;
+      }
+      setModels(discovered);
+      setModelOptions(Object.fromEntries(discovered.map((item) => [item, modelOptions[item] ?? defaultModelOption()])));
+      if (!discovered.includes(model)) setModel(discovered[0]);
+      setStatus({
+        kind: "success",
+        text: t("settingsPage.modelSettings.modelListRefreshSuccess", { count: discovered.length }),
+      });
+    } catch (error) {
+      setStatus({
+        kind: "error",
+        text: t("settingsPage.modelSettings.modelListRefreshFailed", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      });
+    } finally {
+      setRefreshingModels(false);
+    }
   }
 
   function validateProfile(): string | null {
@@ -955,6 +1003,20 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
                 <div className="cy-model-field">
                   <span data-settings-search-id="settingsPage.modelSettings.modelList">{t("settingsPage.modelSettings.modelList")}</span>
                   <div className="cy-model-list-editor">
+                    {preset.modelDiscovery === "openai" && transport === "openai" && (
+                      <div className="cy-model-list-refresh">
+                        <Button
+                          type="text"
+                          size="small"
+                          loading={refreshingModels}
+                          icon={<RefreshCw size={14} />}
+                          onClick={() => void refreshProviderModels()}
+                          aria-label={t("settingsPage.modelSettings.modelListRefresh")}
+                        >
+                          {t("settingsPage.modelSettings.modelListRefresh")}
+                        </Button>
+                      </div>
+                    )}
                     <Radio.Group
                       className="cy-model-list-options"
                       value={model}
@@ -1005,7 +1067,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
                       <AutoComplete
                         className="cy-model-list-autocomplete"
                         classNames={{ popup: { root: "cy-model-list-dropdown" } }}
-                        options={preset.mainModels.map((value) => ({ value }))}
+                        options={[...new Set([...models, ...preset.mainModels])].map((value) => ({ value }))}
                         value={newModel}
                         onChange={setNewModel}
                         onSelect={(value) => setNewModel(value)}

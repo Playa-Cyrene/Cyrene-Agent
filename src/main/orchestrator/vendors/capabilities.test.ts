@@ -44,7 +44,7 @@ describe("PROVIDER_CAPABILITIES — schema smoke", () => {
       transport: "openai",
       baseUrl: "https://opencode.ai/inference/go/openai/v1",
       authStyle: "bearer",
-      defaultModel: "kimi-k3",
+      defaultModel: "deepseek-v4.1-flash",
       userAgent: "Cyrene-Agent",
       sessionHeader: "x-opencode-session",
       sessionIdPrefix: "ses_",

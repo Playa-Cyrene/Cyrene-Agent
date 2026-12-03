@@ -60,8 +60,8 @@ describe("内置静态型号目录", () => {
   it("OpenCode Go 只向外部 Harness 推荐可用的完整聊天模型目录", () => {
     expect(OPENCODE_GO_REGISTRY.models).toHaveLength(29);
     expect(getBuiltinModels("opencode-go", "chat")).toEqual([
-      "kimi-k3",
       "deepseek-v4.1-flash",
+      "kimi-k3",
       "deepseek-v4-pro",
       "glm-5.3",
       "grok-4.7",
@@ -96,7 +96,7 @@ describe("内置静态型号目录", () => {
     expect(getBuiltinModels("opencode-go", "vision")).toContain("deepseek-v4.1-flash");
     expect(OPENCODE_GO_REGISTRY.models.find((item) => item.model === "iceman-contributor-free")?.recommendedFor).toEqual([]);
     expect(OPENCODE_GO_REGISTRY.models.find((item) => item.model === "beam-contributor")?.recommendedFor).toEqual([]);
-    expect(OPENCODE_GO_REGISTRY.capability.defaultModel).toBe("kimi-k3");
+    expect(OPENCODE_GO_REGISTRY.capability.defaultModel).toBe("deepseek-v4.1-flash");
     const supportsStructuredOutput = (model: string) => OPENCODE_GO_REGISTRY.structuredOutputRules
       .some((rule) => rule.transport === "openai" && rule.modelPattern.test(model));
     expect(supportsStructuredOutput("glm-5.3")).toBe(true);

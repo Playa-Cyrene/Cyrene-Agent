@@ -46,6 +46,17 @@ const MULTI_PROFILE = {
   apiKey: "sk-test",
 };
 
+const OPENCODE_PROFILE = {
+  id: "p-opencode",
+  provider: "OpenCode Go",
+  displayName: "OpenCode Go",
+  baseUrl: "https://opencode.ai/inference/go/openai/v1",
+  model: "deepseek-v4.1-flash",
+  models: ["deepseek-v4.1-flash", "kimi-k3"],
+  apiKey: "oc_test",
+  explicitTransport: "openai" as const,
+};
+
 const LEGACY_PROFILE = {
   id: "p-legacy",
   provider: PROVIDER,
@@ -73,6 +84,7 @@ function installSettings(profiles: unknown[], defaultId?: string) {
     setDefaultModelProfile: vi.fn(async () => ({})),
     testConnection: vi.fn(async () => ({ ok: true })),
     testVision: vi.fn(async () => ({ ok: true })),
+    discoverModels: vi.fn(async () => ({ ok: true, models: [] })),
   };
   Object.assign(window, { settings });
   return settings;
@@ -341,6 +353,26 @@ describe("模型清单编辑组件", () => {
 
     const remove = removeButton(listItems(host)[0]);
     expect(remove?.disabled).toBe(true);
+  });
+
+  it("OpenCode Go 可从提供商刷新模型并替换写死清单", async () => {
+    const settings = installSettings([OPENCODE_PROFILE], "p-opencode");
+    settings.discoverModels.mockResolvedValue({
+      ok: true,
+      models: ["deepseek-v4-pro", "kimi-k3.1-pro"],
+    });
+    const host = await renderPanel();
+    const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
+    if (!refresh) throw new Error("OpenCode refresh button not found");
+    await act(async () => { refresh.click(); });
+    expect(settings.discoverModels).toHaveBeenCalledWith({
+      provider: "OpenCode Go",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      apiKey: "oc_test",
+      explicitTransport: "openai",
+    });
+    expect(listItems(host).map(rowText)).toEqual(["deepseek-v4-pro", "kimi-k3.1-pro"]);
+    expect(listItems(host)[0].classList.contains("is-selected")).toBe(true);
   });
 
   it("新建档案预填：清单 = preset mainModels 去重、默认模型居首", async () => {

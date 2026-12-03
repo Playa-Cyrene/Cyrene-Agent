@@ -34,6 +34,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
       ...defaults,
       ...PRESENTATION[entry.capability.id],
       mainModels: [...getBuiltinModels(entry.capability.id, "chat")],
+      ...(entry.capability.id === "opencode-go" ? { modelDiscovery: "openai" as const } : {}),
       ...(visionModels.length ? { visionModels: [...visionModels] } : {}),
     };
   }),

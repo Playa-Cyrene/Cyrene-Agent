@@ -281,14 +281,14 @@
 
 预设协议：openai；预填地址：https://opencode.ai/inference/go/openai/v1。
 
-运行默认：openai / https://opencode.ai/inference/go/openai/v1 / kimi-k3。
+运行默认：openai / https://opencode.ai/inference/go/openai/v1 / deepseek-v4.1-flash。
 
 工具支持：厂商级声明 支持，未逐型号核验。视觉推荐仅表示目录推荐用途，未逐型号核验。
 
 | 型号 | 界面推荐 | 推理（预设协议） | 采样（预设协议） | 结构化输出（官方端点） | 证据与限制 |
 | --- | --- | --- | --- | --- | --- |
-| kimi-k3 | 主模型 / 视觉 | 思考档位；档位 max；不可关闭；默认 max | 未知（无采样白名单） | openai：JSON Schema；等级 A<br>anthropic：未知（提示词 JSON 回退）<br>responses：未知（提示词 JSON 回退） | 推理：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>输出 openai：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>未知 sampling / openai：现有采样白名单未覆盖该型号。 |
 | deepseek-v4.1-flash | 主模型 / 视觉 | 思考档位；档位 low / high / max；不可关闭；默认 high | 未知（无采样白名单） | openai：JSON Schema；等级 A<br>anthropic：未知（提示词 JSON 回退）<br>responses：未知（提示词 JSON 回退） | 推理：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>输出 openai：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>需在 Go 工作区隐私设置中将 Regions 设为 Global 后使用。<br>未知 sampling / openai：现有采样白名单未覆盖该型号。 |
+| kimi-k3 | 主模型 / 视觉 | 思考档位；档位 max；不可关闭；默认 max | 未知（无采样白名单） | openai：JSON Schema；等级 A<br>anthropic：未知（提示词 JSON 回退）<br>responses：未知（提示词 JSON 回退） | 推理：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>输出 openai：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>未知 sampling / openai：现有采样白名单未覆盖该型号。 |
 | deepseek-v4-pro | 主模型 | 思考档位；档位 high / max；不可关闭；默认 high | 未知（无采样白名单） | openai：JSON Schema；等级 A<br>anthropic：未知（提示词 JSON 回退）<br>responses：未知（提示词 JSON 回退） | 推理：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>输出 openai：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>需在 Go 工作区隐私设置中将 Regions 设为 Global 后使用。<br>未知 sampling / openai：现有采样白名单未覆盖该型号。 |
 | glm-5.3 | 主模型 | 思考档位；档位 low / high / max；不可关闭；默认 high | 未知（无采样白名单） | openai：JSON Schema；等级 A<br>anthropic：未知（提示词 JSON 回退）<br>responses：未知（提示词 JSON 回退） | 推理：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>输出 openai：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>未知 sampling / openai：现有采样白名单未覆盖该型号。 |
 | grok-4.7 | 主模型 / 视觉 | 思考档位；档位 low / medium / high / xhigh；不可关闭；默认 high | 未知（无采样白名单） | openai：JSON Schema；等级 A<br>anthropic：未知（提示词 JSON 回退）<br>responses：未知（提示词 JSON 回退） | 推理：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>输出 openai：官方资料 [链接](<https://opencode.ai/inference/go/v1/models>)；核验 2026-12-03；协议 openai<br>未知 sampling / openai：现有采样白名单未覆盖该型号。 |

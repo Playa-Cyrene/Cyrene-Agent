@@ -52,7 +52,7 @@ export const OPENCODE_GO_REGISTRY = defineVendor({
     transport: "openai",
     baseUrl: "https://opencode.ai/inference/go/openai/v1",
     authStyle: "bearer",
-    defaultModel: "kimi-k3",
+    defaultModel: "deepseek-v4.1-flash",
     supportsTools: true,
     supportsThinking: true,
     thinkingField: "reasoning_content",
@@ -72,12 +72,13 @@ export const OPENCODE_GO_REGISTRY = defineVendor({
   presetDefaults: {
     baseUrl: "https://opencode.ai/inference/go/openai/v1",
     transport: "openai",
-    defaultVisionModel: "kimi-k3",
+    defaultVisionModel: "deepseek-v4.1-flash",
   },
   // /v1/models 当前全部 29 个 type=chat 型号；首项与运行时默认保持一致。
+  // 默认选用价格较低且支持视觉/工具/结构化输出的 DeepSeek V4.1 Flash。
   models: [
-    catalogItem("kimi-k3", true, true),
     catalogItem("deepseek-v4.1-flash", true, true, true, GLOBAL_REGION_NOTE),
+    catalogItem("kimi-k3", true, true),
     catalogItem("deepseek-v4-pro", false, true, true, GLOBAL_REGION_NOTE),
     catalogItem("glm-5.3", false, true),
     catalogItem("grok-4.7", true, true),

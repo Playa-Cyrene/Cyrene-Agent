@@ -13,6 +13,7 @@ import type { RuntimeStateService } from "../orchestrator/runtime-state-service"
 import { initReranker, getRerankerInstallStatus, resetReranker } from "../rag/reranker";
 import { switchEmbeddingModel } from "../rag";
 import { testVendorConnection } from "../orchestrator/vendors/test-connection";
+import { discoverOpenCodeGoModels } from "../orchestrator/vendors/model-discovery";
 import { getAdapterForConfig } from "../orchestrator/vendors";
 import type { VendorConfig } from "../orchestrator/vendors";
 import { normalizeModelSettings, getPublicModelConfig, listSavedModelProfiles, saveModelProfile, setDefaultModelProfile, saveModelSettings } from "./model-settings";
@@ -211,6 +212,9 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): void {
   });
 
   ipc.handle(IPC.SETTINGS_TEST_CONNECTION, async (_event, cfg: VendorConfig) => testVendorConnection(cfg));
+  ipc.handle(IPC.SETTINGS_DISCOVER_MODELS, async (_event, cfg: {
+    provider: string; baseUrl: string; apiKey: string; explicitTransport?: VendorConfig["explicitTransport"];
+  }) => discoverOpenCodeGoModels(cfg));
   ipc.handle(IPC.SETTINGS_PREVIEW_REASONING, (_event, cfg: VendorConfig) => {
     const request = getAdapterForConfig(cfg).buildRequest({
       model: cfg.model,
