@@ -42,6 +42,12 @@ describe("OpenCode Go provider model discovery", () => {
     expect(JSON.stringify(result)).not.toContain("secret-key");
   });
 
+  it("rejects malformed IPC payloads before reading string methods", async () => {
+    await expect(discoverOpenCodeGoModels({
+      provider: "OpenCode Go", baseUrl: "https://opencode.ai/inference/go/openai/v1", apiKey: 42,
+    })).resolves.toEqual({ ok: false, error: "invalid_request" });
+  });
+
   it("rejects non-OpenCode endpoints and unsuccessful responses", async () => {
     await expect(discoverOpenCodeGoModels({
       provider: "Custom", baseUrl: "https://example.com/v1", apiKey: "secret",

@@ -10,7 +10,7 @@ export interface ModelDiscoveryRequest {
 
 export type ModelDiscoveryResult =
   | { ok: true; models: string[] }
-  | { ok: false; error: "unsupported" | "network" | "invalid_response" | "empty_model_list" | `HTTP_${number}` };
+  | { ok: false; error: "invalid_request" | "unsupported" | "network" | "invalid_response" | "empty_model_list" | `HTTP_${number}` };
 
 interface OpenCodeGoModelEntry {
   id?: unknown;
@@ -59,9 +59,17 @@ function discoveryUrl(baseUrl: string): URL | null {
 }
 
 export async function discoverOpenCodeGoModels(
-  request: ModelDiscoveryRequest,
+  input: unknown,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ModelDiscoveryResult> {
+  if (!input || typeof input !== "object") return { ok: false, error: "invalid_request" };
+  const request = input as Partial<ModelDiscoveryRequest>;
+  if (typeof request.provider !== "string"
+    || typeof request.baseUrl !== "string"
+    || typeof request.apiKey !== "string"
+    || (request.explicitTransport !== undefined && typeof request.explicitTransport !== "string")) {
+    return { ok: false, error: "invalid_request" };
+  }
   const transport = request.explicitTransport ?? "openai";
   if (transport !== "openai") return { ok: false, error: "unsupported" };
   const url = discoveryUrl(request.baseUrl);

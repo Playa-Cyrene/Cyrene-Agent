@@ -254,6 +254,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
   const [newModel, setNewModel] = useState("");
   const [refreshingModels, setRefreshingModels] = useState(false);
   const refreshEpoch = useRef(0);
+  const currentApiKeyRef = useRef("");
   const [modelOptionModalOpen, setModelOptionModalOpen] = useState(false);
   const [editingModelId, setEditingModelId] = useState<string>();
   const [modelOptionModelId, setModelOptionModelId] = useState("");
@@ -291,6 +292,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
   const preset = useMemo(() => findPreset(provider), [provider]);
   const customMode = getCustomEndpointMode(provider);
   const discoveryPreset = isOpenCodeGoEndpoint(baseUrl.trim()) ? findPreset("OpenCode Go") : preset;
+  currentApiKeyRef.current = currentApiKey();
   const canRefreshModels = transport === "openai"
     && (preset.modelDiscovery === "openai" || isOpenCodeGoEndpoint(baseUrl.trim()));
   const endpointPreview = baseUrl.trim() ? resolveApiEndpoint(baseUrl, transport).url : "";
@@ -315,7 +317,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
   useEffect(() => {
     refreshEpoch.current += 1;
     setRefreshingModels(false);
-  }, [activeId, provider, baseUrl, transport]);
+  }, [activeId, provider, baseUrl, transport, apiKey]);
 
   useEffect(() => {
     const panel = searchTarget && searchTargetPanels[searchTarget.id];
@@ -606,21 +608,22 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
   async function refreshProviderModels() {
     if (!canRefreshModels || !window.settings?.discoverModels) return;
     const epoch = ++refreshEpoch.current;
-    const requested = { activeId, provider, baseUrl: baseUrl.trim(), transport };
+    const requested = { activeId, provider, baseUrl: baseUrl.trim(), transport, apiKey: currentApiKey() };
     setRefreshingModels(true);
     setStatus({ kind: "info", text: t("settingsPage.modelSettings.modelListRefreshing") });
     try {
       const result = await window.settings.discoverModels({
         provider: requested.provider,
         baseUrl: requested.baseUrl,
-        apiKey: currentApiKey(),
+        apiKey: requested.apiKey,
         explicitTransport: requested.transport,
       });
       if (epoch !== refreshEpoch.current
         || activeId !== requested.activeId
         || provider !== requested.provider
         || baseUrl.trim() !== requested.baseUrl
-        || transport !== requested.transport) return;
+        || transport !== requested.transport
+        || currentApiKeyRef.current !== requested.apiKey) return;
       if (!result.ok) {
         setStatus({
           kind: "error",

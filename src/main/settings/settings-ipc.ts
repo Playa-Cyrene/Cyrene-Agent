@@ -212,9 +212,7 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): void {
   });
 
   ipc.handle(IPC.SETTINGS_TEST_CONNECTION, async (_event, cfg: VendorConfig) => testVendorConnection(cfg));
-  ipc.handle(IPC.SETTINGS_DISCOVER_MODELS, async (_event, cfg: {
-    provider: string; baseUrl: string; apiKey: string; explicitTransport?: VendorConfig["explicitTransport"];
-  }) => discoverOpenCodeGoModels(cfg));
+  ipc.handle(IPC.SETTINGS_DISCOVER_MODELS, async (_event, cfg: unknown) => discoverOpenCodeGoModels(cfg));
   ipc.handle(IPC.SETTINGS_PREVIEW_REASONING, (_event, cfg: VendorConfig) => {
     const request = getAdapterForConfig(cfg).buildRequest({
       model: cfg.model,

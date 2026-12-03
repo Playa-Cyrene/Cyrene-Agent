@@ -433,6 +433,24 @@ describe("模型清单编辑组件", () => {
     expect(listItems(host).map(rowText)).toEqual(["glm-x"]);
   });
 
+  it("刷新期间修改 API Key 会丢弃旧请求结果", async () => {
+    let finishRefresh!: (value: { ok: true; models: string[] }) => void;
+    const settings = installSettings([OPENCODE_PROFILE], "p-opencode");
+    settings.discoverModels.mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve as typeof finishRefresh; }));
+    const host = await renderPanel();
+    const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
+    const keyInput = Array.from(host.querySelectorAll<HTMLInputElement>("input[type='password']"))[0];
+    if (!refresh || !keyInput) throw new Error("refresh controls not found");
+    await act(async () => { refresh.click(); });
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      setValue?.call(keyInput, "oc_changed");
+      keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { finishRefresh({ ok: true, models: ["late-model"] }); });
+    expect(listItems(host).map(rowText)).toEqual(["deepseek-v4.1-flash", "kimi-k3"]);
+  });
+
   it("新建档案预填：清单 = preset mainModels 去重、默认模型居首", async () => {
     const settings = installSettings([MULTI_PROFILE], "p-multi");
     const host = await renderPanel();
