@@ -136,6 +136,15 @@ interface SettingsWindowApi {
     reasoning?: import("../shared/reasoning").ReasoningPreference;
     manualReasoning?: import("../shared/manual-reasoning").ManualReasoningConfig;
   }) => Promise<{ ok: boolean; latency?: number; sample?: string; error?: string }>;
+  discoverModels: (config: {
+    provider: string;
+    baseUrl: string;
+    apiKey: string;
+    explicitTransport?: import("../shared/api-endpoint").ApiTransport;
+  }) => Promise<
+    | { ok: true; models: string[] }
+    | { ok: false; error: string }
+  >;
   previewReasoning: (config: {
     provider: string;
     baseUrl: string;

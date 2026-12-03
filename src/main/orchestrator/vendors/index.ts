@@ -3,7 +3,7 @@
 import { OpenAICompatAdapter } from "./openai-adapter";
 import { AnthropicAdapter } from "./anthropic-adapter";
 import { ResponsesAdapter } from "./responses-adapter";
-import { getCapability, getCapabilityOrOpenAI, PROVIDER_CAPABILITIES } from "./capabilities";
+import { getCapability, getCapabilityForEndpoint, getCapabilityOrOpenAI, PROVIDER_CAPABILITIES } from "./capabilities";
 import { resolveTransport } from "./transport-detector";
 import { resolveApiEndpoint } from "../../../shared/api-endpoint";
 import type {
@@ -17,7 +17,7 @@ export type {
   ProviderCapability, StreamChunk, StreamEvent, TestConnectionResult, ToolCall, ToolExecutionResult,
   StructuredOutputRequest, ToolSpec, Transport, VendorConfig,
 };
-export { getCapability, getCapabilityOrOpenAI, PROVIDER_CAPABILITIES };
+export { getCapability, getCapabilityForEndpoint, getCapabilityOrOpenAI, PROVIDER_CAPABILITIES };
 export { resolveTransport } from "./transport-detector";
 export { CyreneStreamAccumulator } from "./sdk-stream/accumulator";
 export { streamChatWithSdk } from "./sdk-stream/runtime";
@@ -42,7 +42,8 @@ export function getAdapter(provider: string): ChatVendorAdapter {
 
 /**
  * 按运行时配置取适配器实例。协议由用户显式选择；旧配置才回退厂商默认。
- * cache key 用 `${provider}::${transport}`，避免显式切 transport 后命中旧实例。
+ * cache key 同时包含 provider、transport 与解析后的 capability，避免自定义 URL
+ * 与内置/其他兼容端点共享错误实例。
  */
 export function getAdapterForConfig(cfg: VendorConfig): ChatVendorAdapter {
   const transport = resolveTransport({
@@ -50,10 +51,11 @@ export function getAdapterForConfig(cfg: VendorConfig): ChatVendorAdapter {
     explicitTransport: cfg.explicitTransport,
     provider: cfg.provider,
   });
-  const cacheKey = `${cfg.provider}::${transport}`;
+  // 旧自定义档案通常仍叫“自定义供应商”；官方 Go URL 才是可靠的能力标识。
+  const cap = getCapabilityForEndpoint(cfg.provider, cfg.baseUrl, transport);
+  const cacheKey = `${cfg.provider}::${transport}::${cap.id}`;
   const existing = cache.get(cacheKey);
   if (existing) return existing;
-  const cap = getCapabilityOrOpenAI(cfg.provider);
   const adapter: ChatVendorAdapter =
     transport === "anthropic"
       ? new AnthropicAdapter(cap.id, cap)

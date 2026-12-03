@@ -23,7 +23,7 @@ describe("provider preset transport endpoints", () => {
 
   it("keeps provider display order and custom entries independent of new candidates", () => {
     expect(MODEL_PRESETS.map(({ providerId }) => providerId)).toEqual([
-      "minimax", "deepseek", "doubao", "glm", "kimi", "qwen", "chatgpt", "claude", "mimo", "grok", "gemini", "custom-cloud", "custom-local",
+      "minimax", "deepseek", "doubao", "glm", "kimi", "qwen", "chatgpt", "claude", "mimo", "grok", "gemini", "opencode-go", "custom-cloud", "custom-local",
     ]);
     expect(MODEL_PRESETS.slice(-2).map(({ mainModels }) => mainModels)).toEqual([[], []]);
   });
@@ -43,5 +43,15 @@ describe("provider preset transport endpoints", () => {
     expect(presetTransportUrl(minimax!, "responses")).toBe("https://api.minimax.cn/v1");
     expect(presetTransportUrl(minimax!, "anthropic")).toBe("https://api.minimaxi.com/anthropic");
     expect(presetTransportUrl(minimax!, "openai")).toBe("https://api.minimaxi.com/v1");
+  });
+
+  it("prefills OpenCode Go's OpenAI-compatible endpoint without unsupported free models", () => {
+    const opencode = MODEL_PRESETS.find((preset) => preset.providerId === "opencode-go")!;
+    expect(opencode.providerName).toBe("OpenCode Go");
+    expect(opencode.baseUrl).toBe("https://opencode.ai/inference/go/openai/v1");
+    expect(opencode.mainModels).toEqual(["deepseek-v4.1-flash"]);
+    expect(opencode.modelDiscovery).toBe("openai");
+    expect(opencode.visionModels).toContain("deepseek-v4.1-flash");
+    expect(opencode.defaultVisionModel).toBe("deepseek-v4.1-flash");
   });
 });

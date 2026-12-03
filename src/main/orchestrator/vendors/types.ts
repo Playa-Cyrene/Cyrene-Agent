@@ -146,6 +146,8 @@ export type StructuredOutputRequest =
 export interface ChatRequest {
   model: string;
   messages: ChatMessage[];
+  /** Stable conversation identity for providers that route by session. */
+  sessionId?: string;
   tools?: ToolSpec[];
   /** Runtime semantic intent; the active Adapter maps it to named/required/any/auto/omitted wire syntax. */
   toolChoiceIntent?: { mode: "must_call"; toolName: string };
