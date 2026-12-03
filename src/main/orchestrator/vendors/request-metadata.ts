@@ -1,20 +1,12 @@
 import { createHash } from "node:crypto";
 import type { ProviderCapability } from "./types";
+import { isOpenCodeGoEndpoint } from "../../../shared/opencode-go";
+
+export { isOpenCodeGoEndpoint } from "../../../shared/opencode-go";
 
 const OPENCODE_GO_USER_AGENT = "Cyrene-Agent";
 const OPENCODE_GO_SESSION_HEADER = "x-opencode-session";
 const OPENCODE_GO_SESSION_PREFIX = "ses_";
-
-export function isOpenCodeGoEndpoint(baseUrl?: string): boolean {
-  if (!baseUrl) return false;
-  try {
-    const url = new URL(baseUrl);
-    return url.hostname.toLowerCase() === "opencode.ai"
-      && (url.pathname === "/inference/go" || url.pathname.startsWith("/inference/go/"));
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Build optional identity headers declared by a provider.

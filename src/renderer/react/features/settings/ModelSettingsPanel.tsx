@@ -51,6 +51,7 @@ import type { TimeoutSettings } from "../../../../shared/timeout-types";
 import { DEFAULT_TIMEOUT_SETTINGS } from "../../../../shared/timeout-types";
 import { CUSTOM_ENDPOINT_PROVIDERS, getCustomEndpointMode, type CustomEndpointMode } from "../../../settings/custom-endpoint-state";
 import { MODEL_PRESETS, presetTransportUrl } from "../../../settings/api/presets";
+import { isOpenCodeGoEndpoint } from "../../../../shared/opencode-go";
 import type { ModelPreset } from "../../../settings/shared/types";
 import { useTranslation } from "../../i18n";
 import { SettingsInput, SettingsPasswordInput, SettingsSwitch } from "../../components/ui/SettingsControls";
@@ -288,6 +289,8 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
 
   const preset = useMemo(() => findPreset(provider), [provider]);
   const customMode = getCustomEndpointMode(provider);
+  const canRefreshModels = transport === "openai"
+    && (preset.modelDiscovery === "openai" || isOpenCodeGoEndpoint(baseUrl.trim()));
   const endpointPreview = baseUrl.trim() ? resolveApiEndpoint(baseUrl, transport).url : "";
   const currentDraftSignature = modelProfileDraftSignature({
     provider,
@@ -590,7 +593,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
   }
 
   async function refreshProviderModels() {
-    if (!preset.modelDiscovery || !window.settings?.discoverModels) return;
+    if (!canRefreshModels || !window.settings?.discoverModels) return;
     setRefreshingModels(true);
     setStatus({ kind: "info", text: t("settingsPage.modelSettings.modelListRefreshing") });
     try {
@@ -1007,7 +1010,7 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
                 <div className="cy-model-field">
                   <span data-settings-search-id="settingsPage.modelSettings.modelList">{t("settingsPage.modelSettings.modelList")}</span>
                   <div className="cy-model-list-editor">
-                    {preset.modelDiscovery === "openai" && transport === "openai" && (
+                    {canRefreshModels && (
                       <div className="cy-model-list-refresh">
                         <Button
                           type="text"

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelSettingsPanel } from "./ModelSettingsPanel";
 import { MODEL_PRESETS } from "../../../settings/api/presets";
 import { locateSettingsSearchTarget } from "./settings-search-navigation";
+import { CUSTOM_ENDPOINT_PROVIDERS } from "../../../../shared/custom-endpoint-state";
 
 // 图标库带浏览器专用资源，jsdom 里统一替换为空组件
 vi.mock("@lobehub/icons", () => {
@@ -53,6 +54,17 @@ const OPENCODE_PROFILE = {
   baseUrl: "https://opencode.ai/inference/go/openai/v1",
   model: "deepseek-v4.1-flash",
   models: ["deepseek-v4.1-flash", "kimi-k3"],
+  apiKey: "oc_test",
+  explicitTransport: "openai" as const,
+};
+
+const CUSTOM_OPENCODE_PROFILE = {
+  id: "p-custom-opencode",
+  provider: CUSTOM_ENDPOINT_PROVIDERS.cloud,
+  displayName: "自定义 OpenCode",
+  baseUrl: "https://opencode.ai/inference/go/openai/v1",
+  model: "deepseek-v4.1-flash",
+  models: ["deepseek-v4.1-flash"],
   apiKey: "oc_test",
   explicitTransport: "openai" as const,
 };
@@ -378,6 +390,23 @@ describe("模型清单编辑组件", () => {
       "deepseek-v4-pro": { multimodal: false },
       "kimi-k3.1-pro": { multimodal: true },
     });
+  });
+
+  it("旧自定义供应商指向 OpenCode Go URL 时也可以刷新提供商模型", async () => {
+    const settings = installSettings([CUSTOM_OPENCODE_PROFILE], "p-custom-opencode");
+    settings.discoverModels.mockResolvedValue({
+      ok: true,
+      models: ["deepseek-v4-pro", "hy4-flash"],
+    });
+    const host = await renderPanel();
+    const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
+    if (!refresh) throw new Error("custom OpenCode refresh button not found");
+    await act(async () => { refresh.click(); });
+    expect(settings.discoverModels).toHaveBeenCalledWith(expect.objectContaining({
+      provider: CUSTOM_ENDPOINT_PROVIDERS.cloud,
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    }));
+    expect(listItems(host).map(rowText)).toEqual(["deepseek-v4-pro", "hy4-flash"]);
   });
 
   it("新建档案预填：清单 = preset mainModels 去重、默认模型居首", async () => {
