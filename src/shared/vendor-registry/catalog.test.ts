@@ -91,9 +91,11 @@ describe("内置静态型号目录", () => {
     expect(getBuiltinModels("opencode-go", "chat")).toContain("gpt-6-luna");
     expect(getBuiltinModels("opencode-go", "chat")).not.toContain("iceman-contributor-free");
     expect(getBuiltinModels("opencode-go", "chat")).not.toContain("beam-free");
+    expect(getBuiltinModels("opencode-go", "chat")).not.toContain("beam-contributor");
     expect(getBuiltinModels("opencode-go", "chat")).toContain("kimi-k3.1-pro");
     expect(getBuiltinModels("opencode-go", "vision")).toContain("deepseek-v4.1-flash");
     expect(OPENCODE_GO_REGISTRY.models.find((item) => item.model === "iceman-contributor-free")?.recommendedFor).toEqual([]);
+    expect(OPENCODE_GO_REGISTRY.models.find((item) => item.model === "beam-contributor")?.recommendedFor).toEqual([]);
     expect(OPENCODE_GO_REGISTRY.capability.defaultModel).toBe("kimi-k3");
     const supportsStructuredOutput = (model: string) => OPENCODE_GO_REGISTRY.structuredOutputRules
       .some((rule) => rule.transport === "openai" && rule.modelPattern.test(model));

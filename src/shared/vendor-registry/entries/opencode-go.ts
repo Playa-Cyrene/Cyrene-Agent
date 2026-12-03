@@ -8,7 +8,7 @@ const MODEL_LIST_EVIDENCE: RuleMetadata = {
   evidence: {
     kind: "official",
     url: "https://opencode.ai/inference/go/v1/models",
-    checkedAt: "2026-12-01",
+    checkedAt: "2026-12-03",
     transports: ["openai"],
   },
 };
@@ -42,7 +42,7 @@ function catalogItem(model: string, vision: boolean, structuredOutput: boolean, 
   };
 }
 
-const STRUCTURED_OUTPUT_MODEL = /^(?:deepseek-v4\.1-flash|deepseek-v4-pro|glm-5\.3(?:-flash)?|grok-4\.7|muse-spark-1\.[23]-contributor|gpt-[56](?:\.6)?-luna|claude-haiku-5-5|kimi-k3(?:\.1-pro)?|beam-free|qwen3\.8-(?:max|flash)|gemini-4-argon|qwen4-max|hy4-flash)$/i;
+const STRUCTURED_OUTPUT_MODEL = /^(?:deepseek-v4\.1-flash|deepseek-v4-pro|glm-5\.3(?:-flash)?|grok-4\.7|muse-spark-1\.[23]-contributor|gpt-[56](?:\.6)?-luna|claude-haiku-5-5|kimi-k3(?:\.1-pro)?|beam-contributor|qwen3\.8-(?:max|flash)|gemini-4-argon|qwen4-max|hy4-flash)$/i;
 
 export const OPENCODE_GO_REGISTRY = defineVendor({
   capability: {
@@ -94,7 +94,7 @@ export const OPENCODE_GO_REGISTRY = defineVendor({
     catalogItem("minimax-m3", true, false),
     catalogItem("minimax-m3.1-flash", true, false),
     catalogItem("step-5", true, false),
-    catalogItem("beam-free", false, true, false),
+    catalogItem("beam-contributor", false, true, false),
     catalogItem("qwen3.8-max", true, true),
     catalogItem("qwen3.8-flash", true, true),
     catalogItem("qwen3.7-plus", true, false),
@@ -145,7 +145,7 @@ export const OPENCODE_GO_REGISTRY = defineVendor({
       requestStyle: "openai-effort",
       supportsDisable: true,
     } },
-    { modelPattern: /^(?:claude-haiku-5-5|beam-free|minimax-m3\.1-flash)$/i, metadata: MODEL_LIST_EVIDENCE, capability: {
+    { modelPattern: /^(?:claude-haiku-5-5|beam-contributor|minimax-m3\.1-flash)$/i, metadata: MODEL_LIST_EVIDENCE, capability: {
       control: "effort",
       supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
       defaultEffort: "high",

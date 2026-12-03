@@ -55,6 +55,7 @@ describe("provider preset transport endpoints", () => {
     expect(opencode.mainModels).toContain("kimi-k3.1-pro");
     expect(opencode.mainModels).not.toContain("iceman-contributor-free");
     expect(opencode.mainModels).not.toContain("beam-free");
+    expect(opencode.mainModels).not.toContain("beam-contributor");
     expect(opencode.visionModels).toContain("deepseek-v4.1-flash");
     expect(opencode.defaultVisionModel).toBe("kimi-k3");
   });
