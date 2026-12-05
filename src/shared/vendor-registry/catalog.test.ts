@@ -7,7 +7,7 @@ import { MINIMAX_REGISTRY } from "./entries/minimax";
 describe("内置静态型号目录", () => {
   it("保持推荐顺序，并保留运行默认与候选首项的区别", () => {
     expect(getBuiltinModels("minimax", "chat")).toEqual([
-      "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5",
+      "MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5",
     ]);
     expect(MINIMAX_REGISTRY.capability.defaultModel).toBe("MiniMax-M3");
     expect(MINIMAX_REGISTRY.capability.baseUrl).toBe("https://api.minimaxi.com/anthropic");
@@ -21,6 +21,8 @@ describe("内置静态型号目录", () => {
   it("官方核验只记在正式型号上，预览版名称在兼容清单里仍标为历史未核验", () => {
     const rows = renderAdaptedModelsMarkdown([MINIMAX_REGISTRY]).split("\n");
     const row = (model: string) => rows.find((line) => line.startsWith(`| ${model} |`)) ?? "";
+    expect(row("MiniMax-M4")).toContain("platform.minimax.io/docs/guides/text-generation");
+    expect(row("MiniMax-M4")).not.toContain("历史未核验");
     expect(row("MiniMax-M3.1-Flash")).toContain("platform.minimax.io/docs/guides/text-generation");
     expect(row("MiniMax-M3.1-Flash")).not.toContain("历史未核验");
     expect(row("MiniMax-M3.1-Flash-Preview")).toContain("历史未核验");

@@ -31,6 +31,14 @@ export const MINIMAX_REGISTRY = defineVendor({
   },
   models: [
     {
+      model: "MiniMax-M4",
+      recommendedFor: ["chat"],
+      unknownCapabilities: [
+        { feature: "sampling", transport: "anthropic", note: "现有采样白名单未覆盖该型号。" },
+        { feature: "structuredOutput", transport: "anthropic", note: "预设协议没有专用结构化输出规则，保留提示词 JSON 回退。" },
+      ],
+    },
+    {
       model: "MiniMax-M3.1-Flash",
       recommendedFor: ["chat"],
       unknownCapabilities: [
@@ -100,6 +108,26 @@ export const MINIMAX_REGISTRY = defineVendor({
   ],
   reasoningRules: [
     // ── minimax（稀宇科技）──
+    // M4（2026-12-03 发布，按量 API / M Plan / MiniMax Code 可用）：2.74T 参数旗舰，1M 上下文 + 原生多模态。
+    // 推理契约与 M3.1-Flash 相同：effort 五档 low/medium/high/xhigh/max，官方缺省 max；思考不能关闭
+    // （发送 thinking disabled 或 effort none 返回 400 "requires adaptive thinking"）→ supportsDisable=false，
+    // 产品默认同样压到 high。只按正式型号名精确匹配。
+    { modelPattern: /^MiniMax-M4$/i, modelInferencePattern: /^MiniMax-M4$/i, metadata: {
+      status: "supported",
+      evidence: {
+        kind: "official",
+        url: "https://platform.minimax.io/docs/guides/text-generation",
+        checkedAt: "2026-12-05",
+        transports: ["anthropic"],
+      },
+    }, capability: {
+      control: "toggle-effort",
+      supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      defaultEffort: "high",
+      requestStyle: "anthropic-adaptive",
+      supportsDisable: false,
+      autoEffort: "high",
+    } },
     // M3.1-Flash（2026-10-19 正式发布，按量 API 可用；此前 2026-09-27 的 -Preview 仅 Token Plan / MiniMax Code）：
     // 1M 上下文 + 原生多模态。effort 五档 low/medium/high/xhigh/max；思考不能关闭
     // （发送 thinking disabled 或 effort none 返回 400）→ supportsDisable=false。
