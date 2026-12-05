@@ -531,7 +531,7 @@ describe("G4 cfg.reasoning 改动 → JSON body 改动（契约：adapter 必须
     expect((bodyOff.thinking as Record<string, unknown>).type).toBe("disabled");
   });
 
-  test("MiniMax-M3.1-Flash 思考不可关闭：off 也不发 disabled，档位按选择发送", () => {
+  test.each(["MiniMax-M4", "MiniMax-M3.1-Flash"])("%s 思考不可关闭：off 也不发 disabled，档位按选择发送", (model) => {
     const miniMaxCap: ProviderCapability = {
       id: "minimax",
       displayName: "MiniMax（稀宇科技）",
@@ -547,7 +547,6 @@ describe("G4 cfg.reasoning 改动 → JSON body 改动（契约：adapter 必须
       visionBaseUrl: "https://api.minimaxi.com/v1",
     };
     const adapter = new AnthropicAdapter("minimax", miniMaxCap);
-    const model = "MiniMax-M3.1-Flash";
     // 官方：发送 thinking disabled 或 effort none 返回 400
     const bodyOf = (reasoning: ReasoningPreference) => JSON.parse(adapter.buildRequest(
       { model, messages: [{ role: "user" as const, content: "hi" }], maxTokens: 100 },
