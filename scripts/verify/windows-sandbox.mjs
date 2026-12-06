@@ -102,7 +102,7 @@ try {
   await srt.SandboxManager.initialize({
     network: { allowedDomains: [], deniedDomains: [] },
     filesystem: { denyRead: [], allowRead: [], allowWrite: [allowedRoot], denyWrite: [] },
-    windows: { srtWin },
+    windows: { srtWin: { path: srt.VENDORED_SRT_WIN_EXE } },
   });
   managerInitialized = true;
 
