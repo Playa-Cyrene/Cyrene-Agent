@@ -263,12 +263,14 @@ export class QqModuleManager {
       void Promise.resolve(result).catch(() => {}).finally(() => { gen.noticesPending--; });
     } catch { gen.noticesPending--; ack("unsupported"); }
   }
-  private async releaseInboundMedia(gen: Generation, connectionEpoch: number, mediaIds: Iterable<string>): Promise<void> {
+  private async releaseInboundMedia(gen: Generation, connectionEpoch: number, mediaIds: Iterable<string>): Promise<boolean> {
     // Releasing opaque handles needs no broker, local file access or active lease.
     // Each RPC keeps the bounded control timeout; disconnect also revokes handles.
-    await Promise.all([...mediaIds].map(async (mediaId) => {
-      try { await gen.runtime.request("mediaRelease", { connectionEpoch, mediaId }); } catch { /* best effort on a closed/unresponsive module */ }
+    const results = await Promise.all([...mediaIds].map(async (mediaId) => {
+      try { await gen.runtime.request("mediaRelease", { connectionEpoch, mediaId }); return true; }
+      catch { return false; /* best effort on a closed/unresponsive module */ }
     }));
+    return results.every(Boolean);
   }
   private acceptInbound(gen: Generation, message: QqInboundMessageV1, deliveryId?: string): void {
     let acknowledged = false;
@@ -296,7 +298,7 @@ export class QqModuleManager {
       if (!message.attachments?.length || gen.seen.has(message.eventId)) { ack(rejection); return; }
       const outcome = rejection;
       const cleanup = this.releaseInboundMedia(gen, message.connectionEpoch, new Set(message.attachments.map((media) => media.mediaId)))
-        .then(() => ack(outcome));
+        .then(released => { if (released || deliveryId === undefined) ack(outcome); });
       gen.turns.add(cleanup);
       void cleanup.finally(() => gen.turns.delete(cleanup));
       return;
@@ -330,6 +332,7 @@ export class QqModuleManager {
     const turn = this.context.run(lease, async () => {
       const attachments = [];
       const unclaimed = new Set((message.attachments ?? []).map((media) => media.mediaId));
+      const unconfirmed = new Set(unclaimed);
       let dispatched = false;
       try {
         for (const media of message.attachments ?? []) {
@@ -337,12 +340,13 @@ export class QqModuleManager {
             check();
             // From this point the broker releases the handle on success/failure.
             unclaimed.delete(media.mediaId);
-            attachments.push(await this.options.mediaBroker!.download({ runtime: gen.runtime, connectionEpoch: message.connectionEpoch, signal: gen.mediaAbort.signal, assertAuthorized: check }, message.eventId, media));
+            attachments.push(await this.options.mediaBroker!.download({ runtime: gen.runtime, connectionEpoch: message.connectionEpoch, signal: gen.mediaAbort.signal, assertAuthorized: check,
+              onReleased: mediaId => { unconfirmed.delete(mediaId); } }, message.eventId, media));
           }
           catch { incoming.text += `${incoming.text ? "\n" : ""}[附件加载失败]`; }
         }
         check(); if (attachments.length) incoming.attachments = attachments;
-        if (message.attachments?.length) ack("accepted");
+        if (message.attachments?.length && (deliveryId === undefined || unconfirmed.size === 0)) ack("accepted");
         dispatched = true;
         prepared();
         return await handler(incoming);
@@ -351,9 +355,9 @@ export class QqModuleManager {
           const released = this.releaseInboundMedia(gen, message.connectionEpoch, unclaimed);
           try { await Promise.all(attachments.map((attachment) => this.options.mediaBroker!.discard(attachment))); }
           finally { prepared(); }
-          // Remote handles are best effort; no local work remains in this turn.
-          await released;
-          ack("stale-instance");
+          // Do not settle 1.1 delivery pressure as if unconfirmed handles were freed.
+          if (await released) for (const mediaId of unclaimed) unconfirmed.delete(mediaId);
+          if (deliveryId === undefined || unconfirmed.size === 0) ack("stale-instance");
         }
       }
     }).catch(() => {}).finally(() => { lease.active = false; });

@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { QqModuleManager } from "./manager";
 import { QqModuleRuntime } from "./runtime";
+import { QqMediaBroker } from "./media-broker";
 import { FakeTransport, configuration, inbound } from "../../../scripts/verify/qq-module/fixtures";
 import { QQ_RUNTIME_API_SUPPORT, QQ_CONTRACT_LIMITS, type QqDriverDelivery, type QqInvokeRequest, type QqRequest } from "../../shared/qq-module";
 
@@ -217,6 +221,50 @@ describe("QQ API 1.1 negotiated host runtime", () => {
     event(message("m1")); event(notice("n1"));
     expect(acks(peer)).toHaveLength(2);
   });
+  it.each([true, false])("settles a rejected attachment delivery only after confirmed cleanup (%s)", async confirmed => {
+    const onMessage = vi.fn(async () => null);
+    const { manager, peer, event } = setup({ requestTimeoutMs: 1000 });
+    manager.onMessage = onMessage;
+    await manager.start();
+    const original = peer.behavior;
+    let release: QqRequest | undefined;
+    peer.behavior = req => { if (req.method === "mediaRelease") release = req; else original(req); };
+    const payload = { ...inbound("file-event"), attachments: [{ kind: "file" as const, mediaId: "file-fixture", size: 8 }] };
+    const delivery = { ...message("file-delivery", payload.eventId), event: "message.received" as const, payload };
+    event(delivery);
+    expect(release).toMatchObject({ method: "mediaRelease", payload: { connectionEpoch: 1, mediaId: "file-fixture" } });
+    expect(acks(peer)).toHaveLength(0);
+    if (confirmed) peer.reply(release!, {});
+    else peer.emit({ apiVersion: v11, instanceId: release!.instanceId, runtimeEpoch: release!.runtimeEpoch,
+      kind: "response", responseTo: release!.requestId, ok: false, error: { code: "internal" } });
+    await tick();
+    expect(acks(peer)).toEqual(confirmed ? [{ deliveryId: "file-delivery", outcome: "unsupported" }] : []);
+    event(delivery);
+    expect(peer.messages.filter(req => req.method === "mediaRelease")).toHaveLength(1);
+    expect(acks(peer)).toHaveLength(confirmed ? 1 : 0);
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+  it.each([true, false])("preserves received media but only settles delivery after the broker confirms release (%s)", async confirmed => {
+    const root = await mkdtemp(join(tmpdir(), "qq-api11-media-"));
+    const onMessage = vi.fn(async () => null);
+    const { manager, peer, event } = setup({ mediaBroker: new QqMediaBroker(root), requestTimeoutMs: 1000 });
+    manager.onMessage = onMessage;
+    try {
+      await manager.start();
+      const original = peer.behavior;
+      const bytes = Buffer.from("fixture");
+      peer.behavior = req => {
+        if (req.method === "mediaRead") peer.reply(req, { data: bytes.toString("base64"), eof: true });
+        else if (req.method === "mediaRelease" && !confirmed) peer.emit({ apiVersion: v11,
+          instanceId: req.instanceId, runtimeEpoch: req.runtimeEpoch, kind: "response", responseTo: req.requestId, ok: false, error: { code: "internal" } });
+        else original(req);
+      };
+      const payload = { ...inbound("received-file"), attachments: [{ kind: "file" as const, mediaId: "file-fixture", size: bytes.length }] };
+      event({ ...message("received-delivery", payload.eventId), event: "message.received", payload });
+      await vi.waitFor(() => expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ attachments: [expect.objectContaining({ kind: "file", filePath: expect.any(String) })] })));
+      expect(acks(peer)).toEqual(confirmed ? [{ deliveryId: "received-delivery", outcome: "accepted" }] : []);
+    } finally { await manager.stop(); await rm(root, { recursive: true, force: true }); }
+  });
   it("keeps the dedicated delivery ACK lane bounded and releases its slot independently", async () => {
     const peer = peer11(), runtime = new QqModuleRuntime(peer, 1, 1000);
     try {
@@ -225,6 +273,11 @@ describe("QQ API 1.1 negotiated host runtime", () => {
       const ordinary = Array.from({ length: 64 }, () => runtime.request("ping", {}).catch(error => error.code));
       const ack = (id: string) => runtime.request("ackDelivery", { deliveryId: id, outcome: "accepted" });
       const acknowledgements = Array.from({ length: 80 }, (_, i) => ack("d" + i).catch(error => error.code));
+      expect(runtime.pendingCount).toBe(144);
+      const release = runtime.request("mediaRelease", { connectionEpoch: 1, mediaId: "fixture" });
+      expect(runtime.pendingCount).toBe(145);
+      peer.reply(peer.messages.find(req => req.method === "mediaRelease")!, {});
+      await expect(release).resolves.toEqual({});
       expect(runtime.pendingCount).toBe(144);
       await expect(ack("extra")).rejects.toMatchObject({ code: "busy", transmitted: false });
       await expect(runtime.request("ping", {})).rejects.toMatchObject({ code: "busy", transmitted: false });
