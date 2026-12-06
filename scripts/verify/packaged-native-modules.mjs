@@ -19,6 +19,7 @@ export const REQUIRED_PACKAGED_NATIVE_MODULES = Object.freeze([
 // the application root, so resolve it from the package that actually uses it.
 export const REQUIRED_PACKAGED_NATIVE_PEERS = Object.freeze([
   Object.freeze({ name: "tree-sitter", via: "llamaindex" }),
+  Object.freeze({ name: "web-tree-sitter", via: "llamaindex" }),
 ]);
 
 const APP_REQUIRE_BOOTSTRAP = String.raw`

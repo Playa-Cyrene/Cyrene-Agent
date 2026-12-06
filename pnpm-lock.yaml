@@ -140,6 +140,9 @@ importers:
       simple-git:
         specifier: ^3.36.0
         version: 3.36.0
+      tree-sitter:
+        specifier: 0.22.4
+        version: 0.22.4
       turndown:
         specifier: ^7.2.4
         version: 7.2.4
@@ -149,6 +152,9 @@ importers:
       vscode-languageserver-types:
         specifier: ^3.18.4
         version: 3.18.4
+      web-tree-sitter:
+        specifier: 0.24.7
+        version: 0.24.7
       wink-bm25-text-search:
         specifier: ^3.1.2
         version: 3.1.2

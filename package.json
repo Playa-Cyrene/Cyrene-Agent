@@ -201,9 +201,11 @@
     "sanitize-html": "^2.18.1",
     "silk-wasm": "^3.7.1",
     "simple-git": "^3.36.0",
+    "tree-sitter": "0.22.4",
     "turndown": "^7.2.4",
     "vscode-jsonrpc": "^9.0.1",
     "vscode-languageserver-types": "^3.18.4",
+    "web-tree-sitter": "0.24.7",
     "wink-bm25-text-search": "^3.1.2",
     "ws": "^8.21.0",
     "yaml": "^2.9.1"
