@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { verifyPackagedNativeModules, verifyPackagedSrtWin } from "./packaged-native-modules.mjs";
 
-async function makePackagedApp({ includeProbe = true, parentProbe = false, srtProbe = false } = {}) {
+async function makePackagedApp({ includeProbe = true, parentProbe = false, peerProbe = false, srtProbe = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "cyrene-native-smoke-"));
   const appPackage = path.join(root, "app.asar", "package.json");
   await mkdir(path.dirname(appPackage), { recursive: true });
@@ -15,6 +15,16 @@ async function makePackagedApp({ includeProbe = true, parentProbe = false, srtPr
     await mkdir(probeDir, { recursive: true });
     await writeFile(path.join(probeDir, "package.json"), JSON.stringify({ name: "native-probe", version: "1.0.0", main: "index.js" }));
     await writeFile(path.join(probeDir, "index.js"), "module.exports = { loaded: true };\n");
+  }
+  if (peerProbe) {
+    const viaDir = path.join(root, "app.asar", "node_modules", "via-probe");
+    const peerDir = path.join(root, "app.asar", "node_modules", "peer-probe");
+    await mkdir(viaDir, { recursive: true });
+    await mkdir(peerDir, { recursive: true });
+    await writeFile(path.join(viaDir, "package.json"), JSON.stringify({ name: "via-probe", version: "1.0.0", main: "index.js" }));
+    await writeFile(path.join(viaDir, "index.js"), "module.exports = { loaded: true };\n");
+    await writeFile(path.join(peerDir, "package.json"), JSON.stringify({ name: "peer-probe", version: "1.0.0", main: "index.js" }));
+    await writeFile(path.join(peerDir, "index.js"), "module.exports = { loaded: true };\n");
   }
   if (parentProbe) {
     const probeDir = path.join(root, "node_modules", "parent-probe");
@@ -48,6 +58,7 @@ test("loads native modules through the packaged app's createRequire", async () =
       executable: process.execPath,
       appPackage: app.appPackage,
       modules: ["native-probe"],
+      peerModules: [],
       timeout: 10_000,
     });
     assert.deepEqual(result.modules, [{ name: "native-probe", ok: true }]);
@@ -64,6 +75,7 @@ test("fails the artifact check when a packaged native module cannot load", async
         executable: process.execPath,
         appPackage: app.appPackage,
         modules: ["missing-native-probe"],
+        peerModules: [],
         timeout: 10_000,
       }),
       /failed to load missing-native-probe|not found/i,
@@ -81,6 +93,7 @@ test("rejects a module that only resolves from the repository parent", async () 
         executable: process.execPath,
         appPackage: app.appPackage,
         modules: ["parent-probe"],
+        peerModules: [],
         timeout: 10_000,
       }),
       /resolved outside packaged app/,
@@ -106,6 +119,25 @@ test("executes the packaged sandbox runtime Windows status API", async () => {
       setupVersion: 3,
       wfp: "absent",
     });
+  } finally {
+    await rm(app.root, { recursive: true, force: true });
+  }
+});
+
+test("loads a peer native module through its packaged consumer", async () => {
+  const app = await makePackagedApp({ includeProbe: false, peerProbe: true });
+  try {
+    const result = await verifyPackagedNativeModules({
+      executable: process.execPath,
+      appPackage: app.appPackage,
+      modules: ["via-probe"],
+      peerModules: [{ name: "peer-probe", via: "via-probe" }],
+      timeout: 10_000,
+    });
+    assert.deepEqual(result.modules, [
+      { name: "via-probe", ok: true },
+      { name: "peer-probe", via: "via-probe", ok: true },
+    ]);
   } finally {
     await rm(app.root, { recursive: true, force: true });
   }

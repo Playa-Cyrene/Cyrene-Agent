@@ -12,7 +12,13 @@ export const REQUIRED_PACKAGED_NATIVE_MODULES = Object.freeze([
   "sharp",
   "@nut-tree-fork/nut-js",
   "onnxruntime-node",
-  "tree-sitter",
+  "llamaindex",
+]);
+
+// pnpm exposes this peer through the consumer's virtual-store link rather than
+// the application root, so resolve it from the package that actually uses it.
+export const REQUIRED_PACKAGED_NATIVE_PEERS = Object.freeze([
+  Object.freeze({ name: "tree-sitter", via: "llamaindex" }),
 ]);
 
 const APP_REQUIRE_BOOTSTRAP = String.raw`
@@ -39,6 +45,7 @@ function requireFromApp(name) {
 
 const NATIVE_PROBE_SOURCE = APP_REQUIRE_BOOTSTRAP + String.raw`
 const modules = JSON.parse(process.env.CYRENE_PACKAGED_NATIVE_MODULES || "[]");
+const peers = JSON.parse(process.env.CYRENE_PACKAGED_NATIVE_PEERS || "[]");
 const results = [];
 
 for (const name of modules) {
@@ -49,6 +56,27 @@ for (const name of modules) {
     const message = error instanceof Error ? error.message : String(error);
     console.error("[packaged-native] failed to load " + name + ": " + message);
     results.push({ name, ok: false, error: message });
+    process.exitCode = 1;
+  }
+}
+
+for (const entry of peers) {
+  try {
+    const viaResolved = appRequire.resolve(entry.via);
+    if (!isWithin(appRoot, viaResolved) && !isWithin(unpackedRoot, viaResolved)) {
+      throw new Error(entry.via + " resolved outside packaged app: " + viaResolved);
+    }
+    const viaRequire = createRequire(viaResolved);
+    const resolved = viaRequire.resolve(entry.name);
+    if (!isWithin(appRoot, resolved) && !isWithin(unpackedRoot, resolved)) {
+      throw new Error(entry.name + " resolved outside packaged app: " + resolved);
+    }
+    viaRequire(entry.name);
+    results.push({ name: entry.name, via: entry.via, ok: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("[packaged-native] failed to load " + entry.name + " via " + entry.via + ": " + message);
+    results.push({ name: entry.name, via: entry.via, ok: false, error: message });
     process.exitCode = 1;
   }
 }
@@ -137,10 +165,14 @@ export async function verifyPackagedNativeModules({
   executable,
   appPackage,
   modules = REQUIRED_PACKAGED_NATIVE_MODULES,
+  peerModules = REQUIRED_PACKAGED_NATIVE_PEERS,
   timeout = 60_000,
 } = {}) {
   if (!Array.isArray(modules) || modules.length === 0 || modules.some((name) => typeof name !== "string" || !name)) {
     throw new Error("packaged native module smoke requires a non-empty module name list");
+  }
+  if (!Array.isArray(peerModules) || peerModules.some((entry) => !entry || typeof entry.name !== "string" || !entry.name || typeof entry.via !== "string" || !entry.via)) {
+    throw new Error("packaged native peer smoke requires valid name/via entries");
   }
 
   const results = await runPackagedProbe({
@@ -150,9 +182,12 @@ export async function verifyPackagedNativeModules({
     marker: NATIVE_RESULT_MARKER,
     label: "packaged Electron native module smoke",
     timeout,
-    extraEnv: { CYRENE_PACKAGED_NATIVE_MODULES: JSON.stringify(modules) },
+    extraEnv: {
+      CYRENE_PACKAGED_NATIVE_MODULES: JSON.stringify(modules),
+      CYRENE_PACKAGED_NATIVE_PEERS: JSON.stringify(peerModules),
+    },
   });
-  if (!Array.isArray(results) || results.length !== modules.length || results.some((row) => !row || row.ok !== true)) {
+  if (!Array.isArray(results) || results.length !== modules.length + peerModules.length || results.some((row) => !row || row.ok !== true)) {
     throw new Error(`packaged Electron native module smoke did not load every module: ${JSON.stringify(results)}`);
   }
 
