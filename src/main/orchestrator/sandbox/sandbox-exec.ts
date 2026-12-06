@@ -11,7 +11,7 @@
 // SRT API 要点（已 PoC 验证）：
 // - namespace import（无 default export）：`await import('@anthropic-ai/sandbox-runtime')`
 // - resolveSrtWin({ path: VENDORED_SRT_WIN_EXE }) → { exe, prependArgs: ['--srt-win'] }
-// - checkWindowsSandboxStatusAsync({ srtWin }) → { user: { provisioned, sid }, wfp: { state } }
+// - checkWindowsSandboxStatusAsync({ srtWin }) → { user: { provisioned, markerVersion, setupVersion }, wfp: { state } }
 //   wfp.state='cannot-read' 是非管理员正常降级，沙箱仍可用
 // - installWindowsSandboxAsync({ srtWin }) → { user, wfp, cancelled? }
 //   cancelled:true 表示用户没点 UAC（不报错）
@@ -59,6 +59,21 @@ function isWindows(): boolean {
 
 function isLinux(): boolean {
   return process.platform === "linux";
+}
+
+/**
+ * SRT 0.0.83 raises its Windows setup marker version. An existing account is
+ * therefore not enough: an upgraded app must run the installer once to migrate
+ * the account/WFP state before SandboxManager.initialize() may use it.
+ */
+export function needsWindowsSandboxInstall(user: {
+  provisioned: boolean;
+  credPresent?: boolean;
+  markerVersion?: number;
+  setupVersion?: number;
+}): boolean {
+  if (!user.provisioned || user.credPresent === false) return true;
+  return user.setupVersion !== undefined && user.markerVersion !== user.setupVersion;
 }
 
 /**
@@ -319,11 +334,14 @@ export async function initSandbox(): Promise<void> {
     srtWin = srtModule.resolveSrtWin({ path: srtWinExePath });
 
     const status = await srtModule.checkWindowsSandboxStatusAsync({ srtWin });
-    logger.info(LogTag.Runtime, `[Sandbox] status: user.provisioned=${status.user.provisioned} wfp.state=${status.wfp.state}`);
+    logger.info(
+      LogTag.Runtime,
+      `[Sandbox] status: user.provisioned=${status.user.provisioned} user.setup=${status.user.markerVersion ?? "unknown"}/${status.user.setupVersion ?? "unknown"} wfp.state=${status.wfp.state}`,
+    );
 
-    if (!status.user.provisioned) {
-      // 未安装：不主动装，留待首次 workspace_mutation 命令时 lazy install
-      logger.info(LogTag.Runtime, "[Sandbox] not provisioned, will lazy-install on first workspace_mutation command");
+    if (needsWindowsSandboxInstall(status.user)) {
+      // 未安装或安装状态来自旧版 SRT：启动时不弹 UAC，留待首次 workspace_mutation 命令 lazy install/upgrade。
+      logger.info(LogTag.Runtime, "[Sandbox] install or setup upgrade required, will run on first workspace_mutation command");
       return;
     }
     // wfp.state='cannot-read' 是非管理员正常降级，沙箱仍可用
@@ -417,8 +435,8 @@ export async function ensureSandboxReady(cwd: string = process.cwd(), trustedWor
     logger.info(LogTag.Runtime, "[Sandbox] ensureSandboxReady: checking status...");
     const status = await srtModule.checkWindowsSandboxStatusAsync({ srtWin });
     logger.info(LogTag.Runtime, `[Sandbox] ensureSandboxReady: status user.provisioned=${status.user.provisioned} wfp.state=${status.wfp.state}`);
-    if (!status.user.provisioned) {
-      logger.info(LogTag.Runtime, "[Sandbox] not provisioned, attempting install (UAC may prompt)");
+    if (needsWindowsSandboxInstall(status.user)) {
+      logger.info(LogTag.Runtime, "[Sandbox] install or setup upgrade required, attempting install (UAC may prompt)");
       const installResult = await srtModule.installWindowsSandboxAsync({ srtWin });
       if (installResult.cancelled) {
         logger.warn(LogTag.Runtime, "[Sandbox] install cancelled (UAC dismissed)");

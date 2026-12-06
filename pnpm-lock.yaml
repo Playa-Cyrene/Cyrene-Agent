@@ -27,7 +27,7 @@ importers:
         specifier: 3.0.71
         version: 3.0.71(zod@4.6.7)
       '@anthropic-ai/sandbox-runtime':
-        specifier: ^0.0.83
+        specifier: 0.0.83
         version: 0.0.83
       '@anthropic-ai/sdk':
         specifier: ^0.126.0
