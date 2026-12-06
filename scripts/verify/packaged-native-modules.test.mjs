@@ -26,9 +26,10 @@ async function makePackagedApp({ includeProbe = true, parentProbe = false, srtPr
     const srtDir = path.join(root, "app.asar", "node_modules", "@anthropic-ai", "sandbox-runtime");
     await mkdir(srtDir, { recursive: true });
     await writeFile(path.join(srtDir, "package.json"), JSON.stringify({ name: "@anthropic-ai/sandbox-runtime", version: "0.0.83", main: "index.js" }));
+    const vendoredSrt = path.join(path.parse(root).root, "packaged", "resources", "app.asar", "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor", "srt-win", "x64", "srt-win.exe");
     await writeFile(path.join(srtDir, "index.js"), `
       module.exports = {
-        VENDORED_SRT_WIN_EXE: "/packaged/resources/app.asar/node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/x64/srt-win.exe",
+        VENDORED_SRT_WIN_EXE: ${JSON.stringify(vendoredSrt)},
         resolveSrtWin: ({ path }) => ({ exe: path, prependArgs: ["--srt-win"] }),
         checkWindowsSandboxStatusAsync: async () => ({
           user: { provisioned: false, markerVersion: 2, setupVersion: 3 },
@@ -97,8 +98,9 @@ test("executes the packaged sandbox runtime Windows status API", async () => {
       appPackage: app.appPackage,
       timeout: 10_000,
     });
+    const vendoredSrt = path.join(path.parse(app.root).root, "packaged", "resources", "app.asar", "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor", "srt-win", "x64", "srt-win.exe");
     assert.deepEqual(result, {
-      exe: "/packaged/resources/app.asar.unpacked/node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/x64/srt-win.exe",
+      exe: vendoredSrt.replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`),
       provisioned: false,
       markerVersion: 2,
       setupVersion: 3,
