@@ -333,6 +333,12 @@ export class QqModuleManager {
       const attachments = [];
       const unclaimed = new Set((message.attachments ?? []).map((media) => media.mediaId));
       const unconfirmed = new Set(unclaimed);
+      let staleCleanupComplete = false;
+      const maybeAckStale = () => {
+        // The original delivery ID is scoped to this runtime, even across a
+        // backend reconnect. Never direct a late completion to a new runtime.
+        if (staleCleanupComplete && unconfirmed.size === 0 && this.current === gen && gen.authorized && !gen.runtime.isClosed) ack("stale-instance");
+      };
       let dispatched = false;
       try {
         for (const media of message.attachments ?? []) {
@@ -341,7 +347,7 @@ export class QqModuleManager {
             // From this point the broker releases the handle on success/failure.
             unclaimed.delete(media.mediaId);
             attachments.push(await this.options.mediaBroker!.download({ runtime: gen.runtime, connectionEpoch: message.connectionEpoch, signal: gen.mediaAbort.signal, assertAuthorized: check,
-              onReleased: mediaId => { unconfirmed.delete(mediaId); } }, message.eventId, media));
+              onReleased: mediaId => { unconfirmed.delete(mediaId); maybeAckStale(); } }, message.eventId, media));
           }
           catch { incoming.text += `${incoming.text ? "\n" : ""}[附件加载失败]`; }
         }
@@ -357,7 +363,13 @@ export class QqModuleManager {
           finally { prepared(); }
           // Do not settle 1.1 delivery pressure as if unconfirmed handles were freed.
           if (await released) for (const mediaId of unclaimed) unconfirmed.delete(mediaId);
-          if (deliveryId === undefined || unconfirmed.size === 0) ack("stale-instance");
+          if (deliveryId === undefined) ack("stale-instance");
+          else {
+            // Revocation ends the local download wait, not its already-issued
+            // release RPC. The last confirmed release can settle this delivery later.
+            staleCleanupComplete = true;
+            maybeAckStale();
+          }
         }
       }
     }).catch(() => {}).finally(() => { lease.active = false; });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QqModuleManager } from "./manager";
@@ -263,6 +263,64 @@ describe("QQ API 1.1 negotiated host runtime", () => {
       event({ ...message("received-delivery", payload.eventId), event: "message.received", payload });
       await vi.waitFor(() => expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ attachments: [expect.objectContaining({ kind: "file", filePath: expect.any(String) })] })));
       expect(acks(peer)).toEqual(confirmed ? [{ deliveryId: "received-delivery", outcome: "accepted" }] : []);
+    } finally { await manager.stop(); await rm(root, { recursive: true, force: true }); }
+  });
+  it.each(["confirmed", "failed", "reconnected", "stopped"] as const)("settles a cancelled delivery according to late release results (%s)", async completion => {
+    const root = await mkdtemp(join(tmpdir(), "qq-api11-revoked-"));
+    const broker = new QqMediaBroker(root);
+    const onMessage = vi.fn(async () => null);
+    const { manager, peer, event } = setup({ mediaBroker: broker, requestTimeoutMs: 1000 });
+    manager.onMessage = onMessage;
+    try {
+      await manager.start();
+      const original = peer.behavior, bytes = Buffer.from("fixture");
+      const releases = new Map<string, Extract<QqRequest, { method: "mediaRelease" }>>();
+      peer.behavior = req => {
+        if (req.method === "mediaRead") peer.reply(req, { data: bytes.toString("base64"), eof: true });
+        else if (req.method === "mediaRelease") releases.set(req.payload.mediaId, req);
+        else original(req);
+      };
+      const payload = { ...inbound("revoked-file"), attachments: ["first", "second"].map(mediaId => ({ kind: "file" as const, mediaId, size: bytes.length })) };
+      const delivery = { ...message("revoked-delivery", payload.eventId), event: "message.received" as const, payload };
+      event(delivery);
+      await vi.waitFor(() => expect(releases.has("first")).toBe(true));
+      manager.updateAccessPolicy({ ...configuration().config, configRevision: 2 });
+      await vi.waitFor(() => expect(releases.has("second")).toBe(true));
+      peer.reply(releases.get("second")!, {});
+      // Local cancellation/discard settles without waiting for the first remote release.
+      await vi.waitFor(async () => {
+        expect(broker.hasPendingCleanup).toBe(false);
+        expect(await readdir(root)).toEqual([]);
+      });
+      await tick();
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(acks(peer)).toHaveLength(0);
+
+      const first = releases.get("first")!;
+      if (completion === "reconnected") {
+        peer.event("status", { phase: "waiting-backend" }, { apiVersion: v11 });
+        peer.event("status", { phase: "running", selfId: "10000", connectionEpoch: 2 }, { apiVersion: v11 });
+      } else if (completion === "stopped") {
+        await manager.stop();
+        expect(manager.getState().phase).toBe("stopped");
+      }
+      if (completion === "failed") peer.emit({ apiVersion: v11, instanceId: first.instanceId, runtimeEpoch: first.runtimeEpoch,
+        kind: "response", responseTo: first.requestId, ok: false, error: { code: "internal" } });
+      else peer.reply(first, {});
+      await tick();
+      const settled = completion === "confirmed" || completion === "reconnected";
+      expect(acks(peer)).toEqual(settled ? [{ deliveryId: "revoked-delivery", outcome: "stale-instance" }] : []);
+      peer.reply(first, {}); event(delivery);
+      await tick();
+      expect(acks(peer)).toHaveLength(settled ? 1 : 0);
+      expect(onMessage).not.toHaveBeenCalled();
+      if (settled) {
+        const connectionEpoch = completion === "reconnected" ? 2 : 1;
+        const next = { ...inbound("next"), connectionEpoch };
+        event({ ...message("next-delivery", "next"), event: "message.received", connectionEpoch, payload: next });
+        await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+        expect(acks(peer).at(-1)).toEqual({ deliveryId: "next-delivery", outcome: "accepted" });
+      }
     } finally { await manager.stop(); await rm(root, { recursive: true, force: true }); }
   });
   it("keeps the dedicated delivery ACK lane bounded and releases its slot independently", async () => {
