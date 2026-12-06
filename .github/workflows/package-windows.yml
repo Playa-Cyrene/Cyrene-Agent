@@ -71,8 +71,8 @@ jobs:
         run: pnpm run prepare:mpv
 
       # dbus-next's optional `usocket` addon is Linux-only. Skipping native rebuild
-      # uses the Windows prebuilt packages installed by pnpm; the packaged app is
-      # exercised below rather than assuming an electron-rebuild result.
+      # uses the Windows prebuilt packages installed by pnpm; verify:installer then
+      # loads every runtime-critical native module through the packaged Electron.
       - name: Build NSIS installer
         run: pnpm exec electron-builder --win nsis --publish never --config.npmRebuild=false
 
