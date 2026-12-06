@@ -123,11 +123,14 @@ export async function startShell(deps: ShellDependencies): Promise<ShellResult> 
     requestActivation: (request) => activation.request(request),
     togglePetWindow: () => windowManager.togglePetWindow(),
   });
-  const controlServer = deps.startControlServer?.({
-    requestActivation: (request) => activation.request(request),
-    togglePetWindow: () => windowManager.togglePetWindow(),
-    quit: () => deps.quitApplication?.(),
-  }) ?? null;
+  // Windows 保持原有启动行为；本地控制通道当前只由 Linux 启动链路使用。
+  const controlServer = process.platform === "linux"
+    ? deps.startControlServer?.({
+        requestActivation: (request) => activation.request(request),
+        togglePetWindow: () => windowManager.togglePetWindow(),
+        quit: () => deps.quitApplication?.(),
+      }) ?? null
+    : null;
 
   // 9. 注册已创建资源的退出清理（固定阶段）
   shutdown.register({
