@@ -45,6 +45,7 @@ describe("pet window move controller", () => {
 
   function createWindow(position: [number, number] = [100, 200]): PetWindowLike & {
     setBounds: ReturnType<typeof vi.fn>;
+    moveExternally(x: number, y: number): void;
   } {
     let current = position;
     return {
@@ -53,6 +54,9 @@ describe("pet window move controller", () => {
       setBounds: vi.fn(({ x, y }: { x: number; y: number }) => {
         current = [x, y];
       }),
+      moveExternally: (x: number, y: number) => {
+        current = [x, y];
+      },
     };
   }
 
@@ -85,6 +89,29 @@ describe("pet window move controller", () => {
     expect(persist).toHaveBeenCalledWith({ x: 150, y: 251 });
     vi.runAllTimers();
     expect(window.setBounds).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-reads the actual window position after an external move", () => {
+    vi.useFakeTimers();
+    const window = createWindow([100, 100]);
+    const persist = vi.fn();
+    const controller = new PetWindowMoveController(() => window, getWindowSize, persist);
+
+    controller.moveRelative(10, 0);
+    controller.finishDragging();
+    expect(persist).toHaveBeenLastCalledWith({ x: 110, y: 100 });
+
+    window.moveExternally(1500, 600);
+    controller.moveRelative(5, 0);
+    expect(window.setBounds).toHaveBeenLastCalledWith({
+      x: 1505,
+      y: 600,
+      width: 400,
+      height: 500,
+    }, false);
+
+    controller.finishDragging();
+    expect(persist).toHaveBeenLastCalledWith({ x: 1505, y: 600 });
   });
 
   it("uses the current configured size for relative and queued moves", () => {

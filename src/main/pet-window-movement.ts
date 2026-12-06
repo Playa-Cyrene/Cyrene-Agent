@@ -106,7 +106,9 @@ export class PetWindowMoveController {
   }
 
   private currentPosition(window: PetWindowLike): WindowPosition | null {
-    if (window === this.lastWindow && this.lastPosition) return this.lastPosition;
+    // 仅在异步 compositor move 在途时使用目标位置；否则窗口可能已被系统或用户外部移动，
+    // 必须重新读取实际坐标，避免相对移动和拖动结束持久化跳回旧位置。
+    if (this.moving && window === this.lastWindow && this.lastPosition) return this.lastPosition;
     const [x, y] = window.getPosition();
     return normalizeWindowPosition(x, y);
   }
