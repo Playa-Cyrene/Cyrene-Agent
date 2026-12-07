@@ -21,7 +21,7 @@ import { contentText, recoverPortableMessage } from "./model-history";
 import { authHeaderFor } from "./auth";
 import { resolveEffectiveReasoning } from "../../../shared/reasoning";
 import { applyManualReasoningBody, normalizeManualReasoningConfig, resolveConfiguredReasoningCapability } from "../../../shared/manual-reasoning";
-import { applyReasoningPreference } from "./reasoning";
+import { applyReasoningPreference, readAdaptiveEffort } from "./reasoning";
 import { getTimeoutSettings } from "../../timeout-manager";
 import { resolveAutomaticToolChoicePolicy, resolveToolChoicePolicy } from "./tool-choice-policy";
 import { getVendorRuntimeSettings } from "./runtime-settings";
@@ -218,7 +218,9 @@ export class ResponsesAdapter implements ChatVendorAdapter {
         ignoreThinkingOverride: Boolean(manualReasoning),
       },
     );
-    const effort = scratch.reasoning_effort;
+    // anthropic-adaptive 风格（MiniMax M3.1-Flash / M4）把所选档位写在 output_config.effort，
+    // 删除 output_config 前取出，避免被下面的 adaptive → minimal 映射吞掉。
+    const effort = scratch.reasoning_effort ?? readAdaptiveEffort(scratch);
     // thinking 字段删除前捕获开关状态：thinking-type / anthropic-adaptive 风格模型
     // （如 MiniMax-M3）的 on 会落在这里。Responses API 无 thinking 字段，
     // 语义映射：effort 非 none 值 = 开启推理（不调深度）。
