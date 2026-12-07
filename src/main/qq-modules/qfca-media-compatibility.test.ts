@@ -24,10 +24,34 @@ const acknowledges = (value: any, event: any) => event.event === "driver-event"
   : value.method === "ackInbound" && value.payload.eventId === event.payload.eventId;
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 interface Action { action: string; params: Record<string, any>; echo: string }
-async function startPair(options: { stream?: boolean; corruptDownload?: boolean; broker?: boolean; quarantine?: boolean; filename?: string | null; holdReadResponse?: boolean } = {}) {
+async function startPair(options: { stream?: boolean; corruptDownload?: boolean; broker?: boolean; quarantine?: boolean; filename?: string | null; holdReadResponse?: boolean; failFirstMediaUnlink?: boolean } = {}) {
   if (!candidateEntry || !isAbsolute(candidateEntry)) throw new Error("QFCA_ENTRY must identify a reviewed local build");
   const directory = await mkdtemp(join(tmpdir(), "qq-media-integration-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const childArgs: string[] = [];
+  if (options.failFirstMediaUnlink) {
+    // Inject a single ordinary file deletion failure in this child's owned test spool.
+    const preload = join(directory, "fail-first-unlink.cjs");
+    await writeFile(preload, `
+const fs = require('node:fs');
+const path = require('node:path');
+const original = fs.unlinkSync;
+let failed = false;
+fs.unlinkSync = function(file) {
+  if (!failed && typeof file === 'string') {
+    const parent = path.dirname(path.resolve(file));
+    if (path.dirname(parent) === path.resolve(process.env.TMPDIR)
+      && path.basename(parent).startsWith('qfca-spool-v1-' + process.pid + '-')
+      && /^media_[a-f0-9]{32}$/.test(path.basename(file))) {
+      failed = true;
+      throw Object.assign(new Error('fixture transient deletion failure'), { code: 'EACCES' });
+    }
+  }
+  return original.call(this, file);
+};
+`);
+    childArgs.push("--require", preload);
+  }
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
@@ -40,7 +64,7 @@ async function startPair(options: { stream?: boolean; corruptDownload?: boolean;
   const manager = new QqModuleManager({ getConfiguration: () => config, requestTimeoutMs: 2500, drainTimeoutMs: 200,
     ...(options.broker === false ? {} : { mediaBroker: new QqMediaBroker(join(directory, "cache")) }),
     createTransport: (): QqProcessTransport => {
-      child = fork(candidateEntry, [], { execArgv: [], env: { TMPDIR: directory, TMP: directory, TEMP: directory }, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced" });
+      child = fork(candidateEntry, [], { execArgv: childArgs, env: { TMPDIR: directory, TMP: directory, TEMP: directory }, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced" });
       const peer = child; exited = new Promise<void>((resolve) => peer.once("exit", () => resolve()));
       return { postMessage: (message) => { envelopes.push(message); peer.send(message as object); },
         onMessage: (listener) => {
@@ -141,6 +165,34 @@ it.skipIf(!candidateEntry)("delivers the first reconnected text after the real c
   // Bound the normal-traffic check well below the delivery timeout.
   await vi.waitFor(() => expect(p.received).toMatchObject([{ messageId: "402", text: "reconnected" }]), { timeout: 2500 });
   expect(p.envelopes.some(value => acknowledges(value, oldDelivery))).toBe(false);
+}, 10000);
+it.skipIf(!candidateEntry)("settles an online media delivery after the child's transient deletion failure is reclaimed", async ({ skip }) => {
+  const p = await startPair({ failFirstMediaUnlink: true });
+  const initialize = p.envelopes.find((value: any) => value.method === "initialize") as any;
+  if (initialize?.apiVersion.minor === 0) { skip("API 1.0 retains the legacy delivery wait"); return; }
+  expect(initialize).toMatchObject({ apiVersion: { minor: 1 } });
+  await vi.waitFor(() => expect(p.manager.getCapabilities().messages.file).toBe(true));
+  const connected = p.socket;
+  p.incoming(403, [{ type: "text", data: { text: "attachments" } }, { type: "file", data: { file: "document" } }, { type: "file", data: { file: "movie" } }]);
+  await vi.waitFor(() => {
+    const releases = p.envelopes.filter((value: any) => value.method === "mediaRelease") as any[];
+    expect(releases).toHaveLength(2);
+    expect(p.envelopes).toContainEqual(expect.objectContaining({ kind: "response", responseTo: releases[0].requestId, ok: false }));
+    expect(p.envelopes).toContainEqual(expect.objectContaining({ kind: "response", responseTo: releases[1].requestId, ok: true }));
+  });
+  const first = p.envelopes.find(isMessage) as any;
+  expect(messagePayload(first).attachments).toHaveLength(2);
+  p.incoming(404, [{ type: "text", data: { text: "still online" } }]);
+  await vi.waitFor(() => expect(p.received.map(message => message.messageId)).toEqual(["403", "404"]), { timeout: 3000 });
+  expect(p.received[0].attachments).toHaveLength(2);
+  expect(p.received[1].text).toBe("still online");
+  expect(p.socket).toBe(connected);
+  expect(connected.readyState).toBe(WebSocket.OPEN);
+  expect(p.manager.getState().phase).toBe("running");
+  expect(p.envelopes.some(value => acknowledges(value, first))).toBe(false);
+  const spool = (await readdir(p.directory)).find(name => name.startsWith("qfca-spool-v1-"));
+  expect(spool).toBeDefined();
+  expect((await readdir(join(p.directory, spool!))).filter(name => name.startsWith("media_"))).toEqual([]);
 }, 10000);
 it.skipIf(!candidateEntry)("transfers image/audio/file/video through real child IPC while retaining text, route and bounded handles", async () => {
   const p = await startPair();
