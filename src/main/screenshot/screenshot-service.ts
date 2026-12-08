@@ -28,7 +28,7 @@ export interface ScreenshotServiceDeps {
   sendInsert(data: ScreenshotInsertData): void;
   /** Wayland/Linux native capture backend; mutually exclusive with the Windows helper. */
   capture?(interactive: boolean, target?: "region" | "window"): Promise<{ filePath: string; width: number; height: number }>;
-  copyToClipboard?(filePath: string): void;
+  copyToClipboard?(filePath: string): void | Promise<void>;
   /** Optional annotation editor; return null when the user cancels. */
   annotate?(filePath: string): Promise<string | null>;
   cleanupFile?(filePath: string): void;
@@ -104,7 +104,7 @@ export function createScreenshotService(deps: ScreenshotServiceDeps): Screenshot
     if (deps.capture) {
       try {
         const result = await deps.capture(false);
-        deps.copyToClipboard?.(result.filePath);
+        await deps.copyToClipboard?.(result.filePath);
         return { ok: true };
       } catch (error) {
         return { ok: false, reason: reasonFrom(error) };

@@ -328,6 +328,39 @@ describe("Wayland capture backend", () => {
     }));
   });
 
+  it("returns a failure when clipboard writing rejects", async () => {
+    const client = {
+      start: vi.fn(),
+      ensureStarted: vi.fn(),
+      shutdown: vi.fn(),
+    } as unknown as ScreenshotHelperClient;
+    const copyToClipboard = vi.fn(async () => {
+      throw new Error("CLIPBOARD_WRITE_FAILED");
+    });
+    const capture = vi.fn(async () => ({
+      filePath: "/tmp/wayland-hotkey.png",
+      width: 800,
+      height: 600,
+    }));
+    const service = createScreenshotService({
+      client,
+      sendInsert: vi.fn(),
+      capture,
+      copyToClipboard,
+      registerShortcut: () => true,
+      unregisterShortcut: () => {},
+      isAvailable: () => true,
+    });
+
+    await expect(service.startFromHotkey()).resolves.toEqual({
+      ok: false,
+      reason: "CLIPBOARD_WRITE_FAILED",
+    });
+    expect(capture).toHaveBeenCalledWith(false);
+    expect(copyToClipboard).toHaveBeenCalledWith("/tmp/wayland-hotkey.png");
+    expect(client.start).not.toHaveBeenCalled();
+  });
+
   it("captures and copies for the hotkey path", async () => {
     const client = {
       start: vi.fn(),

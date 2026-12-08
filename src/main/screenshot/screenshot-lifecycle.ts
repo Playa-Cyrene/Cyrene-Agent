@@ -170,15 +170,11 @@ export function initializeScreenshotService(
     cleanupFile: (filePath) => {
       try { fs.rmSync(filePath, { force: true }); } catch { /* ignore */ }
     },
-    copyToClipboard: (filePath) => {
-      try {
-        const png = fs.readFileSync(filePath);
-        void clipboard.write([
-          new ClipboardItem({ "image/png": new Blob([png], { type: "image/png" }) }),
-        ]);
-      } catch (error) {
-        console.warn("[Screenshot] failed to copy image to clipboard:", error);
-      }
+    copyToClipboard: async (filePath) => {
+      const png = fs.readFileSync(filePath);
+      await clipboard.write([
+        new ClipboardItem({ "image/png": new Blob([png], { type: "image/png" }) }),
+      ]);
     },
     isAvailable: () => (useLinuxCapture ? true : isHelperAvailable()),
     registerShortcut: (accelerator, callback) => {
