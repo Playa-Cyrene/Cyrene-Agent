@@ -313,7 +313,7 @@ describe("MODEL_REASONING_RULES — 全部厂商存在性", () => {
     expect(cap.requestStyle).toBe("anthropic-adaptive");
   });
 
-  test.each(["MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview"])("minimax %s → toggle-effort + anthropic-adaptive + 强制思考（不可关闭）", (model) => {
+  test.each(["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview"])("minimax %s → toggle-effort + anthropic-adaptive + 强制思考（不可关闭）", (model) => {
     const cap = resolveReasoningCapability("minimax", model);
     expect(cap.control).toBe("toggle-effort");
     expect(cap.requestStyle).toBe("anthropic-adaptive");

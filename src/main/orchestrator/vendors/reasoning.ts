@@ -140,6 +140,34 @@ export function applyReasoningPreference(
   return result;
 }
 
+/** anthropic-adaptive 风格写在 output_config.effort 里的档位；没有时返回 undefined。 */
+export function readAdaptiveEffort(body: Record<string, unknown>): string | undefined {
+  const outputConfig = body.output_config;
+  if (!outputConfig || typeof outputConfig !== "object" || Array.isArray(outputConfig)) return undefined;
+  const effort = (outputConfig as Record<string, unknown>).effort;
+  return typeof effort === "string" ? effort : undefined;
+}
+
+/**
+ * Chat Completions 协议的档位字段是顶层 reasoning_effort，output_config 是 Anthropic Messages 专属字段。
+ * anthropic-adaptive 风格的模型（MiniMax M3.1-Flash / M4）在 OpenAI 兼容端点上若只收到
+ * output_config.effort，会按官方缺省 max 思考，所以这里把档位挪到 reasoning_effort。
+ * thinking 字段保持原样；其他 requestStyle 不受影响。
+ */
+export function toChatCompletionsReasoning(
+  body: Record<string, unknown>,
+  capability: ReasoningCapability,
+): Record<string, unknown> {
+  if (capability.requestStyle !== "anthropic-adaptive") return body;
+  const effort = readAdaptiveEffort(body);
+  if (effort === undefined) return body;
+  const { effort: _moved, ...restOutputConfig } = body.output_config as Record<string, unknown>;
+  const result: Record<string, unknown> = { ...body, reasoning_effort: body.reasoning_effort ?? effort };
+  if (Object.keys(restOutputConfig).length > 0) result.output_config = restOutputConfig;
+  else delete result.output_config;
+  return result;
+}
+
 // ── 辅助函数 ──────────────────────────────────────────────
 
 function applyToggleOff(result: Record<string, unknown>, cap: ReasoningCapability): void {

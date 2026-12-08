@@ -8,7 +8,7 @@ import {
 import { authHeaderFor } from "./auth";
 import { providerMetadataHeaders } from "./request-metadata";
 import { applyManualReasoningBody, normalizeManualReasoningConfig, resolveConfiguredReasoningCapability } from "../../../shared/manual-reasoning";
-import { applyReasoningPreference } from "./reasoning";
+import { applyReasoningPreference, toChatCompletionsReasoning } from "./reasoning";
 import { getTimeoutSettings } from "../../timeout-manager";
 import { resolveAutomaticToolChoicePolicy, resolveToolChoicePolicy } from "./tool-choice-policy";
 import { getVendorRuntimeSettings } from "./runtime-settings";
@@ -135,7 +135,7 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
     // cfg.reasoning 缺省视为旧 auto，由能力表解析为可调模型的默认档位。
     const manualReasoning = normalizeManualReasoningConfig(cfg.manualReasoning);
     const reasoningCap = resolveConfiguredReasoningCapability(this.capability.id, reasoningModel, manualReasoning);
-    const finalBody = applyReasoningPreference(
+    const finalBody = toChatCompletionsReasoning(applyReasoningPreference(
       body,
       cfg.reasoning ?? { mode: "auto" },
       reasoningCap,
@@ -145,7 +145,7 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
         model: cfg.model,
         ignoreThinkingOverride: Boolean(manualReasoning),
       },
-    );
+    ), reasoningCap);
     const wireBody = applyManualReasoningBody(finalBody, manualReasoning, cfg.reasoning ?? { mode: "auto" });
     return {
       url,
