@@ -84,88 +84,87 @@ export class PetOverlayHostClient {
   }
 
   async start(timeoutMs = 8000): Promise<void> {
-    await rm(this.socketPath, { force: true });
-
-    const server = net.createServer((socket) => this.attachSocket(socket));
-    this.server = server;
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(this.socketPath, () => {
-        server.off("error", reject);
-        resolve();
-      });
-    });
-    // The socket only serves this app's host process; keep other local users
-    // from injecting frames or pointer events.
-    await chmod(this.socketPath, 0o600);
-
-    const readyPromise = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error(`overlay host did not become ready within ${timeoutMs}ms`));
-      }, timeoutMs);
-      this.waiter = { resolve, reject, timer };
-    });
-
-    let dmabufChannel: DmabufFdChannel | null = null;
-    if (this.dmabufAddonPath) {
-      try {
-        dmabufChannel = openDmabufFdChannel(this.dmabufAddonPath);
-      } catch (error) {
-        this.callbacks.onLog(
-          `DMA-BUF bridge unavailable; using bitmap fallback: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-    }
-    this.dmabufChannel = dmabufChannel;
-    const childArgs = [
-      "--socket",
-      this.socketPath,
-      ...this.extraArgs,
-      // Node remaps the stdio array entry at index 3 to child fd 3. The
-      // parent-side receiver descriptor number is unrelated in the child.
-      ...(dmabufChannel ? ["--dmabuf-fd", "3"] : []),
-    ];
-    let child: ChildProcess;
+    let server: net.Server | null = null;
     try {
-      child = spawn(this.binaryPath, childArgs, {
+      this.assertRunning();
+      await rm(this.socketPath, { force: true });
+      this.assertRunning();
+
+      server = net.createServer((socket) => this.attachSocket(socket));
+      this.server = server;
+      await new Promise<void>((resolve, reject) => {
+        server!.once("error", reject);
+        server!.listen(this.socketPath, () => {
+          server!.off("error", reject);
+          resolve();
+        });
+      });
+      this.assertRunning();
+      // The socket only serves this app's host process; keep other local users
+      // from injecting frames or pointer events.
+      await chmod(this.socketPath, 0o600);
+      this.assertRunning();
+
+      const readyPromise = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error(`overlay host did not become ready within ${timeoutMs}ms`));
+        }, timeoutMs);
+        this.waiter = { resolve, reject, timer };
+      });
+
+      let dmabufChannel: DmabufFdChannel | null = null;
+      if (this.dmabufAddonPath) {
+        try {
+          dmabufChannel = openDmabufFdChannel(this.dmabufAddonPath);
+        } catch (error) {
+          this.callbacks.onLog(
+            `DMA-BUF bridge unavailable; using bitmap fallback: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+      this.dmabufChannel = dmabufChannel;
+      const childArgs = [
+        "--socket",
+        this.socketPath,
+        ...this.extraArgs,
+        // Node remaps the stdio array entry at index 3 to child fd 3. The
+        // parent-side receiver descriptor number is unrelated in the child.
+        ...(dmabufChannel ? ["--dmabuf-fd", "3"] : []),
+      ];
+      const child = spawn(this.binaryPath, childArgs, {
         stdio: dmabufChannel
           ? ["ignore", "ignore", "pipe", dmabufChannel.receiverFd]
           : ["ignore", "ignore", "pipe"],
         env: process.env,
       });
-    } catch (error) {
-      dmabufChannel?.close();
-      this.dmabufChannel = null;
-      this.rejectWaiter(error instanceof Error ? error : new Error(String(error)));
-      server.close();
-      this.server = null;
-      await rm(this.socketPath, { force: true });
-      throw error;
-    }
-    dmabufChannel?.closeReceiverAfterSpawn();
-    this.child = child;
+      dmabufChannel?.closeReceiverAfterSpawn();
+      this.child = child;
 
-    child.stderr?.setEncoding("utf8");
-    child.stderr?.on("data", (chunk: string) => {
-      for (const line of chunk.split(/\r?\n/)) {
-        if (line.trim()) this.callbacks.onLog(line);
-      }
-    });
-    child.once("error", (error) => {
-      this.fail(new Error(`failed to spawn overlay host: ${error.message}`));
-    });
-    child.once("exit", (code, signal) => {
-      if (this.stopped) return;
-      this.fail(
-        new Error(`overlay host exited (code=${code}, signal=${signal})`),
-      );
-    });
+      child.stderr?.setEncoding("utf8");
+      child.stderr?.on("data", (chunk: string) => {
+        for (const line of chunk.split(/\r?\n/)) {
+          if (line.trim()) this.callbacks.onLog(line);
+        }
+      });
+      child.once("error", (error) => {
+        this.fail(new Error(`failed to spawn overlay host: ${error.message}`));
+      });
+      child.once("exit", (code, signal) => {
+        if (this.stopped) return;
+        this.fail(
+          new Error(`overlay host exited (code=${code}, signal=${signal})`),
+        );
+      });
 
-    try {
       await readyPromise;
+      this.assertRunning();
     } catch (error) {
+      if (this.stopped) {
+        await this.cleanupCancelledStart(server);
+        throw new Error("overlay host stopped", { cause: error });
+      }
       this.stop();
       throw error;
     }
@@ -343,12 +342,33 @@ export class PetOverlayHostClient {
       }, 750).unref();
     }
 
-    this.server?.close();
+    const server = this.server;
     this.server = null;
+    if (server) {
+      try { server.close(); } catch { /* not listening yet */ }
+    }
     void rm(this.socketPath, { force: true }).catch(() => {});
   }
 
+  private assertRunning(): void {
+    if (this.stopped) throw new Error("overlay host stopped");
+  }
+
+  private async cleanupCancelledStart(server: net.Server | null): Promise<void> {
+    this.ready = false;
+    this.rejectWaiter(new Error("overlay host stopped"));
+    if (server) {
+      try { server.close(); } catch { /* not listening yet */ }
+    }
+    if (this.server === server) this.server = null;
+    await rm(this.socketPath, { force: true }).catch(() => {});
+  }
+
   private attachSocket(socket: net.Socket): void {
+    if (this.stopped) {
+      socket.destroy();
+      return;
+    }
     if (this.socket) {
       socket.destroy();
       return;
