@@ -674,9 +674,12 @@ impl Overlay {
                 self.layer.commit();
                 self.send_position();
             }
-            Control::Move { x, y } => {
+            Control::Move { x, y, output } => {
                 self.x = x;
                 self.y = y;
+                if let Some(output) = output {
+                    self.switch_output(&output);
+                }
                 self.clamp_position();
                 self.apply_margins();
                 self.layer.commit();

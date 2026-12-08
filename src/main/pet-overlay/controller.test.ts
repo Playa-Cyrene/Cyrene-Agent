@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
     dmabufReadyChanges: boolean[];
     bitmapFallbacks: number;
   }>,
-  version: "0.2.0" as string,
+  version: "0.2.1" as string,
   dmabufReady: false,
   dmabufSendResult: "sent" as "sent" | "backpressure" | "fatal",
   windowOptions: [] as Array<{ webPreferences?: { offscreen?: unknown } }>,
@@ -63,7 +63,7 @@ function create(x = 2500, originX = 2238) {
 beforeEach(() => {
   vi.useFakeTimers();
   state.events = [];
-  state.version = "0.2.0";
+  state.version = "0.2.1";
   state.dmabufReady = false;
   state.dmabufSendResult = "sent";
   state.windowOptions = [];
@@ -313,7 +313,7 @@ describe("DMA-BUF 生命周期", () => {
     expect(state.events[0].bitmapFallbacks).toBe(0);
 
     state.events[0].callbacks.onEvent({
-      type: "ready", protocol: 2, version: "0.2.0", width: 400, height: 500,
+      type: "ready", protocol: 2, version: "0.2.1", width: 400, height: 500,
       output: "PRIMARY", scale: 1, dmabuf: true,
     });
     const next = textureFor(42);
@@ -329,7 +329,7 @@ describe("DMA-BUF 生命周期", () => {
     controllers.push(c);
     await Promise.resolve();
     const ready = (dmabuf: boolean) => state.events[0].callbacks.onEvent({
-      type: "ready", protocol: 2, version: "0.2.0", width: 400, height: 500,
+      type: "ready", protocol: 2, version: "0.2.1", width: 400, height: 500,
       output: "PRIMARY", scale: 1, dmabuf,
     });
     ready(false);
@@ -347,7 +347,7 @@ describe("DMA-BUF 生命周期", () => {
     controllers.push(c);
     await Promise.resolve();
     state.events[0].callbacks.onEvent({
-      type: "ready", protocol: 2, version: "0.2.0", width: 400, height: 500,
+      type: "ready", protocol: 2, version: "0.2.1", width: 400, height: 500,
       output: "PRIMARY", scale: 1, dmabuf: false,
     });
     await vi.advanceTimersByTimeAsync(3000);

@@ -272,7 +272,7 @@ export function createToastOverlayController(
     const pos = position();
     try { win.setBounds({ x: 0, y: 0, width: TOAST_WINDOW_WIDTH, height: contentHeight }); } catch { /* ignore */ }
     if (host && hostReady) {
-      host.sendControl({ type: "move", x: pos.x, y: pos.y });
+      host.sendControl({ type: "move", x: pos.x, y: pos.y, output: pos.output });
       host.sendControl({ type: "size", width: TOAST_WINDOW_WIDTH, height: contentHeight });
       if (latest) sendLatest();
     }

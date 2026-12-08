@@ -8,7 +8,7 @@ import { PetOverlayHostClient } from "./host-client";
 const tempDirs: string[] = [];
 
 function makeFakeHost(
-  readyOverrides: { protocol?: number; version?: string; dmabuf?: boolean } = { protocol: 2, version: "0.2.0", dmabuf: false },
+  readyOverrides: { protocol?: number; version?: string; dmabuf?: boolean } = { protocol: 2, version: "0.2.1", dmabuf: false },
   spawnMarker?: string,
 ): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-host-client-test-"));
@@ -151,8 +151,8 @@ describe.skipIf(process.platform !== "linux")("PetOverlayHostClient multi-instan
 
 describe.skipIf(process.platform !== "linux")("PetOverlayHostClient failure paths", () => {
   it.each([
-    [{ version: "0.1.5", protocol: 2 }, /HOST_VERSION_MISMATCH/],
-    [{ version: "0.2.0", protocol: 1 }, /PROTOCOL_MISMATCH/],
+    [{ version: "0.2.0", protocol: 2 }, /HOST_VERSION_MISMATCH/],
+    [{ version: "0.2.1", protocol: 1 }, /PROTOCOL_MISMATCH/],
     [{ protocol: 2 }, /HOST_VERSION_MISMATCH/],
   ])("rejects invalid ready handshake %#", async (ready, expected) => {
     const failures: Error[] = [];

@@ -28,6 +28,8 @@ pub enum Control {
     Move {
         x: i32,
         y: i32,
+        #[serde(default)]
+        output: Option<String>,
     },
     Show,
     Hide,
@@ -253,6 +255,27 @@ mod tests {
                 assert_eq!((protocol, width, height, x, y), (1, 400, 500, 12, 34));
                 assert_eq!(output.as_deref(), Some("HDMI-A-1"));
             }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn parses_move_with_optional_output_target() {
+        let movement: Control = serde_json::from_str(
+            r#"{"type":"move","x":12,"y":34,"output":"DP-2"}"#,
+        )
+        .unwrap();
+        match movement {
+            Control::Move { x, y, output } => {
+                assert_eq!((x, y), (12, 34));
+                assert_eq!(output.as_deref(), Some("DP-2"));
+            }
+            _ => panic!("wrong variant"),
+        }
+        let legacy: Control =
+            serde_json::from_str(r#"{"type":"move","x":1,"y":2}"#).unwrap();
+        match legacy {
+            Control::Move { output, .. } => assert_eq!(output, None),
             _ => panic!("wrong variant"),
         }
     }

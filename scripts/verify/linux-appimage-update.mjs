@@ -14,9 +14,9 @@ try{
     const target=path.join(directory,'Cyrene custom.AppImage');
     const old=`#!/usr/bin/python3\nfrom pathlib import Path\nPath(${JSON.stringify(path.join(directory,'old-started'))}).write_text('1.3.7')\n`;
     await writeFile(target,old);await chmod(target,0o755);
-    const wanted=mode==='host-mismatch'?'0.2.999':'0.2.0';
+    const wanted=mode==='host-mismatch'?'0.2.999':'0.2.1';
     const next=`#!/usr/bin/python3\nimport json,os,subprocess\nfrom pathlib import Path\ns=Path(os.environ['CYRENE_UPDATE_STATE'])\nst=json.loads(s.read_text())\n`
-      +(mode==='exit'?`raise SystemExit(7)\n`:`\nfor name in ('cyrene-overlay-host','cyrene-overlay-fullscreen'):\n result=subprocess.check_output([${JSON.stringify(path.join(repo,'resources/bin/linux'))}+'/'+name,'--version'],text=True).strip()\n if result!=name+' ${wanted}': raise SystemExit(8)\np=s.parent/('health-'+st['token']+'.json')\nt=p.with_suffix('.tmp')\nt.write_text(json.dumps({'token':st['token'],'version':'1.3.8','hostVersion':'0.2.0'}))\nt.replace(p)\n`);
+      +(mode==='exit'?`raise SystemExit(7)\n`:`\nfor name in ('cyrene-overlay-host','cyrene-overlay-fullscreen'):\n result=subprocess.check_output([${JSON.stringify(path.join(repo,'resources/bin/linux'))}+'/'+name,'--version'],text=True).strip()\n if result!=name+' ${wanted}': raise SystemExit(8)\np=s.parent/('health-'+st['token']+'.json')\nt=p.with_suffix('.tmp')\nt.write_text(json.dumps({'token':st['token'],'version':'1.3.8','hostVersion':'0.2.1'}))\nt.replace(p)\n`);
     const digest=createHash('sha512').update(mode==='checksum'?'bad':next).digest('base64');
     const yaml=`version: 1.3.8\nfiles:\n  - url: Cyrene-1.3.8.AppImage\n    sha512: ${digest}\n    size: ${Buffer.byteLength(next)}\npath: Cyrene-1.3.8.AppImage\nsha512: ${digest}\nreleaseDate: '2026-11-17T00:00:00.000Z'\n`;
     server=http.createServer((req,res)=>{if(req.url.split('?')[0]==='/latest-linux.yml'){res.end(yaml);}else if(req.url.split('?')[0]==='/Cyrene-1.3.8.AppImage'){res.setHeader('content-length',Buffer.byteLength(next));res.end(next);}else{res.statusCode=404;res.end();}});

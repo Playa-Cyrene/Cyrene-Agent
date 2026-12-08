@@ -9,7 +9,7 @@
  */
 
 export const PROTOCOL_VERSION = 2;
-export const OVERLAY_HOST_VERSION = "0.2.0";
+export const OVERLAY_HOST_VERSION = "0.2.1";
 
 export interface Rectangle {
   x: number;
@@ -43,6 +43,8 @@ export interface MoveMessage {
   type: "move";
   x: number;
   y: number;
+  /** Optional target output; when it changes, the host migrates the layer surface. */
+  output?: string;
 }
 
 export interface ShowMessage {

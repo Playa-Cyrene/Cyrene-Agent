@@ -139,6 +139,38 @@ describe("createToastOverlayController · host reconnect", () => {
     controller.dispose();
   });
 
+  it("目标输出变化时让宿主迁移提醒窗口", async () => {
+    let display = {
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+      label: "TEST-1",
+    };
+    const controller = createToastOverlayController({
+      isDev: false,
+      resolveDisplay: () => display,
+    });
+    controller.updateHeight(100);
+    controller.preload();
+    mocks.clients[0].resolveStart();
+    await flushPromises();
+
+    display = {
+      bounds: { x: 1920, y: 0, width: 1280, height: 720 },
+      workArea: { x: 1920, y: 0, width: 1280, height: 720 },
+      label: "TEST-2",
+    };
+    controller.syncVisibility(true);
+
+    expect(mocks.clients).toHaveLength(1);
+    expect(mocks.clients[0].sendControl).toHaveBeenCalledWith({
+      type: "move",
+      x: 1280 - TOAST_WINDOW_WIDTH,
+      y: 720 - 100,
+      output: "TEST-2",
+    });
+    controller.dispose();
+  });
+
   it("宿主退出后清空失效 client，并只按退避时间重建一次", async () => {
     const controller = createController();
     controller.syncVisibility(true);

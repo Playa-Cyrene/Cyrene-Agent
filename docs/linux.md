@@ -104,7 +104,7 @@ CYRENE_OVERLAY_SCALE=2 pnpm start
 CYRENE_PET_DMABUF=1 pnpm start
 ```
 
-宿主版本为 **0.2.0**、协议为 2；两侧要求 `ready.version/protocol` 完整匹配，`init.protocol` 和帧 `seq` 也是必填字段。两个宿主在首个不匹配或缺失字段错误后停止处理后续消息并关闭，不再因排队中的重复握手写出第二个错误。bitmap 帧由一行 JSON 头加 `stride × height` 字节组成，物理尺寸由逻辑尺寸和整数 buffer scale 决定。主进程使用全局坐标，wire `init/move` 使用输出内坐标，`position` 回传输出名称/原点/scale。拖拽累计全局位移，松手后选输出并重建 surface。
+宿主版本为 **0.2.1**、协议为 2；两侧要求 `ready.version/protocol` 完整匹配，`init.protocol` 和帧 `seq` 也是必填字段。两个宿主在首个不匹配或缺失字段错误后停止处理后续消息并关闭，不再因排队中的重复握手写出第二个错误。bitmap 帧由一行 JSON 头加 `stride × height` 字节组成，物理尺寸由逻辑尺寸和整数 buffer scale 决定。主进程使用全局坐标，wire `init/move` 使用输出内坐标，`position` 回传输出名称/原点/scale。拖拽累计全局位移，松手后选输出并重建 surface。
 
 ```json
 {"type":"init","protocol":2,"width":400,"height":500,"x":100,"y":100,"scale":2,"output":"HDMI-A-1","dmabuf":true}

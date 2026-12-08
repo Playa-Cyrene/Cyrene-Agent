@@ -493,7 +493,7 @@ impl State {
                 self.last_attached_seq = None;
                 self.redraw();
             }
-            Control::Move { x, y } => {
+            Control::Move { x, y, .. } => {
                 self.x = x;
                 self.y = y;
                 self.clamp();

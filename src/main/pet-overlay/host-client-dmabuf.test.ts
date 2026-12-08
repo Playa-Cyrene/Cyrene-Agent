@@ -38,7 +38,7 @@ const socket = net.createConnection(process.argv[index + 1]);
 const messages = [];
 let buffer = "";
 socket.setEncoding("utf8");
-socket.write(${JSON.stringify(JSON.stringify({ type: "ready", protocol: 2, version: "0.2.0", width: 400, height: 500, output: "TEST-1", scale: 1, dmabuf: true }) + "\n")});
+socket.write(${JSON.stringify(JSON.stringify({ type: "ready", protocol: 2, version: "0.2.1", width: 400, height: 500, output: "TEST-1", scale: 1, dmabuf: true }) + "\n")});
 socket.on("data", (chunk) => {
   buffer += chunk;
   let newline;
