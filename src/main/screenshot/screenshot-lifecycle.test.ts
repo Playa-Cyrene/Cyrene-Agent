@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +29,9 @@ beforeEach(() => {
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
   vi.stubEnv("WAYLAND_DISPLAY", "wayland-test");
   mocks.directory = mkdtempSync(path.join(os.tmpdir(), "cyrene-hotkey-lifecycle-"));
+  // initializeScreenshotService starts mkdir(screenshots) in the background.
+  // Pre-create it so teardown cannot race an in-flight directory creation.
+  mkdirSync(path.join(mocks.directory, "screenshots"), { recursive: true });
   mocks.active.clear(); mocks.failures.clear(); mocks.quit = [];
   mocks.fallback.mockReturnValue(false);
   mocks.conflict.mockReturnValue(false);
