@@ -433,6 +433,54 @@ describe("模型清单编辑组件", () => {
     expect(listItems(host).map(rowText)).toEqual(["glm-x"]);
   });
 
+  it("刷新回包保留同档案中刚修改的模型参数和默认模型", async () => {
+    let finishRefresh!: (value: { ok: true; models: string[] }) => void;
+    const settings = installSettings([OPENCODE_PROFILE], "p-opencode");
+    settings.discoverModels.mockImplementationOnce(() => new Promise((resolve) => {
+      finishRefresh = resolve as typeof finishRefresh;
+    }));
+    const host = await renderPanel();
+    const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
+    if (!refresh) throw new Error("OpenCode refresh button not found");
+    await act(async () => { refresh.click(); });
+
+    const targetRow = listItems(host).find((row) => rowText(row) === "deepseek-v4.1-flash");
+    const edit = targetRow?.querySelector<HTMLButtonElement>(".cy-model-list-item__edit");
+    if (!edit) throw new Error("model edit button not found");
+    await act(async () => { edit.click(); });
+
+    const dialog = document.querySelector<HTMLElement>("[role='dialog']");
+    const contextInput = dialog?.querySelector<HTMLInputElement>("input[type='number']");
+    const multimodalSwitch = dialog?.querySelector<HTMLElement>("[role='switch']");
+    if (!dialog || !contextInput || !multimodalSwitch) throw new Error("model option controls not found");
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      setValue?.call(contextInput, "64000");
+      contextInput.dispatchEvent(new Event("input", { bubbles: true }));
+      multimodalSwitch.click();
+    });
+    const saveOption = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.replace(/\s/g, "") === "保存修改");
+    if (!saveOption) throw new Error("model option save button not found");
+    await act(async () => { saveOption.click(); });
+
+    const kimiRow = listItems(host).find((row) => rowText(row) === "kimi-k3");
+    const kimiRadio = kimiRow ? radioOf(kimiRow) : undefined;
+    if (!kimiRadio) throw new Error("kimi default radio not found");
+    await act(async () => { kimiRadio.click(); });
+
+    await act(async () => {
+      finishRefresh({ ok: true, models: ["deepseek-v4.1-flash", "kimi-k3"] });
+    });
+    expect(listItems(host)[1].classList.contains("is-selected")).toBe(true);
+
+    const payload = await saveAndGetPayload(settings);
+    expect(payload.model).toBe("kimi-k3");
+    expect(payload.modelOptions).toMatchObject({
+      "deepseek-v4.1-flash": { contextWindowTokens: 64000, multimodal: false },
+    });
+  });
+
   it("刷新期间修改 API Key 会丢弃旧请求结果", async () => {
     let finishRefresh!: (value: { ok: true; models: string[] }) => void;
     const settings = installSettings([OPENCODE_PROFILE], "p-opencode");

@@ -643,11 +643,11 @@ export function ModelSettingsPanel({ searchTarget }: { searchTarget?: { id: stri
       }
       const knownVisionModels = new Set(discoveryPreset.visionModels ?? []);
       setModels(discovered);
-      setModelOptions(Object.fromEntries(discovered.map((item) => [
+      setModelOptions((current) => Object.fromEntries(discovered.map((item) => [
         item,
-        modelOptions[item] ?? defaultModelOption(knownVisionModels.has(item)),
+        current[item] ?? defaultModelOption(knownVisionModels.has(item)),
       ])));
-      if (!discovered.includes(model)) setModel(discovered[0]);
+      setModel((current) => discovered.includes(current) ? current : discovered[0]);
       setStatus({
         kind: "success",
         text: t("settingsPage.modelSettings.modelListRefreshSuccess", { count: discovered.length }),
