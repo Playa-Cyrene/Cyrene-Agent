@@ -187,6 +187,10 @@ After starting the application, **click the system tray icon → Open Settings**
 
 Configuration is stored in the application's `<userData>/` directory. Most changes do not require a restart.
 
+### What happens to the Windows sandbox after upgrading?
+
+If the Windows sandbox was provisioned by an earlier release, the first restricted Shell command that needs to modify a workspace may request UAC once to migrate the SRT 0.0.83 install state. Restricted Shell commands remain blocked until that step is confirmed.
+
 ---
 
 ## ❓ FAQ
