@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PetOverlayHostClient } from "./host-client";
 
@@ -51,6 +52,7 @@ socket.on("error", () => process.exit(1));
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -67,6 +69,30 @@ describe.skipIf(process.platform !== "linux")("PetOverlayHostClient", () => {
 
     await expect(starting).rejects.toThrow(/overlay host stopped/);
     expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.existsSync(client.socketFilePath)).toBe(false);
+  });
+
+  it("does not hang when stopped before the listen callback", async () => {
+    let enterListen!: () => void;
+    const enteredListen = new Promise<void>((resolve) => { enterListen = resolve; });
+    const createServer = net.createServer.bind(net);
+    vi.spyOn(net, "createServer").mockImplementationOnce(((listener: ((socket: net.Socket) => void) | undefined) => {
+      const server = createServer(listener);
+      vi.spyOn(server, "listen").mockImplementation((() => {
+        enterListen();
+        return server;
+      }) as typeof server.listen);
+      return server;
+    }) as typeof net.createServer);
+    const client = new PetOverlayHostClient(makeFakeHost(), {
+      onEvent: () => {}, onFailure: () => {}, onLog: () => {},
+    });
+
+    const starting = client.start(500);
+    await enteredListen;
+    client.stop();
+
+    await expect(starting).rejects.toThrow(/overlay host stopped/);
     expect(fs.existsSync(client.socketFilePath)).toBe(false);
   });
 

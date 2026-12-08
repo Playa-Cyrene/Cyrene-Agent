@@ -51,6 +51,7 @@ export class PetOverlayHostClient {
   private ready = false;
   private stopped = false;
   private waiter: StartWaiter | null = null;
+  private cancelStart: ((error: Error) => void) | null = null;
   private dmabufChannel: DmabufFdChannel | null = null;
   private dmabufReady = false;
   private bitmapFallbackActive = false;
@@ -85,24 +86,30 @@ export class PetOverlayHostClient {
 
   async start(timeoutMs = 8000): Promise<void> {
     let server: net.Server | null = null;
+    let rejectStart!: (error: Error) => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      rejectStart = reject;
+    });
+    this.cancelStart = rejectStart;
     try {
       this.assertRunning();
-      await rm(this.socketPath, { force: true });
+      await Promise.race([rm(this.socketPath, { force: true }), cancelled]);
       this.assertRunning();
 
       server = net.createServer((socket) => this.attachSocket(socket));
       this.server = server;
-      await new Promise<void>((resolve, reject) => {
+      const listening = new Promise<void>((resolve, reject) => {
         server!.once("error", reject);
         server!.listen(this.socketPath, () => {
           server!.off("error", reject);
           resolve();
         });
       });
+      await Promise.race([listening, cancelled]);
       this.assertRunning();
       // The socket only serves this app's host process; keep other local users
       // from injecting frames or pointer events.
-      await chmod(this.socketPath, 0o600);
+      await Promise.race([chmod(this.socketPath, 0o600), cancelled]);
       this.assertRunning();
 
       const readyPromise = new Promise<void>((resolve, reject) => {
@@ -158,7 +165,7 @@ export class PetOverlayHostClient {
         );
       });
 
-      await readyPromise;
+      await Promise.race([readyPromise, cancelled]);
       this.assertRunning();
     } catch (error) {
       if (this.stopped) {
@@ -167,6 +174,8 @@ export class PetOverlayHostClient {
       }
       this.stop();
       throw error;
+    } finally {
+      if (this.cancelStart === rejectStart) this.cancelStart = null;
     }
   }
 
@@ -318,6 +327,8 @@ export class PetOverlayHostClient {
     this.stopped = true;
     this.ready = false;
     this.dmabufReady = false;
+    this.cancelStart?.(new Error("overlay host stopped"));
+    this.cancelStart = null;
     this.rejectWaiter(new Error("overlay host stopped"));
 
     this.sendControl({ type: "quit" });
