@@ -59,7 +59,7 @@ const NOTES_EN: Readonly<Record<string, string>> = {
   "2026-10-07 发布；固定型号名，无日期后缀、无别名。": "Released 2026-10-07; a fixed model name with no date suffix and no alias.",
   "2026-11-09 发布；固定型号名，无日期后缀。": "Released 2026-11-09; a fixed model name with no date suffix.",
   "官方说明非默认 temperature/top_p/top_k 返回 400；未加采样白名单即不注入采样参数。": "Officially, non-default temperature/top_p/top_k return a 400; with no sampling allowlist, no sampling parameters are sent.",
-  "2026-09-30 发布的旗舰推理模型（Stable）；固定型号名，无日期后缀。": "Flagship reasoning model released 2026-09-30 (Stable); a fixed model name with no date suffix.",
+  "官方已弃用；2026-12-15 起官方 API 请求自动转发至 gemini-4-carbon 并按 Carbon 费率计费；建议选择 Carbon；保留名称，不改写用户请求。": "Deprecated by Google; from 2026-12-15 official API requests automatically route to gemini-4-carbon at Carbon rates. Prefer Carbon; the model name is sent as provided.",
   "2026-11-10 正式发布（GA）；固定型号名，无日期后缀。": "Generally available (GA) since 2026-11-10; a fixed model name with no date suffix.",
   "2026-11-12 正式发布（GA），免费层与付费层均可用；固定型号名，无日期后缀。": "Generally available (GA) since 2026-11-12 on both the free and paid tiers; a fixed model name with no date suffix.",
   "2026-11-18 正式发布（GA），仅付费层可用；固定型号名，无日期后缀。": "Generally available (GA) since 2026-11-18 on the paid tier only; a fixed model name with no date suffix.",

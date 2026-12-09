@@ -382,6 +382,7 @@ describe.each(["gemini-4-argon", "gemini-4-carbon"])("%s 请求体", (model) => 
 
   test("未设置档位 → reasoning_effort=medium，且不发 temperature", () => {
     const body = argonBody();
+    expect(body.model).toBe(model);
     expect(body.reasoning_effort).toBe("medium");
     expect("temperature" in body).toBe(false);
   });
