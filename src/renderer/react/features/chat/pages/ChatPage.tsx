@@ -117,6 +117,18 @@ export {
 // 空列表固定引用：sessionsByMode[mode] 未加载时避免每次渲染产生新数组穿透导航 memo
 const EMPTY_SESSIONS: ChatSessionMeta[] = [];
 
+interface ModeSessionState {
+  started: number;
+  applied: number;
+  selectionGeneration: number;
+  pendingSelection?: { id: string; sidebarRequest?: number };
+  deletedActiveId?: string;
+  // 没有可用的替代会话时，新草稿继续沿用旧会话的文字和附件。
+  draftScope?: string;
+  reselecting: Map<number, number>;
+  detailRead?: { id: string; generation: number; request: number; history: Promise<ChatSession | null> };
+}
+
 // 会话列表内容浅比较：run 结束等触发的重复刷新内容未变时保持原引用，
 // 避免无谓的 sessionsByMode 新引用穿透导航/侧栏 memo（阶段 1A）
 function sessionMetaListEqual(a: ChatSessionMeta[], b: ChatSessionMeta[]): boolean {
@@ -144,7 +156,7 @@ function sessionMetaListEqual(a: ChatSessionMeta[], b: ChatSessionMeta[]): boole
 /** 导航动作函数的最小签名（供 navActionsRef 转发，见组件内注释） */
 interface NavActions {
   createNewTask: () => Promise<void>;
-  selectSession: (sessionId: string, targetMode?: ConversationMode) => Promise<void>;
+  selectSession: (sessionId: string, targetMode?: ConversationMode) => Promise<boolean>;
   handleRenameSession: (sessionId: string, newTitle: string) => Promise<void>;
   handleDeleteSession: (sessionId: string) => Promise<void>;
   handleTogglePinSession: (sessionId: string, pinned: boolean) => Promise<void>;
@@ -236,7 +248,10 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const [unreadSessionIds, setUnreadSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const prevSidebarSessionsRef = useRef<ChatSessionMeta[] | null>(null);
   const [sidebarOrganization, setSidebarOrganization] = useState<SidebarOrganizationSnapshot | null>(null);
-  const [activeSessionIds, setActiveSessionIds] = useState<Partial<Record<ConversationMode, string>>>({});
+  const sidebarRefresh = useRef({ started: 0, applied: 0 });
+  const modeSessions = useRef<Partial<Record<ConversationMode, ModeSessionState>>>({});
+  // null 表示旧会话已删除，正在校正发送目标。缺省时是可提交的新草稿。
+  const [activeSessionIds, setActiveSessionIds] = useState<Partial<Record<ConversationMode, string | null>>>({});
 
   const [modelBusyByMode, setModelBusyByMode] = useState<Partial<Record<ConversationMode, boolean>>>({});
   const [interactionsBySession, setInteractionsBySession] = useState<SessionInteractionState>({});
@@ -284,7 +299,6 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const activeModeRef = useRef(mode);
   const activeSessionIdsRef = useRef(activeSessionIds);
   const activeScopeRef = useRef(`mode:${mode}`);
-  const sessionSelectionGeneration = useRef(0);
   const sidebarSelectionRequest = useRef(0);
 
   const activeRunsBySession = useRef<Record<string, { assistantId: string; runId?: string; mode: ConversationMode }>>({});
@@ -314,7 +328,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     replaceSessionMessages,
     appendMessages,
     patchMessageAttachments: updateMessageAttachments,
-  } = useSessionMessages((targetMode) => activeSessionIdsRef.current[targetMode]);
+  } = useSessionMessages((targetMode) => activeSessionIdsRef.current[targetMode] ?? undefined);
 
   // 定时任务执行事件：任务触发/流式回复/终态展示在当前会话（主进程 scheduler-runner 推送）
   useSchedulerEvents({
@@ -324,7 +338,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
 
   // 渠道消息镜像：微信/飞书等外部渠道收发消息以临时系统消息展示在当前会话（dispatcher 推送）
   useChannelMirrorEvents({
-    getActiveSessionId: () => activeSessionIdsRef.current[activeModeRef.current],
+    getActiveSessionId: () => activeSessionIdsRef.current[activeModeRef.current] ?? undefined,
     appendMessages,
   });
 
@@ -445,8 +459,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     messageId: string;
   } | null>(null);
 
-  const activeSessionId = activeSessionIds[mode];
-  const scopeKey = activeSessionId ?? `mode:${mode}`;
+  const activeSessionId = activeSessionIds[mode] ?? undefined;
+  const restoringDeletedSession = activeSessionIds[mode] === null;
+  const scopeKey = activeSessionId ?? modeSessions.current[mode]?.draftScope ?? `mode:${mode}`;
   useEffect(() => {
     setPreview(null);
     setActiveTabId((id) => id === "preview" ? null : id);
@@ -600,8 +615,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const store = chatStore();
     if (!store) return;
     const refresh = () => {
-      void refreshSidebarData();
-      void refreshSessions(activeModeRef.current, true);
+      void refreshSessionsRef.current(activeModeRef.current, true);
       // 队列投影对账：刷新当前各模式活跃会话与所有仍有投影的会话
       // （其他窗口可能入队/删除/认领；会话已删时 pendingList 返回 null 清除投影）
       const sessionIds = new Set<string>(Object.keys(pendingQueueBySessionRef.current));
@@ -612,7 +626,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     };
     const off = store.onChanged(refresh);
     const offOrganization = store.onSidebarOrganizationChanged(refreshSidebarData);
-    void refreshSidebarData();
+    refreshSidebarData();
     return () => { off(); offOrganization(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -623,7 +637,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const prev = prevSidebarSessionsRef.current;
     prevSidebarSessionsRef.current = sidebarSessions;
     if (!prev || prev === sidebarSessions) return;
-    const viewingIds = new Set(Object.values(activeSessionIdsRef.current).filter(Boolean));
+    const viewingIds = new Set(Object.values(activeSessionIdsRef.current).filter((id) => id != null));
     const newlyUnread = collectNewlyUnreadSessionIds(prev, sidebarSessions, viewingIds);
     if (newlyUnread.length === 0) return;
     setUnreadSessionIds((current) => {
@@ -675,7 +689,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       currentMode: activeModeRef.current as ReactSessionMode,
       openSession: openSessionById,
       refreshSessions: async (targetMode, selectCurrent) => {
-        await refreshSessions(targetMode as ConversationMode, selectCurrent);
+        await refreshModeSessions(targetMode as ConversationMode, selectCurrent);
       },
     }).catch((error) => {
       console.error("[ChatPage] Failed to bootstrap React session:", error);
@@ -816,13 +830,45 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     });
   }
 
-  async function selectSession(sessionId: string, targetMode: ConversationMode = mode) {
+  function sessionStateFor(targetMode: ConversationMode): ModeSessionState {
+    return modeSessions.current[targetMode] ??= { started: 0, applied: 0, selectionGeneration: 0, reselecting: new Map() };
+  }
+
+  async function selectSession(sessionId: string, targetMode: ConversationMode = mode, source?: "sidebar"): Promise<boolean> {
     const store = chatStore();
-    if (!store) return;
-    const generation = ++sessionSelectionGeneration.current;
-    const session = await store.get(sessionId);
-    if (!session || generation !== sessionSelectionGeneration.current) return;
-    setActiveSession(session);
+    if (!store) return false;
+    const state = sessionStateFor(targetMode);
+    const applied = state.applied;
+    const sidebarRequest = source === "sidebar" ? sidebarSelectionRequest.current : undefined;
+    const generation = ++state.selectionGeneration;
+    const selection = { id: sessionId, sidebarRequest };
+    state.pendingSelection = selection;
+    let session: ChatSession | null;
+    try {
+      session = await store.get(sessionId).catch((error) => {
+        if (!source) throw error;
+        console.error("[ChatPage] Failed to read selected session:", error);
+        return null;
+      });
+      if (sidebarRequest !== undefined && sidebarRequest !== sidebarSelectionRequest.current) return false;
+      if (state.selectionGeneration !== generation || state.pendingSelection !== selection) return false;
+    } finally {
+      if (state.pendingSelection === selection) delete state.pendingSelection;
+    }
+    if (!session || (state.deletedActiveId === sessionId && applied !== state.applied)) {
+      if (source === "sidebar" && targetMode === activeModeRef.current) await refreshModeSessions(targetMode, true, sessionId);
+      return false;
+    }
+    applySessionSelection(session, targetMode);
+    return true;
+  }
+
+  function applySessionSelection(session: ChatSession, targetMode: ConversationMode) {
+    const sessionId = session.id;
+    const state = sessionStateFor(targetMode);
+    delete state.draftScope;
+    if (state.deletedActiveId === sessionId) delete state.deletedActiveId;
+    if (targetMode === activeModeRef.current) setActiveSession(session);
     // 环形图快照初始化：session 级（压缩后写入）与消息级（最近 run 留下）取最新；
     // 分母统一换成主进程实时解析的窗口容量，避免展示陈旧值。
     setSessionContextUsageBySession((current) => {
@@ -869,7 +915,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       ...current,
       [targetMode]: session.workspaceBinding?.displayName,
     }));
-    if (targetMode === activeModeRef.current) void store.setActiveSession(sessionId, targetMode);
+    if (targetMode === activeModeRef.current) void chatStore()?.setActiveSession(sessionId, targetMode);
     // 切到会话即对账队列投影，并尝试消费队列/恢复残留认领
     // （页面刷新、进程重启后队列消费的恢复入口；会话忙或队列空时内部直接返回）
     void queueFlow.syncProjection(sessionId);
@@ -909,48 +955,121 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     return opened;
   }
 
-  async function refreshSessions(targetMode: ConversationMode, selectCurrent: boolean) {
-    const store = chatStore();
-    if (!store) return;
-    const listed = await store.list({ mode: targetMode });
-    void refreshSidebarData();
-    // 内容未变时返回原引用：React 对同引用 state 会 bailout，导航/侧栏 memo 不再被重复刷新穿透
-    setSessionsByMode((current) => {
-      const existing = current[targetMode];
-      if (existing && sessionMetaListEqual(existing, listed)) return current;
-      return { ...current, [targetMode]: listed };
-    });
-    if (!selectCurrent) return;
-    const currentId = activeSessionIdsRef.current[targetMode];
-    const nextId = listed.some((session) => session.id === currentId) ? currentId : listed[0]?.id;
-    if (nextId) {
-      await selectSession(nextId, targetMode);
-      return;
-    }
-    setActiveSessionIds((current) => {
-      const next = { ...current };
-      delete next[targetMode];
-      activeSessionIdsRef.current = next;
-      return next;
-    });
-    setWorkspaceNames((current) => ({ ...current, [targetMode]: undefined }));
-    if (targetMode === activeModeRef.current) void store.setActiveSession(null, targetMode);
+  function refreshSessions(targetMode: ConversationMode, selectCurrent: boolean) {
+    refreshSidebarData();
+    return refreshModeSessions(targetMode, selectCurrent);
   }
 
-  async function refreshSidebarData() {
+  async function refreshModeSessions(targetMode: ConversationMode, requestSelection: boolean, failedSessionId?: string) {
     const store = chatStore();
     if (!store) return;
+    const state = sessionStateFor(targetMode);
+    const request = ++state.started;
+    const generation = state.selectionGeneration;
+    const activeAtStart = activeSessionIdsRef.current[targetMode];
+    // 同一选择下的每次刷新只负责释放自己继承的重选意图。
+    const reselect = requestSelection || state.reselecting.has(generation);
+    if (reselect) state.reselecting.set(generation, (state.reselecting.get(generation) ?? 0) + 1);
     try {
-      const [listed, organization] = await Promise.all([
-        store.list(),
-        store.getSidebarOrganization(),
-      ]);
+      const listed = await store.list({ mode: targetMode }).catch((error) => {
+        console.error("[ChatPage] Failed to refresh mode sessions:", error);
+        return null;
+      });
+      if (!listed || request <= state.applied) return;
+      state.applied = request;
+      const previousRead = state.detailRead;
+      delete state.detailRead;
+      const currentId = activeSessionIdsRef.current[targetMode];
+      const currentListed = listed.some((session) => session.id === currentId);
+      // 保留原草稿的作用域，列表确认删除后立即停用它的发送入口。
+      const targetDeleted = !!currentId && !currentListed
+        && (currentId === activeAtStart || generation === state.selectionGeneration);
+      if (targetDeleted) {
+        state.deletedActiveId = currentId;
+        state.draftScope = currentId;
+        setActiveSessionIds((current) => {
+          const next = { ...current, [targetMode]: null };
+          activeSessionIdsRef.current = next;
+          return next;
+        });
+      }
+      const replacingDeleted = targetDeleted || currentId === null;
+      if (replacingDeleted && targetMode === activeModeRef.current) void store.setActiveSession(null, targetMode);
+      // 内容未变时返回原引用：React 对同引用 state 会 bailout，导航/侧栏 memo 不再被重复刷新穿透
+      setSessionsByMode((current) => {
+        const existing = current[targetMode];
+        if (existing && sessionMetaListEqual(existing, listed)) return current;
+        return { ...current, [targetMode]: listed };
+      });
+      if (targetMode !== activeModeRef.current || generation !== state.selectionGeneration) return;
+      if (!state.reselecting.has(generation) && !targetDeleted && currentId !== null) return;
+      const pending = state.pendingSelection;
+      if (pending) {
+        const stillSelected = pending.sidebarRequest === undefined || pending.sidebarRequest === sidebarSelectionRequest.current;
+        if (stillSelected && pending.id !== currentId && listed.some((session) => session.id === pending.id)) return;
+        delete state.pendingSelection;
+      }
+      const firstId = currentListed ? currentId : listed.find((entry) => entry.id !== failedSessionId)?.id ?? listed[0]?.id;
+      const candidates = new Set<string>();
+      if (replacingDeleted && !requestSelection && previousRead?.generation === generation
+        && listed.some((entry) => entry.id === previousRead.id)) candidates.add(previousRead.id);
+      if (firstId) candidates.add(firstId);
+      if (replacingDeleted) {
+        for (const { id } of listed) {
+          if (id !== failedSessionId) candidates.add(id);
+        }
+      }
+      for (const nextId of candidates) {
+        const previous = previousRead?.id === nextId && previousRead.generation === generation ? previousRead.history : undefined;
+        // 置顶和改名只更新列表。会话变更要读新详情，读取异常时仍可用同一目标的在途结果。
+        const history = !requestSelection && previous ? previous : store.get(nextId).catch((error) => {
+          console.error("[ChatPage] Failed to read selected session:", error);
+          return previous ?? null;
+        });
+        state.detailRead = { id: nextId, generation, request, history };
+        const session = await history;
+        if (state.applied !== request || state.selectionGeneration !== generation || targetMode !== activeModeRef.current) return;
+        if (session) {
+          applySessionSelection(session, targetMode);
+          return;
+        }
+        if (!replacingDeleted) return;
+      }
+      setActiveSessionIds((current) => {
+        const next = { ...current };
+        delete next[targetMode];
+        activeSessionIdsRef.current = next;
+        return next;
+      });
+      setWorkspaceNames((current) => ({ ...current, [targetMode]: undefined }));
+      if (!replacingDeleted) void store.setActiveSession(null, targetMode);
+    } finally {
+      if (state.detailRead?.request === request) delete state.detailRead;
+      if (reselect) {
+        const remaining = state.reselecting.get(generation)! - 1;
+        if (remaining) state.reselecting.set(generation, remaining);
+        else state.reselecting.delete(generation);
+      }
+    }
+  }
+
+  function refreshSidebarData() {
+    const store = chatStore();
+    if (!store) return;
+    const request = ++sidebarRefresh.current.started;
+    void store.list().then((listed) => {
+      if (request <= sidebarRefresh.current.applied) return;
+      sidebarRefresh.current.applied = request;
       const workAndCode = listed.filter((session) => session.mode === "work" || session.mode === "code");
       setSidebarSessions((current) => sessionMetaListEqual(current, workAndCode) ? current : workAndCode);
-      setSidebarOrganization(organization);
-    } catch (error) {
-      console.error("[ChatPage] Failed to refresh sidebar organization:", error);
-    }
+    }).catch((error) => console.error("[ChatPage] Failed to refresh sidebar sessions:", error));
+    void store.getSidebarOrganization().then(applySidebarSnapshot)
+      .catch((error) => console.error("[ChatPage] Failed to refresh sidebar organization:", error));
+  }
+
+  function applySidebarSnapshot(snapshot: SidebarOrganizationSnapshot) {
+    // 读取与保存的回包可能交错，以主进程修订号为准。
+    setSidebarOrganization((current) => current && current.revision >= snapshot.revision ? current : snapshot);
   }
 
   const saveSidebarOrganization = useCallback(async (draft: SidebarOrganizationDraft): Promise<boolean> => {
@@ -968,9 +1087,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         groupMembers: draft.groupMembers,
       };
       const result = await store.applySidebarOrganization(base.revision, cleanDraft);
-      setSidebarOrganization(result.snapshot);
+      applySidebarSnapshot(result.snapshot);
       if (!result.ok) {
-        if (result.reason === "conflict") void refreshSidebarData();
+        if (result.reason === "conflict") refreshSidebarData();
         feedback.notice({ tone: "error", message: t("sidebar.organizationSaveFailed") });
         return false;
       }
@@ -1406,6 +1525,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const targetMode = mode;
     const store = chatStore();
     if (!store) return;
+    const state = sessionStateFor(targetMode);
+    ++state.selectionGeneration;
+    delete state.pendingSelection;
 
     // 点“新建”不真正创建 session，只清空当前模式的状态并回到欢迎页。
     // 工作区保留：如果当前 session 已绑定项目，新任务继续在该项目下创建；
@@ -1419,6 +1541,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         }
       : pendingWorkspaceByMode[targetMode];
 
+    delete state.draftScope;
     setActiveSessionIds((current) => {
       const next = { ...current };
       delete next[targetMode];
@@ -1488,6 +1611,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   }
 
   async function sendMessage(content: string) {
+    if (restoringDeletedSession || (activeSessionId && modeSessions.current[mode]?.deletedActiveId === activeSessionId)) return;
     const parsedMessage = parseComposerMessage(mode, content);
     if (!parsedMessage.rawContent) return;
     // 回执前保留草稿；连按 Enter 只提交同一份草稿一次。
@@ -1593,7 +1717,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     // 会话忙时留在队列等 run 结束消费；空闲时立即认领派发——
     // 发送瞬间的并发由主进程 claim 原子性与 SESSION_RUN_ACTIVE 守卫兜底。
     // 入队失败/异常时流程内部复用原稳定标识，重试靠主进程幂等去重不产生重复消息。
-    if (submission.stop.requested) return;
+    if (submission.stop.requested || modeSessions.current[targetMode]?.deletedActiveId === sessionId) return;
     const enqueued = await queueFlow.enqueue(sessionId, targetMode, {
       id: userMessageId,
       rawContent: message,
@@ -1927,7 +2051,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   // 外层回调引用恒定，配合 React.memo 让导航/侧栏子树在流式期间保持命中。
   const navActionsRef = useRef<NavActions>({
     createNewTask: () => Promise.resolve(),
-    selectSession: () => Promise.resolve(),
+    selectSession: () => Promise.resolve(false),
     handleRenameSession: () => Promise.resolve(),
     handleDeleteSession: () => Promise.resolve(),
     handleTogglePinSession: () => Promise.resolve(),
@@ -1936,7 +2060,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   // 渲染期同步最新实现（函数声明在组件体内提升，此处可安全引用）
   navActionsRef.current = {
     createNewTask,
-    selectSession,
+    selectSession: (id, targetMode) => selectSession(id, targetMode, "sidebar"),
     handleRenameSession,
     handleDeleteSession,
     handleTogglePinSession,
@@ -1952,7 +2076,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     pageRef.current?.classList.toggle("is-collapsed");
   }, []);
   const navModeChange = useCallback((nextMode: string) => {
-    if (isConversationMode(nextMode)) setMode(nextMode);
+    if (!isConversationMode(nextMode) || nextMode === activeModeRef.current) return;
+    ++sidebarSelectionRequest.current;
+    setMode(nextMode);
   }, []);
   const navNewTask = useCallback(() => {
     void navActionsRef.current.createNewTask();
@@ -1965,8 +2091,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     if (targetMode && targetMode !== activeModeRef.current) setMode(targetMode);
     const modeToSelect = targetMode ?? activeModeRef.current;
     const requestId = ++sidebarSelectionRequest.current;
-    void navActionsRef.current.selectSession(sessionId, modeToSelect).then(() => {
-      if (sidebarSelectionRequest.current === requestId && activeSessionIdsRef.current[modeToSelect] === sessionId) {
+    void navActionsRef.current.selectSession(sessionId, modeToSelect).then((selected) => {
+      if (selected && sidebarSelectionRequest.current === requestId && activeModeRef.current === modeToSelect
+        && activeSessionIdsRef.current[modeToSelect] === sessionId) {
         void chatStore()?.setActiveSession(sessionId, modeToSelect);
       }
     });
@@ -2169,7 +2296,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
           )}
           <ComposerSlot
             composer={<ChatComposer
-              restoringSession={!bootstrapCompleted}
+              restoringSession={!bootstrapCompleted || restoringDeletedSession}
             value={draft}
             mode={mode}
             docked={hasMessages}
