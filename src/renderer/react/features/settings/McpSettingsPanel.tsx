@@ -445,6 +445,9 @@ interface McpRuntimeState {
 /** 麦当劳官方远程 MCP（open.mcd.cn 申请 Token 后填入请求头） */
 const MCD_MCP_URL = "https://mcp.mcd.cn";
 
+/** Floo 官方远程 MCP（getfloo.com 申请 API Key 后以 Bearer 填入请求头） */
+const FLOO_MCP_URL = "https://api.getfloo.com/mcp";
+
 export function McpSettingsPanel() {
   const { t } = useTranslation();
   const [configs, setConfigs] = useState<McpServerConfigView[] | null>(null);
@@ -619,6 +622,26 @@ export function McpSettingsPanel() {
                 })}
               >
                 {(configs ?? []).some((c) => c.url === MCD_MCP_URL) ? t("settingsPage.mcp.alreadyAdded") : t("settingsPage.mcp.addRecommended")}
+              </Button>
+            </div>
+          </div>
+          <div className="cy-settings-row">
+            <div className="cy-settings-row__copy">
+              <strong data-settings-search-id="settingsPage.mcp.flooName">{t("settingsPage.mcp.flooName")}</strong>
+              <span>{t("settingsPage.mcp.flooDescription")}</span>
+              <span className="cy-settings-mcp__detail">{FLOO_MCP_URL}</span>
+            </div>
+            <div className="cy-settings-row__control">
+              <Button
+                disabled={(configs ?? []).some((c) => c.url === FLOO_MCP_URL)}
+                onClick={() => openAddModal({
+                  name: t("settingsPage.mcp.flooName"),
+                  transport: "http",
+                  url: FLOO_MCP_URL,
+                  headers: '{\n  "Authorization": "Bearer YOUR_FLOO_KEY"\n}',
+                })}
+              >
+                {(configs ?? []).some((c) => c.url === FLOO_MCP_URL) ? t("settingsPage.mcp.alreadyAdded") : t("settingsPage.mcp.addRecommended")}
               </Button>
             </div>
           </div>

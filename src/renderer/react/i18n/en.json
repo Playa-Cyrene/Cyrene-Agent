@@ -2068,6 +2068,8 @@
       "recommendedDescription": "Curated remote MCP services, one click to prefill.",
       "mcdName": "McDonald's",
       "mcdDescription": "Official McDonald's China service: ordering, rewards, promotions and nutrition. Requires an MCP token from open.mcd.cn.",
+      "flooName": "Floo",
+      "flooDescription": "Build and run production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage. Requires a Floo API key (FLOO_KEY) from getfloo.com.",
       "addRecommended": "Add",
       "alreadyAdded": "Added",
       "empty": "No MCP servers added yet.",

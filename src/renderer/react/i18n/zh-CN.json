@@ -2068,6 +2068,8 @@
       "recommendedDescription": "精选的远程 MCP 服务，点击即可预填配置。",
       "mcdName": "麦当劳",
       "mcdDescription": "麦当劳中国官方服务：点餐、积分兑换、活动日历、营养查询。需先在 open.mcd.cn 申请 MCP Token。",
+      "flooName": "Floo",
+      "flooDescription": "用你的智能体构建并运行生产级 Web 应用：托管、Postgres、认证、定时任务与文件存储。需先在 getfloo.com 申请 Floo API Key（FLOO_KEY）。",
       "addRecommended": "添加",
       "alreadyAdded": "已添加",
       "empty": "尚未添加任何 MCP 服务器。",

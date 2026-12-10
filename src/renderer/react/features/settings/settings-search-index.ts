@@ -201,6 +201,7 @@ const sections: {
       "settingsPage.mcp.fsLabel",
       "settingsPage.mcp.recommendedTitle",
       "settingsPage.mcp.mcdName",
+      "settingsPage.mcp.flooName",
     ],
   },
   {

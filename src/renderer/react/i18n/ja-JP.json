@@ -2101,6 +2101,8 @@
       "recommendedDescription": "厳選したリモート MCP サービスです。クリックすると設定が自動入力されます。",
       "mcdName": "マクドナルド",
       "mcdDescription": "マクドナルド中国公式サービス：注文、ポイント交換、イベントカレンダー、栄養情報の確認。事前に open.mcd.cn で MCP Token を申請する必要があります。",
+      "flooName": "Floo",
+      "flooDescription": "エージェントで本番 Web アプリを構築・実行：ホスティング、Postgres、認証、スケジュールジョブ、ストレージ。getfloo.com で取得した Floo API Key（FLOO_KEY）が必要です。",
       "addRecommended": "追加",
       "alreadyAdded": "追加済み",
       "empty": "MCP サーバーはまだ追加されていません。",
