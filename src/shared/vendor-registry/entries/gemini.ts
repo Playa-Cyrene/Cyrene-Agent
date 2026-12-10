@@ -54,8 +54,8 @@ export const GEMINI_REGISTRY = defineVendor({
     },
     {
       model: "gemini-4-argon",
-      recommendedFor: ["chat"],
-      note: "2026-09-30 发布的旗舰推理模型（Stable）；固定型号名，无日期后缀。",
+      recommendedFor: [],
+      note: "官方已弃用；2026-12-15 起官方 API 请求自动转发至 gemini-4-carbon 并按 Carbon 费率计费；建议选择 Carbon；保留名称，不改写用户请求。",
       unknownCapabilities: [
         { feature: "sampling", transport: "openai", note: "官方文档未说明 temperature/top_p 取值约束；未加采样白名单即不注入采样参数。" },
       ],
