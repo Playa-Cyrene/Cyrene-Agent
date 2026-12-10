@@ -1,8 +1,10 @@
 import type { QqApiSupport, QqApiVersion } from "./types";
 import { isBoundedJson, strictObject } from "./validation";
 
-/** 仅本 checkout 中实现的候选协议，不是已发布 SDK 或主程序兼容声明。 */
+/** 保留既有签名包兼容门槛，不将运行时升级等同于安装/正式发行授权。 */
 export const QQ_API_SUPPORT: Readonly<QqApiSupport> = Object.freeze({ major: 1, minMinor: 0, maxMinor: 0 });
+/** Wire negotiation is separate from the unchanged package installation admission floor. */
+export const QQ_RUNTIME_API_SUPPORT: Readonly<QqApiSupport> = Object.freeze({ major: 1, minMinor: 0, maxMinor: 1 });
 export function validateApiSupport(value: unknown): value is QqApiSupport {
   const versionNumber = (v: unknown): boolean => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= 65535;
   if (!isBoundedJson(value) || !strictObject(value, { major: versionNumber, minMinor: versionNumber, maxMinor: versionNumber })) return false;
