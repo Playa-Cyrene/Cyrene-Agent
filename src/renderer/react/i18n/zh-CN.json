@@ -2080,6 +2080,7 @@
       "removed": "已移除「{{name}}」。",
       "removeFailed": "删除失败，请重试。",
       "addTitle": "添加 MCP 服务器",
+      "batchJsonOnly": "请在 JSON 模式编辑包含多个服务器的配置。",
       "formMode": "表单",
       "jsonMode": "JSON",
       "name": "名称",
