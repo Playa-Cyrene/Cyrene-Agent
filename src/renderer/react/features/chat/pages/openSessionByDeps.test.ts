@@ -12,7 +12,7 @@ describe("bootstrapReactSession", () => {
 
     await bootstrapReactSession({
       urlSessionId: "work-1",
-      currentMode: "work",
+      getCurrentMode: () => "work",
       openSession,
       refreshSessions,
     });
@@ -26,7 +26,7 @@ describe("bootstrapReactSession", () => {
 
     await bootstrapReactSession({
       urlSessionId: "missing",
-      currentMode: "work",
+      getCurrentMode: () => "work",
       openSession: async () => false,
       refreshSessions,
     });
@@ -40,7 +40,7 @@ describe("bootstrapReactSession", () => {
 
     await bootstrapReactSession({
       urlSessionId: null,
-      currentMode: "work",
+      getCurrentMode: () => "work",
       openSession,
       refreshSessions,
     });
@@ -54,7 +54,7 @@ describe("bootstrapReactSession", () => {
 
     await bootstrapReactSession({
       urlSessionId: "broken",
-      currentMode: "work",
+      getCurrentMode: () => "work",
       openSession: async () => {
         throw new Error("read failed");
       },
@@ -93,7 +93,7 @@ describe("openSessionByIdWithDeps", () => {
       selectSession,
     });
     expect(result).toBe(true);
-    expect(selectSession).toHaveBeenCalledWith("code-1", "code");
+    expect(selectSession).toHaveBeenCalledWith("code-1", "code", { mode: "code" });
   });
 
   it("work 会话：selectSession(id, 'work') 被调用", async () => {
@@ -104,7 +104,7 @@ describe("openSessionByIdWithDeps", () => {
       selectSession,
     });
     expect(result).toBe(true);
-    expect(selectSession).toHaveBeenCalledWith("work-1", "work");
+    expect(selectSession).toHaveBeenCalledWith("work-1", "work", { mode: "work" });
   });
 
   it("历史 daily 会话：按 Work 打开", async () => {
@@ -114,7 +114,7 @@ describe("openSessionByIdWithDeps", () => {
       getSession: async () => ({ mode: "daily" }),
       selectSession,
     });
-    expect(selectSession).toHaveBeenCalledWith("daily-1", "work");
+    expect(selectSession).toHaveBeenCalledWith("daily-1", "work", { mode: "daily" });
   });
 
   it("learn 会话：selectSession(id, 'learn') 被调用，返回 true", async () => {
@@ -125,7 +125,7 @@ describe("openSessionByIdWithDeps", () => {
       selectSession,
     });
     expect(result).toBe(true);
-    expect(selectSession).toHaveBeenCalledWith("learn-1", "learn");
+    expect(selectSession).toHaveBeenCalledWith("learn-1", "learn", { mode: "learn" });
   });
 
   it("unknown / missing mode：selectSession 不被调用，返回 false", async () => {
