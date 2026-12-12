@@ -63,9 +63,7 @@ export class SchedulerEngine {
     if (!task) return { ok: false, reason: "task not found" };
     if (!isTaskEnabled(task)) return { ok: false, reason: "task is disabled" };
     if (!this.canRun(task)) return { ok: false, reason: "plugin not running" };
-    if (this.runningTaskIds.has(task.id)) return { ok: false, reason: "task already running" };
-    await this.runOne(task, this.now(), true);
-    return { ok: true };
+    return this.runOne(task, this.now(), true);
   }
 
   private canRun(task: ScheduledTask): boolean {
@@ -190,7 +188,7 @@ export class SchedulerEngine {
     this.scheduleNextTimer();
   }
 
-  private async runOne(task: ScheduledTask, scheduledFireAt: Date, manual: boolean): Promise<void> {
+  private async runOne(task: ScheduledTask, scheduledFireAt: Date, manual: boolean): Promise<{ ok: boolean; reason?: string }> {
     if (this.runningTaskIds.has(task.id)) {
       if (!manual) {
         this.deps.store.recordHistory({
@@ -203,11 +201,12 @@ export class SchedulerEngine {
           effectiveToolIds: [],
         });
       }
-      return;
+      return { ok: false, reason: "task already running" };
     }
     this.runningTaskIds.add(task.id);
     try {
-      await this.deps.runTask(task, scheduledFireAt, manual);
+      const result = await this.deps.runTask(task, scheduledFireAt, manual);
+      return result.ok ? { ok: true } : { ok: false, reason: result.error ?? "定时任务执行失败" };
     } finally {
       this.runningTaskIds.delete(task.id);
     }
