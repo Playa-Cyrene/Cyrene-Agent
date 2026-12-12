@@ -7,6 +7,7 @@ import {
 describe("resolveStructuredOutputProfile", () => {
   test.each([
     ["chatgpt", "gpt-6-astra", "openai", "provider_json_schema"],
+    ["chatgpt", "gpt-6.3-astra", "openai", "provider_json_schema"],
     ["chatgpt", "gpt-6.2-astra", "openai", "provider_json_schema"],
     ["chatgpt", "gpt-6.2-sol", "openai", "provider_json_schema"],
     ["chatgpt", "gpt-6.1-terra", "openai", "provider_json_schema"],
@@ -81,8 +82,8 @@ describe("resolveStructuredOutputProfile", () => {
     }
   });
 
-  test("GPT-6.2 rules match only the verified model names on Chat Completions", () => {
-    for (const [model, transport] of [["gpt-6.2-astra-pro", "openai"], ["gpt-6.2", "openai"], ["gpt-6.2-sol", "responses"]] as const) {
+  test("GPT-6.2 / 6.3 rules match only the verified model names on Chat Completions", () => {
+    for (const [model, transport] of [["gpt-6.2-astra-pro", "openai"], ["gpt-6.2", "openai"], ["gpt-6.2-sol", "responses"], ["gpt-6.3-astra", "responses"], ["gpt-6.3", "openai"]] as const) {
       expect(resolveStructuredOutputProfile({
         provider: "chatgpt",
         model,
