@@ -14,7 +14,7 @@
 </p>
 
 
-**Cyrene-Agent 是一个以《崩坏：星穹铁道》昔涟为核心角色的 Windows Live2D AI 桌面伴侣。**
+**Cyrene-Agent 是一个以《崩坏：星穹铁道》昔涟为核心角色的 Live2D AI 桌面伴侣，当前支持 Windows，并在 Arch Linux / Hyprland x64 上提供 Linux 适配。**
 
 > 基于 Electron + TypeScript 开发的桌面端 Live2D 智能对话 Agent。  
 > 项目围绕昔涟（Cyrene）的角色设定，结合自研 CyreneHarness 引擎与 DMAE 记忆引擎，  
@@ -91,6 +91,16 @@ pnpm run dev
 ```bash
 pnpm run package:win:dir
 ```
+
+Linux 当前在 Arch Linux / Hyprland x64 上验证。首次构建需安装 Rust、`pkgconf`、`libxkbcommon` 及常用 Wayland 工具：
+
+```bash
+pnpm run build:overlay-host
+pnpm run package:linux:dir   # 解包目录
+pnpm run package:linux       # AppImage + tar.gz
+```
+
+依赖、输入穿透、截图和已知限制见 [Linux / Hyprland 文档](./docs/linux.md)。其他桌面环境和 X11 暂不在支持范围内。
 
 <details>
 <summary><b>可选步骤</b>（3. BGE-M3 嵌入模型 / 4. cyrene 命令行入口）</summary>
@@ -175,6 +185,7 @@ Cyrene 提供亮 / 暗两套界面主题，覆盖聊天、设置等主要界面�
 - **绑定可信工作目录** — 所有读写、命令执行与 LSP 查询必须落在用户预先绑定的目录内；模型无法指定或切换工作目录，越权访问（包括 `..` 与符号链接逃逸）会被直接拒绝。
 - **Git 写操作权限** — Agent 的初始化、提交、切换分支、推送和回退可能执行仓库 hooks/filters，无法仅用工作目录约束副作用，因此在「完全只读」「只读」「指定目录」档位下拒绝执行。需要 Agent 继续时，由用户切换为「每次审批」并逐次批准。Git 面板可用时，用户也可手动提交、切换/创建分支或推送；面板不提供初始化和 revert 的替代入口。
 - **Shell 沙箱要求** — 「完全只读」「只读」「指定目录」「每次审批」下，前后台所有 Shell 命令（包括只读命令）都要求沙箱可用且包装成功。`CYRENE_SRT=0/false` 或沙箱不可用时不会直接执行，单次批准不能绕过已禁用的沙箱；请优先使用专用读取/搜索工具，或由用户恢复沙箱。当前非 Windows 平台没有可用的这条沙箱路径，因此受限 Shell 同样拒绝执行。
+- **Windows 沙箱升级提示** — 已经授权过沙箱的 Windows 用户升级到包含 SRT 0.0.83 的版本后，升级后的第一条受限 Shell 命令会请求一次 UAC，以迁移安装状态。确认前受限 Shell 仍会拒绝执行；这是正常升级步骤。
 - **代码语义查询（LSP）** — Code 模式可在已绑定工作目录中查询定义、引用、悬停、符号与诊断；不会修改文件。
 - **外部服务由用户管理** — Cyrene 只提供 LSP 客户端，不随应用捆绑、下载、升级或静默安装语言服务器；请自行安装所需服务，也可以明确要求昔涟通过现有、受权限控制的工具协助安装。
 - **安全边界** — 语言服务进程以 `stdio: "pipe"` 启动，`shell: false`，`cwd` 强制为绑定工作目录；模型不能指定命令、服务 ID 或工作目录。

@@ -11,7 +11,11 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { resolveSandboxSessionFilesystem } from "./sandbox-exec";
+import {
+  needsWindowsSandboxInstall,
+  resolveSandboxNetworkConfig,
+  resolveSandboxSessionFilesystem,
+} from "./sandbox-exec";
 
 // ── 可控的 mock 状态（vi.hoisted：vi.mock 工厂里可引用） ──
 
@@ -22,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   initialize: vi.fn(),
   reset: vi.fn(),
   wrapArgv: vi.fn(),
+  checkDependenciesAsync: vi.fn(),
 }));
 
 const permState = vi.hoisted(() => ({
@@ -53,6 +58,7 @@ vi.mock("@anthropic-ai/sandbox-runtime", () => ({
     initialize: mocks.initialize,
     reset: mocks.reset,
     wrapWithSandboxArgv: mocks.wrapArgv,
+    checkDependenciesAsync: mocks.checkDependenciesAsync,
   },
 }));
 
@@ -65,6 +71,27 @@ let sb: SandboxModule;
 
 const origPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 const tempDirs: string[] = [];
+const PROXY_ENV_KEYS = [
+  "HTTP_PROXY",
+  "http_proxy",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "NO_PROXY",
+  "no_proxy",
+] as const;
+
+async function withoutProxyEnv<T>(action: () => Promise<T>): Promise<T> {
+  const original = new Map(PROXY_ENV_KEYS.map((key) => [key, process.env[key]]));
+  try {
+    for (const key of PROXY_ENV_KEYS) delete process.env[key];
+    return await action();
+  } finally {
+    for (const [key, value] of original) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
 
 function makeTempDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-sandbox-test-"));
@@ -101,6 +128,11 @@ beforeEach(async () => {
 afterEach(() => {
   if (origPlatform) Object.defineProperty(process, "platform", origPlatform);
   delete process.env.CYRENE_SRT;
+  delete process.env.CYRENE_SANDBOX_ALLOWED_DOMAINS;
+  delete process.env.CYRENE_SANDBOX_DENIED_DOMAINS;
+  delete process.env.CYRENE_SANDBOX_HTTP_PROXY;
+  delete process.env.CYRENE_SANDBOX_HTTPS_PROXY;
+  delete process.env.CYRENE_SANDBOX_NO_PROXY;
 });
 
 afterAll(() => {
@@ -159,17 +191,79 @@ describe("resolveSandboxSessionFilesystem", () => {
   });
 });
 
+describe("resolveSandboxNetworkConfig", () => {
+  it("keeps egress deny-all when no allowlist is configured", () => {
+    expect(resolveSandboxNetworkConfig({})).toEqual({ allowedDomains: [], deniedDomains: [] });
+  });
+
+  it("normalizes and deduplicates allow/deny domains and chains explicit proxies", () => {
+    expect(resolveSandboxNetworkConfig({
+      CYRENE_SANDBOX_ALLOWED_DOMAINS: " API.GitHub.com,*.example.com api.github.com. ",
+      CYRENE_SANDBOX_DENIED_DOMAINS: "telemetry.example.com, *.tracking.example.com",
+      CYRENE_SANDBOX_HTTP_PROXY: "http://127.0.0.1:8080",
+      CYRENE_SANDBOX_HTTPS_PROXY: "http://127.0.0.1:8443",
+      CYRENE_SANDBOX_NO_PROXY: "localhost,.internal.example.com",
+    })).toEqual({
+      allowedDomains: ["api.github.com", "*.example.com"],
+      deniedDomains: ["telemetry.example.com", "*.tracking.example.com"],
+      parentProxy: {
+        http: "http://127.0.0.1:8080",
+        https: "http://127.0.0.1:8443",
+        noProxy: "localhost,.internal.example.com",
+      },
+    });
+  });
+
+  it("falls back to standard proxy environment variables", () => {
+    expect(resolveSandboxNetworkConfig({ HTTP_PROXY: "http://proxy.example:3128", NO_PROXY: "example.internal" })).toMatchObject({
+      parentProxy: { http: "http://proxy.example:3128", https: "http://proxy.example:3128", noProxy: "example.internal" },
+    });
+  });
+});
+
 // ── initSandbox：启动检测 ────────────────────────────────
 
+describe("Windows sandbox provisioning state", () => {
+  it.each([
+    [{ provisioned: false }, true],
+    [{ provisioned: true, credPresent: false }, true],
+    [{ provisioned: true, credPresent: true, markerVersion: 2, setupVersion: 3 }, true],
+    [{ provisioned: true, credPresent: true, markerVersion: 3, setupVersion: 3 }, false],
+    [{ provisioned: true, credPresent: true }, false],
+  ])("detects when installation or setup upgrade is required", (user, expected) => {
+    expect(needsWindowsSandboxInstall(user)).toBe(expected);
+  });
+});
+
 describe("initSandbox", () => {
-  it("非 Windows 平台 → 跳过初始化，wrap 返回 disabled", async () => {
+  it("Linux 缺少依赖 → fail-closed，wrap 返回 not_ready", async () => {
     Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    mocks.checkDependenciesAsync.mockResolvedValue({ errors: ["socat not installed"], warnings: [] });
 
     await sb.initSandbox();
 
     expect(sb.isSandboxReady()).toBe(false);
     expect(mocks.resolveSrtWin).not.toHaveBeenCalled();
-    await expect(sb.wrapWithSandbox("ls")).resolves.toMatchObject({ ok: false, reason: "disabled" });
+    await expect(sb.wrapWithSandbox("ls")).resolves.toMatchObject({ ok: false, reason: "not_ready" });
+  });
+
+
+  it("Linux 依赖齐全 → 初始化 bubblewrap 并省略 windows 配置", async () => {
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    mocks.checkDependenciesAsync.mockResolvedValue({ errors: [], warnings: [] });
+    mocks.wrapArgv.mockResolvedValue({ argv: ["bwrap", "--", "bash", "-c", "echo hi"], env: { CYRENE_SANDBOX: "1" } });
+
+    await sb.initSandbox();
+    const cwd = makeTempDir();
+    const result = await sb.wrapWithSandbox("echo hi", cwd);
+
+    expect(result).toMatchObject({ ok: true, argv: ["bwrap", "--", "bash", "-c", "echo hi"] });
+    expect(mocks.initialize).toHaveBeenCalledWith(expect.objectContaining({
+      filesystem: expect.any(Object),
+    }));
+    const config = mocks.initialize.mock.calls.at(-1)?.[0];
+    expect(config).not.toHaveProperty("windows");
+    expect(sb.isSandboxReady()).toBe(true);
   });
 
   it.each(["0", "false"])("CYRENE_SRT=%s → 沙箱被禁用，不加载 SRT", async (value) => {
@@ -205,6 +299,39 @@ describe("initSandbox", () => {
 
     expect(mocks.install).not.toHaveBeenCalled();
     expect(sb.isSandboxReady()).toBe(true);
+  });
+
+  it("旧版 setup marker → 启动时不弹 UAC，首次沙箱命令自动升级后再初始化", async () => {
+    mocks.checkStatus.mockResolvedValue({
+      user: { provisioned: true, credPresent: true, markerVersion: 2, setupVersion: 3 },
+      wfp: { state: "active" },
+    });
+
+    await sb.initSandbox();
+    expect(mocks.install).not.toHaveBeenCalled();
+
+    await sb.wrapWithSandbox("echo hi", makeTempDir());
+
+    expect(mocks.install).toHaveBeenCalledTimes(1);
+    expect(mocks.initialize).toHaveBeenCalledTimes(1);
+  });
+
+  it("旧版 setup marker 升级取消 UAC → 保持 not_ready，下次命令重试", async () => {
+    mocks.checkStatus.mockResolvedValue({
+      user: { provisioned: true, markerVersion: 2, setupVersion: 3 },
+      wfp: { state: "active" },
+    });
+    mocks.install.mockResolvedValueOnce({ cancelled: true });
+    await sb.initSandbox();
+    const cwd = makeTempDir();
+
+    const first = await sb.wrapWithSandbox("echo first", cwd);
+    expect(first).toMatchObject({ ok: false, reason: "not_ready" });
+    expect(mocks.install).toHaveBeenCalledTimes(1);
+
+    const second = await sb.wrapWithSandbox("echo second", cwd);
+    expect(second.ok).toBe(true);
+    expect(mocks.install).toHaveBeenCalledTimes(2);
   });
 
   it("重复调用 initSandbox 幂等（状态只探测一次）", async () => {
@@ -385,6 +512,24 @@ describe("wrapWithSandbox 会话管理", () => {
       }),
     );
   });
+
+  it("network allowlist 变化 → 重置 SRT 会话并应用新策略", async () => {
+    await withoutProxyEnv(async () => {
+      process.env.CYRENE_SANDBOX_ALLOWED_DOMAINS = "api.github.com";
+      await sb.initSandbox();
+      const cwd = makeTempDir();
+
+      await sb.wrapWithSandbox("echo a", cwd);
+      process.env.CYRENE_SANDBOX_ALLOWED_DOMAINS = "api.github.com,*.example.com";
+      await sb.wrapWithSandbox("echo b", cwd);
+
+      expect(mocks.reset).toHaveBeenCalledTimes(1);
+      expect(mocks.initialize).toHaveBeenCalledTimes(2);
+      expect(mocks.initialize).toHaveBeenLastCalledWith(expect.objectContaining({
+        network: { allowedDomains: ["api.github.com", "*.example.com"], deniedDomains: [] },
+      }));
+    });
+  });
 });
 
 // ── wrapWithSandbox：失败路径 ────────────────────────────
@@ -519,5 +664,15 @@ describe("resetSandbox", () => {
     mocks.reset.mockRejectedValueOnce(new Error("reset failed"));
 
     await expect(sb.resetSandbox()).resolves.toBeUndefined();
+  });
+});
+
+
+describe("detectAppArmorUsernsRestriction", () => {
+  it("warns only when the kernel reports restriction = 1", () => {
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    expect(sb.detectAppArmorUsernsRestriction(() => "1\n")).toContain("AppArmor");
+    expect(sb.detectAppArmorUsernsRestriction(() => "0\n")).toBeNull();
+    expect(sb.detectAppArmorUsernsRestriction(() => { throw new Error("missing"); })).toBeNull();
   });
 });

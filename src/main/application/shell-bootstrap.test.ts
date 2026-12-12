@@ -1,8 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createShutdownCoordinator } from "./shutdown";
 import { createStartupReadiness } from "./readiness";
 import { createWindowActivationBroker } from "./window-activation";
 import { startShell, type ShellDependencies } from "./shell-bootstrap";
+
+const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+
+afterEach(() => {
+  if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
+});
 
 function createFakeBrowserWindow() {
   return {
@@ -111,6 +117,24 @@ describe("startShell", () => {
     const spy = vi.spyOn(deps.activation, "request");
     deps.fireTrayChat();
     expect(spy).toHaveBeenCalledWith({ kind: "chat" });
+  });
+
+  it.each([
+    ["linux", true],
+    ["win32", false],
+  ] as const)("starts the control server only on Linux (%s)", async (platform, expected) => {
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    const close = vi.fn();
+    const startControlServer = vi.fn(() => ({ close }));
+    const deps = makeShellDeps({ startControlServer });
+
+    await startShell(deps);
+
+    expect(startControlServer).toHaveBeenCalledTimes(expected ? 1 : 0);
+    if (expected) {
+      await deps.shutdown.requestControlledShutdown({ reason: "test", finalAction: vi.fn() });
+      expect(close).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("focuses Loading instead of opening windows before markReady", async () => {

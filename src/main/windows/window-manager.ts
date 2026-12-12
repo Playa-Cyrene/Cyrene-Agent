@@ -1,4 +1,6 @@
 import { app, BrowserWindow, screen, type NativeImage } from "electron";
+import { withLinuxCursorFallback } from "../linux/cursor-position";
+import { moveHyprlandWindow } from "../linux/window-placement";
 import { IPC } from "../../shared/ipc-channels";
 import { createPetWindow, getPetWindowSize, type PetWindowSettingsSlice } from "../startup/create-pet-window";
 import {
@@ -15,7 +17,10 @@ import { CHAT_READY_TIMEOUT_MS, loadWindowForStartup } from "./startup-window-lo
 import { createMusicPlayerWindow } from "./create-music-player-window";
 import { broadcastToAllWindows } from "./broadcast";
 import { PetWindowMoveController } from "../pet-window-movement";
+import { normalizeOutputLabel } from "../pet-overlay/output-position";
+import { getPetOverlay } from "../pet-overlay";
 import { hasCurrentDisclaimerConsent as isCurrentDisclaimerConsent } from "../../shared/disclaimer";
+import { setHyprlandWindowAlwaysOnTop } from "../linux/hyprland-always-on-top";
 
 const PET_WINDOW_RESOURCE_RELEASE_DELAY_MS = 30_000;
 
@@ -23,7 +28,7 @@ export interface WindowManagerOptions {
   getCurrentAppIconPath: () => string;
   isDev: boolean;
   loadPetWindowSettingsSlice: () => PetWindowSettingsSlice;
-  persistPetWindowPosition: (position: { x: number; y: number }) => void;
+  persistPetWindowPosition: (position: { x: number; y: number }, output?: string) => void;
 }
 
 export interface WindowManager {
@@ -80,7 +85,24 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     () => petWindow,
     () => getPetWindowSize(options.loadPetWindowSettingsSlice().petZoom),
     (position) => {
-      options.persistPetWindowPosition(position);
+      const display = screen.getDisplayMatching({
+        ...position,
+        ...getPetWindowSize(options.loadPetWindowSettingsSlice().petZoom),
+      });
+      options.persistPetWindowPosition(position, normalizeOutputLabel(display.label));
+    },
+    undefined,
+    (window, bounds) => {
+      if (process.platform !== "linux" || !process.env.HYPRLAND_INSTANCE_SIGNATURE) {
+        window.setBounds(bounds, false);
+        return;
+      }
+      return moveHyprlandWindow(window as BrowserWindow, bounds).then((moved) => {
+        if (!moved) window.setBounds(bounds, false);
+      }).catch((error) => {
+        console.warn("[WindowManager] Hyprland pet move failed, falling back:", error);
+        window.setBounds(bounds, false);
+      });
     },
   );
 
@@ -96,6 +118,10 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
   }
 
   function schedulePetWindowResourceRelease(window: BrowserWindow): void {
+    // The native overlay is a hidden offscreen window; its visibility is
+    // owned by the host process, not BrowserWindow. Keep it alive so the
+    // layer surface can be shown again instantly.
+    if (getPetOverlay(window)) return;
     cancelPetWindowResourceRelease();
     if (window.isDestroyed() || window.isVisible()) return;
     petWindowReleaseTimer = setTimeout(() => {
@@ -153,8 +179,9 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     petWindow = window;
     window.once("ready-to-show", () => {
       if (petWindow !== window || window.isDestroyed()) return;
+      const overlay = getPetOverlay(window);
       if (showOnReady) {
-        window.show();
+        if (overlay) overlay.show(); else window.show();
       } else {
         schedulePetWindowResourceRelease(window);
       }
@@ -177,15 +204,60 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     window.on("moved", () => {
       const win = petWindow;
       if (!win || win.isDestroyed()) return;
+      const overlay = getPetOverlay(win);
       try {
-        const [x, y] = win.getPosition();
+        const position = overlay ? overlay.getPosition() : (() => {
+          const [x, y] = win.getPosition();
+          return { x, y };
+        })();
+        if (overlay) {
+          options.persistPetWindowPosition(position, overlay.getOutput());
+        }
         for (const handler of movedHandlers) {
-          try { handler({ x, y }); } catch (err) { console.error("[WindowManager] moved handler failed:", err); }
+          try { handler(position); } catch (err) { console.error("[WindowManager] moved handler failed:", err); }
         }
       } catch {
         // ignore
       }
     });
+    (window as unknown as { on(event: string, listener: (error: Error) => void): void }).on(
+      "pet-overlay-failed",
+      (error) => {
+        if (petWindow !== window) return;
+        console.error("[WindowManager] native pet overlay failed, falling back:", error);
+        window.destroy();
+        petWindow = null;
+        try {
+          const fallback = createPetWindowInstance(showOnReady, true);
+          const settings = options.loadPetWindowSettingsSlice();
+          const alwaysOnTop = settings.petAlwaysOnTop ?? true;
+          void setHyprlandWindowAlwaysOnTop(fallback, alwaysOnTop);
+          if (showOnReady) fallback.show();
+        } catch (fallbackError) {
+          console.error("[WindowManager] pet fallback failed:", fallbackError);
+        }
+      },
+    );
+  }
+
+  function createPetWindowInstance(showOnReady = true, forceNormal = false): BrowserWindow {
+    if (petWindow && !petWindow.isDestroyed()) return petWindow;
+    const shouldShowOnReady = showOnReady && hasCurrentDisclaimerConsent();
+    const win = createPetWindow(
+      {
+        getCurrentAppIconPath: options.getCurrentAppIconPath,
+        isDev: options.isDev,
+        loadGeneralSettings: options.loadPetWindowSettingsSlice,
+      },
+      { showOnReady: shouldShowOnReady, forceNormal },
+    );
+    setPetWindow(win, shouldShowOnReady);
+    const settings = options.loadPetWindowSettingsSlice();
+    const alwaysOnTop = settings.petAlwaysOnTop ?? true;
+    const overlay = getPetOverlay(win);
+    if (overlay) overlay.setAlwaysOnTop(alwaysOnTop);
+    else void setHyprlandWindowAlwaysOnTop(win, alwaysOnTop);
+    return win;
   }
 
   return {
@@ -196,21 +268,7 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
       onboardingWindow?.close();
     },
     createPetWindow(showOnReady = true): BrowserWindow {
-      if (petWindow && !petWindow.isDestroyed()) return petWindow;
-      const shouldShowOnReady = showOnReady && hasCurrentDisclaimerConsent();
-      const win = createPetWindow(
-        {
-          getCurrentAppIconPath: options.getCurrentAppIconPath,
-          isDev: options.isDev,
-          loadGeneralSettings: options.loadPetWindowSettingsSlice,
-        },
-        { showOnReady: shouldShowOnReady },
-      );
-      setPetWindow(win, shouldShowOnReady);
-      const settings = options.loadPetWindowSettingsSlice();
-      const alwaysOnTop = settings.petAlwaysOnTop ?? true;
-      win.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? "screen-saver" : "normal");
-      return win;
+      return createPetWindowInstance(showOnReady, false);
     },
 
     createReactChatWindowShell(): ReactChatWindowHandle {
@@ -276,14 +334,18 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
       }
       const win = getUsablePetWindow();
       if (win) {
-        win.show();
+        const overlay = getPetOverlay(win);
+        if (overlay) overlay.show(); else win.show();
         return;
       }
       // 窗口不存在（如被意外销毁）时兜底重建，保证托盘/设置永远能救回桌宠
       this.createPetWindow(true);
     },
     hidePetWindow(): void {
-      getUsablePetWindow()?.hide();
+      const win = getUsablePetWindow();
+      if (!win) return;
+      const overlay = getPetOverlay(win);
+      if (overlay) overlay.hide(); else win.hide();
     },
     togglePetWindow(): void {
       if (!hasCurrentDisclaimerConsent()) {
@@ -295,24 +357,49 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
         this.createPetWindow(true);
         return;
       }
-      win.isVisible() ? win.hide() : win.show();
+      const overlay = getPetOverlay(win);
+      const visible = overlay ? overlay.isVisible() : win.isVisible();
+      if (visible) {
+        if (overlay) overlay.hide(); else win.hide();
+      } else if (overlay) {
+        overlay.show();
+      } else {
+        win.show();
+      }
     },
     minimizePetWindow(): void {
-      getUsablePetWindow()?.minimize();
+      const win = getUsablePetWindow();
+      if (!win) return;
+      const overlay = getPetOverlay(win);
+      if (overlay) overlay.hide(); else win.minimize();
     },
     setPetWindowAlwaysOnTop(alwaysOnTop: boolean): void {
       const win = getUsablePetWindow();
       if (!win) return;
-      win.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? "screen-saver" : "normal");
+      const overlay = getPetOverlay(win);
+      if (overlay) {
+        overlay.setAlwaysOnTop(alwaysOnTop);
+        return;
+      }
+      void setHyprlandWindowAlwaysOnTop(win, alwaysOnTop);
     },
     setPetWindowInteractive(interactive: boolean): void {
       const win = getUsablePetWindow();
       if (!win) return;
+      const overlay = getPetOverlay(win);
+      if (overlay) {
+        overlay.setInteractive(interactive);
+        return;
+      }
+      // Linux/其它平台没有鼠标事件转发：忽略后无法通过 pointermove 再恢复交互，
+      // 因此保持整窗可交互（透明边角会拦截点击，作为已知限制）。
+      if (process.platform !== "win32" && process.platform !== "darwin") return;
       win.setIgnoreMouseEvents(!interactive, { forward: true });
     },
     setPetWindowDragging(isDragging: boolean): void {
       const win = getUsablePetWindow();
       if (!win) return;
+      if (getPetOverlay(win)) return;
       if (!isDragging) petWindowMoveController.finishDragging();
       try {
         win.setOpacity(isDragging ? 0.99 : 1.0);
@@ -321,14 +408,31 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
       }
     },
     movePetWindowRelative(dx: number, dy: number): void {
+      const win = getUsablePetWindow();
+      const overlay = getPetOverlay(win);
+      if (overlay) {
+        overlay.moveBy(dx, dy);
+        return;
+      }
       petWindowMoveController.moveRelative(dx, dy);
     },
     movePetWindowTo(x: number, y: number): void {
+      const win = getUsablePetWindow();
+      const overlay = getPetOverlay(win);
+      if (overlay) {
+        overlay.moveTo(x, y);
+        return;
+      }
       petWindowMoveController.queueAbsolute(x, y);
     },
     applyPetWindowZoom(zoom: number): void {
       const win = getUsablePetWindow();
       if (!win) return;
+      const overlay = getPetOverlay(win);
+      if (overlay) {
+        overlay.setZoom(zoom);
+        return;
+      }
       const [x, y] = win.getPosition();
       win.setBounds({ x, y, ...getPetWindowSize(zoom) }, false);
       if (!win.isDestroyed()) {
@@ -342,6 +446,15 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     async capturePetWindow(): Promise<Electron.NativeImage | null> {
       const win = getUsablePetWindow();
       if (!win) return null;
+      const overlay = getPetOverlay(win);
+      if (overlay) {
+        try {
+          return await overlay.capturePage();
+        } catch (err) {
+          console.error("[WindowManager] capturePetWindow failed:", err);
+          return null;
+        }
+      }
       try {
         return await win.webContents.capturePage();
       } catch (err) {
@@ -350,7 +463,7 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
       }
     },
     getCursorScreenPosition(): { x: number; y: number } {
-      return screen.getCursorScreenPoint();
+      return withLinuxCursorFallback(() => screen.getCursorScreenPoint());
     },
     setIconForAllWindows(icon: NativeImage): void {
       for (const win of BrowserWindow.getAllWindows()) {
@@ -360,6 +473,11 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     sendToPetWindow(channel: string, payload?: unknown): void {
       const win = getUsablePetWindow();
       if (!win) return;
+      const overlay = getPetOverlay(win);
+      if (overlay) {
+        overlay.send(channel, payload);
+        return;
+      }
       if (payload === undefined) win.webContents.send(channel);
       else win.webContents.send(channel, payload);
     },
@@ -369,7 +487,10 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
 
     onPetWindowReady(handler: (win: BrowserWindow) => void): void {
       readyHandlers.push(handler);
-      if (petWindow && !petWindow.isDestroyed() && petWindow.isVisible()) {
+      if (!petWindow || petWindow.isDestroyed()) return;
+      const overlay = getPetOverlay(petWindow);
+      const visible = overlay ? overlay.isVisible() : petWindow.isVisible();
+      if (visible) {
         try { handler(petWindow); } catch (err) { console.error("[WindowManager] ready handler failed:", err); }
       }
     },

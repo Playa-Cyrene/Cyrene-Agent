@@ -11,6 +11,9 @@ asarUnpack:
   # Transformers.js 会静态加载 sharp；连同 libvips 依赖 DLL 一起解包，确保原生扩展能找到依赖。
   - "**/node_modules/sharp/**"
   - "**/vendor/srt-win/**"
+  # Linux seccomp helper is spawned as a real executable; asar paths are not
+  # executable files for bubblewrap/seccomp.
+  - "**/node_modules/@anthropic-ai/sandbox-runtime/vendor/seccomp/**"
   - "**/node_modules/@ast-grep/**"
   # Playwright MCP 以 ELECTRON_RUN_AS_NODE 模式运行，读不了 asar 虚拟路径，
   # 需真实磁盘文件（cli.js + 其依赖的 playwright / playwright-core）
@@ -29,12 +32,11 @@ files:
   - "!dist/renderer-old-*{,/**/*}"
   - "!dist/sim{,/**/*}"
   - "!dist/virtualization-*-build.log"
+  # 构建输出、回退目录和原生 Rust 中间产物不参与运行时。
+  - "!release*{,/**/*}"
+  - "!native/**/*"
   # 源码映射只供调试定位源码，正式运行不读取。
   - "!**/*.map"
-  # Windows x64 安装包只携带 Windows x64 的 ONNX Runtime 文件。
-  - "!**/onnxruntime-node/bin/napi-v3/darwin/**/*"
-  - "!**/onnxruntime-node/bin/napi-v3/linux/**/*"
-  - "!**/onnxruntime-node/bin/napi-v3/win32/arm64/**/*"
   - package.json
   - assets/**/*
   - vendor/**/*
@@ -48,12 +50,6 @@ extraFiles:
   - from: skills
     to: skills
 extraResources:
-  - from: resources/bin/cyrene-screenshot.exe
-    to: bin/cyrene-screenshot.exe
-  - from: resources/bin/mpv
-    to: bin/mpv
-  - from: resources/mingit
-    to: mingit
   - from: resources/components
     to: components
   # 第三方 skills 快照归档：首启解压到 userData/skills（见 src/main/skills/snapshot-install.ts）
@@ -61,6 +57,21 @@ extraResources:
     to: cyrene-skills
 win:
   icon: assets/tray-icon.ico
+  # Windows x64 安装包只携带 Windows x64 的运行时与 ONNX Runtime 文件。
+  files:
+    - "!**/onnxruntime-node/bin/napi-v3/darwin/**/*"
+    - "!**/onnxruntime-node/bin/napi-v3/linux/**/*"
+    - "!**/onnxruntime-node/bin/napi-v3/win32/arm64/**/*"
+    # Linux D-Bus/usocket 原生依赖不参与 Windows 运行时。
+    - "!**/node_modules/dbus-next/**/*"
+    - "!**/node_modules/usocket/**/*"
+  extraResources:
+    - from: resources/bin/cyrene-screenshot.exe
+      to: bin/cyrene-screenshot.exe
+    - from: resources/bin/mpv
+      to: bin/mpv
+    - from: resources/mingit
+      to: mingit
   # 保留应用支持的英文、简体中文和繁体中文界面语言。
   electronLanguages:
     - en-US
@@ -80,3 +91,39 @@ nsis:
   include: build/installer/installer.nsh
   installerSidebar: build/installer/installer-sidebar.bmp
   uninstallerSidebar: build/installer/installer-sidebar.bmp
+linux:
+  publish:
+    provider: github
+    owner: Playa-Cyrene
+    repo: Cyrene-Agent
+  icon: assets/icon-presets/cyrene-sun.png
+  extraResources:
+    - from: scripts/update/appimage-worker.py
+      to: bin/appimage-worker.py
+    - from: resources/bin/linux/cyrene-overlay-host
+      to: bin/cyrene-overlay-host
+    - from: resources/bin/linux/cyrene-overlay-fullscreen
+      to: bin/cyrene-overlay-fullscreen
+    - from: resources/bin/linux/cyrene-fd-bridge.node
+      to: bin/cyrene-fd-bridge.node
+    - from: resources/bin/linux/SHA256SUMS
+      to: bin/SHA256SUMS
+  category: Utility
+  synopsis: Live2D desktop AI companion
+  description: Cyrene is a Live2D desktop AI companion built with Electron and TypeScript.
+  executableName: cyrene
+  # 让安装的 .desktop 文件名与 Electron 的 app_id / WM_CLASS 对齐（package.json desktopName）。
+  syncDesktopName: true
+  # Linux 发行版使用系统 Git 与 mpv；不打包 Windows 专用的 MinGit / mpv / 截图助手。
+  files:
+    - "!**/onnxruntime-node/bin/napi-v3/darwin/**/*"
+    - "!**/onnxruntime-node/bin/napi-v3/win32/**/*"
+  desktop:
+    entry:
+      Name: Cyrene
+      Comment: Live2D desktop AI companion
+      Categories: Utility;Development;
+      Keywords: AI;Live2D;Agent;Chat;
+  target:
+    - AppImage
+    - tar.gz

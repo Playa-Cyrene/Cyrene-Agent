@@ -1,0 +1,43 @@
+name: Linux AppImage Preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Wayland host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev
+      - run: pnpm install --frozen-lockfile
+      - name: Ensure Electron binary is installed
+        run: |
+          pnpm rebuild electron
+          pnpm exec electron --no-sandbox --version
+      - run: pnpm run package:linux
+      - run: node scripts/verify/linux-artifacts.mjs release
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-release-preview-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            release/Cyrene-*.AppImage
+            release/cyrene-agent-*.tar.gz
+            release/latest-linux.yml
+            release/*.blockmap

@@ -11,7 +11,7 @@
 // SRT API 要点（已 PoC 验证）：
 // - namespace import（无 default export）：`await import('@anthropic-ai/sandbox-runtime')`
 // - resolveSrtWin({ path: VENDORED_SRT_WIN_EXE }) → { exe, prependArgs: ['--srt-win'] }
-// - checkWindowsSandboxStatusAsync({ srtWin }) → { user: { provisioned, sid }, wfp: { state } }
+// - checkWindowsSandboxStatusAsync({ srtWin }) → { user: { provisioned, markerVersion, setupVersion }, wfp: { state } }
 //   wfp.state='cannot-read' 是非管理员正常降级，沙箱仍可用
 // - installWindowsSandboxAsync({ srtWin }) → { user, wfp, cancelled? }
 //   cancelled:true 表示用户没点 UAC（不报错）
@@ -37,6 +37,7 @@ let srtWin: any = null;
 /** 实际可执行的 srt-win.exe 路径（打包后指向 app.asar.unpacked 里的真实文件） */
 let srtWinExePath: string | null = null;
 let sandboxReady = false;
+let sandboxDependencyErrors: string[] = [];
 let sandboxDisabled = false;
 let initAttempted = false;
 let sandboxSessionKey: string | null = null;
@@ -54,6 +55,44 @@ function isSrtDisabledByEnv(): boolean {
 
 function isWindows(): boolean {
   return process.platform === "win32";
+}
+
+function isLinux(): boolean {
+  return process.platform === "linux";
+}
+
+/**
+ * SRT 0.0.83 raises its Windows setup marker version. An existing account is
+ * therefore not enough: an upgraded app must run the installer once to migrate
+ * the account/WFP state before SandboxManager.initialize() may use it.
+ */
+export function needsWindowsSandboxInstall(user: {
+  provisioned: boolean;
+  credPresent?: boolean;
+  markerVersion?: number;
+  setupVersion?: number;
+}): boolean {
+  if (!user.provisioned || user.credPresent === false) return true;
+  return user.setupVersion !== undefined && user.markerVersion !== user.setupVersion;
+}
+
+/**
+ * Ubuntu 24.04+ restricts unprivileged user namespaces via AppArmor. bubblewrap
+ * then fails with EPERM unless the app/profile is allowed. Detect it so the
+ * startup log can point at the real cause instead of a generic wrap failure.
+ */
+export function detectAppArmorUsernsRestriction(
+  readFile: (file: string) => string = (file) => fs.readFileSync(file, "utf8"),
+): string | null {
+  if (!isLinux()) return null;
+  try {
+    const value = readFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").trim();
+    return value === "1"
+      ? "AppArmor restricts unprivileged user namespaces; bubblewrap may fail with EPERM"
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -156,7 +195,44 @@ export function resolveSandboxSessionFilesystem(level: AgentFileAccessLevel, wor
   }
 }
 
-function buildSandboxConfig(level: AgentFileAccessLevel, workspaceRoot: string): SrtModule["SandboxRuntimeConfig"] {
+export interface SandboxNetworkConfig {
+  allowedDomains: string[];
+  deniedDomains: string[];
+  parentProxy?: { http?: string; https?: string; noProxy?: string };
+}
+
+function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value = env[name] ?? env[name.toLowerCase()];
+  return value?.trim() || undefined;
+}
+
+function splitDomainList(value: string | undefined): string[] {
+  if (!value?.trim()) return [];
+  return [...new Set(value.split(/[\s,]+/).map((entry) => entry.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean))];
+}
+
+/**
+ * Resolve the SRT network policy. Empty allowlists intentionally deny all
+ * egress. SRT performs DNS through its host-side proxy, applies deniedDomains
+ * after allowlisting, and chains to the optional parent proxy.
+ */
+export function resolveSandboxNetworkConfig(env: NodeJS.ProcessEnv = process.env): SandboxNetworkConfig {
+  const http = readEnv(env, "CYRENE_SANDBOX_HTTP_PROXY") ?? readEnv(env, "HTTP_PROXY");
+  const https = readEnv(env, "CYRENE_SANDBOX_HTTPS_PROXY") ?? readEnv(env, "HTTPS_PROXY") ?? http;
+  const noProxy = readEnv(env, "CYRENE_SANDBOX_NO_PROXY") ?? readEnv(env, "NO_PROXY");
+  const parentProxy = http || https ? { http, https, noProxy } : undefined;
+  return {
+    allowedDomains: splitDomainList(env.CYRENE_SANDBOX_ALLOWED_DOMAINS),
+    deniedDomains: splitDomainList(env.CYRENE_SANDBOX_DENIED_DOMAINS),
+    ...(parentProxy ? { parentProxy } : {}),
+  };
+}
+
+function makeSandboxSessionKey(level: AgentFileAccessLevel, workspaceRoot: string, network: SandboxNetworkConfig): string {
+  return JSON.stringify({ level, workspaceRoot, network });
+}
+
+function buildSandboxConfig(level: AgentFileAccessLevel, workspaceRoot: string, network: SandboxNetworkConfig): SrtModule["SandboxRuntimeConfig"] {
   // 确保 allowWrite 目录存在（ACL grant 依赖）
   const filesystem = resolveSandboxSessionFilesystem(level, workspaceRoot);
   for (const writableRoot of filesystem.allowWrite) {
@@ -166,30 +242,42 @@ function buildSandboxConfig(level: AgentFileAccessLevel, workspaceRoot: string):
       logger.warn(LogTag.Runtime, `[Sandbox] mkdir workspace root failed: ${writableRoot}`, err);
     }
   }
-  return {
+  const config: {
+    network: SandboxNetworkConfig;
+    filesystem: typeof filesystem;
+    windows?: { srtWin: { path: string } };
+  } = {
     network: {
-      allowedDomains: [],
-      deniedDomains: [],
+      allowedDomains: [...network.allowedDomains],
+      deniedDomains: [...network.deniedDomains],
+      ...(network.parentProxy ? { parentProxy: { ...network.parentProxy } } : {}),
     },
     filesystem,
-    windows: {
-      srtWin: { path: srtWinExePath ?? srtModule.VENDORED_SRT_WIN_EXE },
-    },
   };
+  // Linux uses bubblewrap and must not carry a Windows-only runtime block.
+  if (isWindows()) {
+    config.windows = {
+      srtWin: { path: srtWinExePath ?? srtModule.VENDORED_SRT_WIN_EXE },
+    };
+  }
+  return config as SrtModule["SandboxRuntimeConfig"];
 }
 
 /**
  * 初始化 SandboxManager（装好之后调用）。
  * 不做安装，不做状态检查 — 调用方确保已 provisioned。
  */
-async function initSandboxManager(level: AgentFileAccessLevel, cwd: string): Promise<void> {
+async function initSandboxManager(level: AgentFileAccessLevel, cwd: string, network: SandboxNetworkConfig): Promise<void> {
   if (!srtModule) throw new Error("SRT module not loaded");
   // ensureSandboxReady 已确定可信根目录；这里不能再向上推断项目扩大范围。
   const workspaceRoot = path.resolve(cwd);
-  const config = buildSandboxConfig(level, workspaceRoot);
-  logger.info(LogTag.Runtime, `[Sandbox] initSandboxManager: cwd=${cwd} allowWrite=${config.filesystem.allowWrite.join(",")} srtWin=${config.windows.srtWin.path}`);
+  const config = buildSandboxConfig(level, workspaceRoot, network);
+  logger.info(
+    LogTag.Runtime,
+    `[Sandbox] initSandboxManager: cwd=${cwd} allowWrite=${config.filesystem.allowWrite.join(",")} allowDomains=${network.allowedDomains.length} denyDomains=${network.deniedDomains.length} parentProxy=${Boolean(network.parentProxy)} srtWin=${config.windows?.srtWin.path ?? "(linux)"}`,
+  );
   await srtModule.SandboxManager.initialize(config);
-  sandboxSessionKey = JSON.stringify({ level, workspaceRoot });
+  sandboxSessionKey = makeSandboxSessionKey(level, workspaceRoot, network);
   logger.info(LogTag.Runtime, "[Sandbox] SandboxManager.initialize completed");
 }
 
@@ -208,8 +296,8 @@ export async function initSandbox(): Promise<void> {
   if (initAttempted) return;
   initAttempted = true;
 
-  if (!isWindows()) {
-    logger.info(LogTag.Runtime, "[Sandbox] non-Windows platform, skipping");
+  if (!isWindows() && !isLinux()) {
+    logger.info(LogTag.Runtime, "[Sandbox] unsupported platform, skipping");
     return;
   }
   if (isSrtDisabledByEnv()) {
@@ -221,15 +309,39 @@ export async function initSandbox(): Promise<void> {
   try {
     // 无 default export，必须 namespace import
     srtModule = await import("@anthropic-ai/sandbox-runtime");
+
+    if (isLinux()) {
+      const appArmor = detectAppArmorUsernsRestriction();
+      if (appArmor) logger.warn(LogTag.Runtime, `[Sandbox] ${appArmor}`);
+      const deps = await srtModule.SandboxManager.checkDependenciesAsync();
+      if (deps.errors.length > 0) {
+        sandboxDependencyErrors = deps.errors;
+        logger.warn(
+          LogTag.Runtime,
+          `[Sandbox] Linux dependencies missing: ${deps.errors.join("; ")}`,
+        );
+        return;
+      }
+      sandboxDependencyErrors = [];
+      logger.info(
+        LogTag.Runtime,
+        "[Sandbox] Linux dependencies OK; will initialize bubblewrap on first sandboxed command",
+      );
+      return;
+    }
+
     srtWinExePath = toUnpackedSrtWinPath(srtModule.VENDORED_SRT_WIN_EXE as string);
     srtWin = srtModule.resolveSrtWin({ path: srtWinExePath });
 
     const status = await srtModule.checkWindowsSandboxStatusAsync({ srtWin });
-    logger.info(LogTag.Runtime, `[Sandbox] status: user.provisioned=${status.user.provisioned} wfp.state=${status.wfp.state}`);
+    logger.info(
+      LogTag.Runtime,
+      `[Sandbox] status: user.provisioned=${status.user.provisioned} user.setup=${status.user.markerVersion ?? "unknown"}/${status.user.setupVersion ?? "unknown"} wfp.state=${status.wfp.state}`,
+    );
 
-    if (!status.user.provisioned) {
-      // 未安装：不主动装，留待首次 workspace_mutation 命令时 lazy install
-      logger.info(LogTag.Runtime, "[Sandbox] not provisioned, will lazy-install on first workspace_mutation command");
+    if (needsWindowsSandboxInstall(status.user)) {
+      // 未安装或安装状态来自旧版 SRT：启动时不弹 UAC，留待首次 workspace_mutation 命令 lazy install/upgrade。
+      logger.info(LogTag.Runtime, "[Sandbox] install or setup upgrade required, will run on first workspace_mutation command");
       return;
     }
     // wfp.state='cannot-read' 是非管理员正常降级，沙箱仍可用
@@ -251,7 +363,7 @@ export async function initSandbox(): Promise<void> {
  * 由后者为实际工作区建立会话授权；初始化失败仍会被严格拒绝。
  */
 export function isSandboxReady(): boolean {
-  return !!srtModule && !sandboxDisabled;
+  return !!srtModule && !sandboxDisabled && sandboxDependencyErrors.length === 0;
 }
 
 /**
@@ -265,25 +377,26 @@ export function isSandboxReady(): boolean {
  * UAC 取消不算错误（用户可能只是这次不想装），下次还会再试。
  */
 export async function ensureSandboxReady(cwd: string = process.cwd(), trustedWorkspaceRoot?: string): Promise<boolean> {
-  if (sandboxDisabled || !isWindows()) {
-    logger.info(LogTag.Runtime, `[Sandbox] ensureSandboxReady: skip (sandboxDisabled=${sandboxDisabled} isWindows=${isWindows()})`);
+  if (sandboxDisabled || (!isWindows() && !isLinux())) {
+    logger.info(LogTag.Runtime, `[Sandbox] ensureSandboxReady: skip (sandboxDisabled=${sandboxDisabled} platform=${process.platform})`);
     return false;
   }
   const level = getCurrentLevel();
   const workspaceRoot = trustedWorkspaceRoot
     ? fs.realpathSync.native(trustedWorkspaceRoot)
     : level === "project-read-only" ? detectProjectRoot(cwd) : path.resolve(cwd);
-  const desiredSessionKey = JSON.stringify({ level, workspaceRoot });
+  const network = resolveSandboxNetworkConfig();
+  const desiredSessionKey = makeSandboxSessionKey(level, workspaceRoot, network);
   if (sandboxReady && sandboxSessionKey === desiredSessionKey) {
     logger.info(LogTag.Runtime, "[Sandbox] ensureSandboxReady: already ready");
     return true;
   }
-  if (!srtModule || !srtWin) {
+  if (!srtModule || (isWindows() && !srtWin)) {
     logger.info(LogTag.Runtime, `[Sandbox] ensureSandboxReady: srtModule=${!!srtModule} srtWin=${!!srtWin}, cannot proceed`);
     return false;
   }
 
-  // 会话 key 变化（换工作区/档位）→ 恢复重试预算，重新给初始化机会
+  // 会话 key 变化（换工作区/档位/网络策略）→ 恢复重试预算
   if (lastFailedSessionKey !== null && lastFailedSessionKey !== desiredSessionKey) {
     ensureFailCount = 0;
     lastFailedSessionKey = null;
@@ -296,11 +409,34 @@ export async function ensureSandboxReady(cwd: string = process.cwd(), trustedWor
   }
 
   try {
+    if (isLinux()) {
+      const appArmor = detectAppArmorUsernsRestriction();
+      if (appArmor) logger.warn(LogTag.Runtime, `[Sandbox] ${appArmor}`);
+      const deps = await srtModule.SandboxManager.checkDependenciesAsync();
+      if (deps.errors.length > 0) {
+        sandboxDependencyErrors = deps.errors;
+        logger.warn(LogTag.Runtime, `[Sandbox] Linux dependencies missing: ${deps.errors.join("; ")}`);
+        return false;
+      }
+      sandboxDependencyErrors = [];
+      if (sandboxReady) {
+        await srtModule.SandboxManager.reset();
+        sandboxReady = false;
+        sandboxSessionKey = null;
+      }
+      await initSandboxManager(level, workspaceRoot, network);
+      sandboxReady = true;
+      ensureFailCount = 0;
+      lastFailedSessionKey = null;
+      logger.info(LogTag.Runtime, "[Sandbox] ready (Linux bubblewrap)");
+      return true;
+    }
+
     logger.info(LogTag.Runtime, "[Sandbox] ensureSandboxReady: checking status...");
     const status = await srtModule.checkWindowsSandboxStatusAsync({ srtWin });
     logger.info(LogTag.Runtime, `[Sandbox] ensureSandboxReady: status user.provisioned=${status.user.provisioned} wfp.state=${status.wfp.state}`);
-    if (!status.user.provisioned) {
-      logger.info(LogTag.Runtime, "[Sandbox] not provisioned, attempting install (UAC may prompt)");
+    if (needsWindowsSandboxInstall(status.user)) {
+      logger.info(LogTag.Runtime, "[Sandbox] install or setup upgrade required, attempting install (UAC may prompt)");
       const installResult = await srtModule.installWindowsSandboxAsync({ srtWin });
       if (installResult.cancelled) {
         logger.warn(LogTag.Runtime, "[Sandbox] install cancelled (UAC dismissed)");
@@ -313,7 +449,7 @@ export async function ensureSandboxReady(cwd: string = process.cwd(), trustedWor
       sandboxReady = false;
       sandboxSessionKey = null;
     }
-    await initSandboxManager(level, workspaceRoot);
+    await initSandboxManager(level, workspaceRoot, network);
     sandboxReady = true;
     ensureFailCount = 0;
     lastFailedSessionKey = null;
@@ -367,9 +503,9 @@ export async function wrapWithSandbox(
   const level = getCurrentLevel();
   logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: command="${command}" cwd=${cwd || "(undefined)"} level=${level}`);
 
-  if (sandboxDisabled || !isWindows()) {
-    logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: skip (sandboxDisabled=${sandboxDisabled} isWindows=${isWindows()})`);
-    return { ok: false, reason: "disabled", detail: `sandboxDisabled=${sandboxDisabled} isWindows=${isWindows()}` };
+  if (sandboxDisabled || (!isWindows() && !isLinux())) {
+    logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: skip (sandboxDisabled=${sandboxDisabled} platform=${process.platform})`);
+    return { ok: false, reason: "disabled", detail: `sandboxDisabled=${sandboxDisabled} platform=${process.platform}` };
   }
 
   // full 档位不走沙箱（正常情况下调用方已提前分流，这里是防御性兜底）
