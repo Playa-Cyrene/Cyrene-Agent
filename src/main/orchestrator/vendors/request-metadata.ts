@@ -1,6 +1,10 @@
-import { createHash } from "node:crypto";
 import type { ProviderCapability } from "./types";
 import { isOpenCodeGoEndpoint } from "../../../shared/opencode-go";
+import {
+  activeOpenCodeGoInstallationId,
+  createProviderSessionToken,
+  type ProviderSessionKind,
+} from "./session-identity";
 
 export { isOpenCodeGoEndpoint } from "../../../shared/opencode-go";
 
@@ -19,6 +23,7 @@ export function providerMetadataHeaders(
   capability: ProviderCapability,
   sessionId?: string,
   baseUrl?: string,
+  options: { sessionKind?: ProviderSessionKind; installationId?: string } = {},
 ): Record<string, string> {
   const headers: Record<string, string> = {};
   const openCodeGoEndpoint = isOpenCodeGoEndpoint(baseUrl);
@@ -27,8 +32,13 @@ export function providerMetadataHeaders(
   const sessionPrefix = capability.sessionIdPrefix ?? (openCodeGoEndpoint ? OPENCODE_GO_SESSION_PREFIX : "");
   if (userAgent) headers["User-Agent"] = userAgent;
   if (sessionHeader) {
-    const seed = sessionId?.trim() || "cyrene-auxiliary";
-    const digest = createHash("sha256").update(seed).digest("hex").slice(0, 32);
+    const normalizedSessionId = sessionId?.trim();
+    const kind = options.sessionKind ?? (normalizedSessionId ? "conversation" : "auxiliary");
+    const digest = createProviderSessionToken({
+      installationId: options.installationId ?? activeOpenCodeGoInstallationId(),
+      kind,
+      seed: normalizedSessionId,
+    });
     headers[sessionHeader] = `${sessionPrefix}${digest}`;
   }
   return headers;

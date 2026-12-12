@@ -53,6 +53,33 @@ describe("OpenAICompatAdapter", () => {
     expect(JSON.parse(first.body)).not.toHaveProperty("sessionId");
   });
 
+  test("separates conversation, auxiliary and connection-test routing identities", () => {
+    const adapter = new OpenAICompatAdapter("opencode-go", {
+      ...capability,
+      id: "opencode-go",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      userAgent: "Cyrene-Agent",
+      sessionHeader: "x-opencode-session",
+      sessionIdPrefix: "ses_",
+    });
+    const config = {
+      provider: "OpenCode Go",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      model: "deepseek-v4.1-flash",
+      apiKey: "oc_sk_test",
+    };
+    const messages = [{ role: "user" as const, content: "ping" }];
+    const conversation = adapter.buildRequest({ model: config.model, sessionId: "conversation-a", messages }, config);
+    const auxiliary = adapter.buildRequest({ model: config.model, messages }, config);
+    const connectionTest = adapter.buildRequest({ model: config.model, sessionKind: "connection-test", messages }, config);
+
+    expect(new Set([
+      conversation.headers["x-opencode-session"],
+      auxiliary.headers["x-opencode-session"],
+      connectionTest.headers["x-opencode-session"],
+    ]).size).toBe(3);
+  });
+
   test("Gemini 官方旧 Flash 转发后不改变 wire model 或保存偏好，中转站仍可关闭", () => {
     const adapter = new OpenAICompatAdapter("gemini", { ...capability, id: "gemini", supportsThinking: true });
     const model = "gemini-2.5-flash";

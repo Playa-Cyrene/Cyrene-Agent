@@ -285,7 +285,7 @@ export class AnthropicAdapter implements ChatVendorAdapter {
       headers: {
         "Content-Type": "application/json",
         ...authHeaderFor(this.capability, cfg.apiKey, "anthropic"),
-        ...providerMetadataHeaders(this.capability, req.sessionId, cfg.baseUrl),
+        ...providerMetadataHeaders(this.capability, req.sessionId, cfg.baseUrl, { sessionKind: req.sessionKind }),
         "anthropic-version": ANTHROPIC_VERSION,
         ...(dropsStaleThinking ? { "anthropic-beta": THINKING_BLOCK_BINDING_BETA } : {}),
       },
@@ -451,6 +451,7 @@ export class AnthropicAdapter implements ChatVendorAdapter {
     try {
       const req: ChatRequest = {
         model: cfg.model,
+        sessionKind: "connection-test",
         messages: [{ role: "user", content: "ping，请只回复两个字符：ok" }],
         // 不传 temperature：某些模型只允许特定值，传 0 会报错
         stream: false,

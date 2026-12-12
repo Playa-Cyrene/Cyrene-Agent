@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   ResponsesAdapter,
   isOfficialOpenAIEndpoint,
@@ -48,6 +48,54 @@ function makeBody(
   }, config);
   return { url: req.url, headers: req.headers as Record<string, string>, body: JSON.parse(req.body) as Record<string, unknown> };
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+test("OpenCode Go connection tests use the connection-test routing namespace", async () => {
+  const openCodeCapability: ProviderCapability = {
+    ...capability,
+    id: "opencode-go",
+    baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    userAgent: "Cyrene-Agent",
+    sessionHeader: "x-opencode-session",
+    sessionIdPrefix: "ses_",
+  };
+  const adapter = makeAdapter(openCodeCapability);
+  const config: VendorConfig = {
+    provider: "OpenCode Go",
+    baseUrl: openCodeCapability.baseUrl,
+    model: "deepseek-v4.1-flash",
+    apiKey: "oc_sk_test",
+  };
+  const fetchMock = vi.fn(async (..._args: Parameters<typeof fetch>) => new Response(JSON.stringify({
+    status: "completed",
+    output: [{
+      type: "message",
+      id: "msg_test",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: "ok" }],
+    }],
+  }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  await expect(adapter.testConnection(config)).resolves.toMatchObject({ ok: true });
+
+  const sent = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+  const connection = adapter.buildRequest({
+    model: config.model,
+    sessionKind: "connection-test",
+    messages: [{ role: "user", content: "ping" }],
+  }, config).headers["x-opencode-session"];
+  const auxiliary = adapter.buildRequest({
+    model: config.model,
+    messages: [{ role: "user", content: "ping" }],
+  }, config).headers["x-opencode-session"];
+  expect(sent.get("x-opencode-session")).toBe(connection);
+  expect(sent.get("x-opencode-session")).not.toBe(auxiliary);
+});
 
 describe("ResponsesAdapter — URL 与基础字段", () => {
   test("baseUrl 追加 /responses 后缀", () => {
