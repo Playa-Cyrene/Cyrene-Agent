@@ -214,6 +214,30 @@ describe("G1 OpenAI chatgpt + reasoning 透传", () => {
     expect(JSON.parse(http.body).reasoning).toEqual({ effort: "low" });
   });
 
+  // GPT-6.3 Astra 只支持 low~max：已保存的「关闭 / 最低」降到 low，不发送 none。
+  test.each([
+    [{ mode: "off" }, "low"],
+    [{ mode: "on", effort: "minimal" }, "low"],
+    [{ mode: "on", effort: "max" }, "max"],
+    [undefined, "medium"],
+  ] as const)("gpt-6.3-astra + %j → reasoning_effort=%s", (reasoning, expected) => {
+    const http = adapter.buildRequest(
+      { model: "gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] },
+      cfgOf(chatgptCap, { model: "gpt-6.3-astra", ...(reasoning ? { reasoning } : {}) }),
+    );
+    expect(JSON.parse(http.body).reasoning_effort).toBe(expected);
+  });
+
+  // 从 GPT-6.2 切过来的档案可能还存着 proMode:true；6.3 不支持 pro mode，请求里不能带 mode:"pro"。
+  test("gpt-6.3-astra 经 Responses + 已保存的 pro mode → 只发送 effort", () => {
+    const responses = new ResponsesAdapter("chatgpt", chatgptCap);
+    const http = responses.buildRequest(
+      { model: "gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] },
+      cfgOf(chatgptCap, { model: "gpt-6.3-astra", reasoning: { mode: "on", effort: "high", proMode: true } }),
+    );
+    expect(JSON.parse(http.body).reasoning).toEqual({ effort: "high" });
+  });
+
   test("邻近反例：未声明低档回退的 gpt-6.1-sol 收到 minimal 仍回到默认 medium", () => {
     const http = adapter.buildRequest(
       { model: "gpt-6.1-sol", messages: [{ role: "user", content: "hi" }] },

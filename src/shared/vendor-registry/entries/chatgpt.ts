@@ -28,6 +28,15 @@ export const CHATGPT_REGISTRY = defineVendor({
   },
   models: [
     {
+      model: "gpt-6.3-astra",
+      recommendedFor: ["chat"],
+      note: "2026-12 发布的旗舰款；官方只写明经 Responses 调用工具（预设默认），不支持 pro mode。",
+      unknownCapabilities: [
+        { feature: "sampling", transport: "responses", note: "现有采样白名单未覆盖该型号。" },
+        { feature: "structuredOutput", transport: "responses", note: "预设协议没有专用结构化输出规则，保留提示词 JSON 回退。" },
+      ],
+    },
+    {
       model: "gpt-6.2-astra",
       recommendedFor: ["chat"],
       note: "2026-11 发布的旗舰款；Chat Completions 下不支持工具调用，需走 Responses（预设默认）。",
@@ -153,6 +162,24 @@ export const CHATGPT_REGISTRY = defineVendor({
         },
       },
     },
+    // GPT-6.3 Astra：官方模型页列出 Structured outputs 为已支持；家族规则匹配不到 "gpt-6.3-"。
+    {
+      id: "openai-gpt-6-3-astra-structured-output",
+      transport: "openai",
+      modelPattern: /^gpt-6\.3-astra$/i,
+      tier: "A",
+      mode: "provider_json_schema",
+      verification: "official",
+      metadata: {
+        status: "supported",
+        evidence: {
+          kind: "official",
+          url: "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          checkedAt: "2026-12-12",
+          transports: ["openai"],
+        },
+      },
+    },
     // GPT-6.2 Astra / Sol：两个官方模型页都列出 Structured outputs 为已支持；家族规则同样匹配不到 "gpt-6.2-"。
     {
       id: "openai-gpt-6-2-astra-structured-output",
@@ -194,6 +221,27 @@ export const CHATGPT_REGISTRY = defineVendor({
     // 按具体型号拆分。
     // GPT-6.1 系按完整型号名拆分，都必须排在 /^gpt-6/（Astra 兜底，禁关思考）之前：
     // /^gpt-6-/ 匹配不到 "gpt-6.1-"，不前置会被 Astra 规则误吞。
+    // GPT-6.3 Astra（2026-12-11 发布）：推理指南写明只支持 low/medium/high/xhigh/max（不含 none / minimal）
+    // → 不可关闭；已保存「关闭 / 最低」的档案与 6.2 一样映射到 low。
+    // 推理指南与最新模型指南都写明 GPT-6.3 Astra 不支持 pro mode（迁移时须去掉 mode:"pro"），
+    // 不加这条会落到下面的 /^gpt-6/ 兜底规则，错误开放 pro mode。
+    // 官方未写明默认档位；defaultEffort 沿用 GPT-6 系的产品默认档 medium。
+    { modelPattern: /^gpt-6\.3-astra$/i, modelInferencePattern: /^gpt-6\.3-astra$/i, metadata: {
+      status: "supported",
+      evidence: {
+        kind: "official",
+        url: "https://developers.openai.com/api/docs/guides/reasoning",
+        checkedAt: "2026-12-12",
+        transports: ["openai", "responses"],
+      },
+    }, capability: {
+      control: "effort",
+      supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      defaultEffort: "medium",
+      requestStyle: "openai-effort",
+      supportsDisable: false,
+      lowEffortFallback: "low",
+    } },
     // GPT-6.2 Astra / Sol（2026-11 发布）：推理指南写明两者都拒绝 effort=none → 不可关闭；
     // 迁移指南要求把 none / minimal 改为 low，即档位为 low/medium/high/xhigh/max；
     // 因此已保存「关闭 / 最低」的档案映射到 low，不直接升到默认 medium。
