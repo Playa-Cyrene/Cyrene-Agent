@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelSettingsPanel } from "./ModelSettingsPanel";
 import { MODEL_PRESETS } from "../../../settings/api/presets";
 import { locateSettingsSearchTarget } from "./settings-search-navigation";
+import { CUSTOM_ENDPOINT_PROVIDERS } from "../../../../shared/custom-endpoint-state";
 
 // 图标库带浏览器专用资源，jsdom 里统一替换为空组件
 vi.mock("@lobehub/icons", () => {
@@ -46,6 +47,28 @@ const MULTI_PROFILE = {
   apiKey: "sk-test",
 };
 
+const OPENCODE_PROFILE = {
+  id: "p-opencode",
+  provider: "OpenCode Go",
+  displayName: "OpenCode Go",
+  baseUrl: "https://opencode.ai/inference/go/openai/v1",
+  model: "deepseek-v4.1-flash",
+  models: ["deepseek-v4.1-flash", "kimi-k3"],
+  apiKey: "oc_test",
+  explicitTransport: "openai" as const,
+};
+
+const CUSTOM_OPENCODE_PROFILE = {
+  id: "p-custom-opencode",
+  provider: CUSTOM_ENDPOINT_PROVIDERS.cloud,
+  displayName: "自定义 OpenCode",
+  baseUrl: "https://opencode.ai/inference/go/openai/v1",
+  model: "deepseek-v4.1-flash",
+  models: ["deepseek-v4.1-flash"],
+  apiKey: "oc_test",
+  explicitTransport: "openai" as const,
+};
+
 const LEGACY_PROFILE = {
   id: "p-legacy",
   provider: PROVIDER,
@@ -73,6 +96,7 @@ function installSettings(profiles: unknown[], defaultId?: string) {
     setDefaultModelProfile: vi.fn(async () => ({})),
     testConnection: vi.fn(async () => ({ ok: true })),
     testVision: vi.fn(async () => ({ ok: true })),
+    discoverModels: vi.fn(async () => ({ ok: true, models: [] })),
   };
   Object.assign(window, { settings });
   return settings;
@@ -341,6 +365,138 @@ describe("模型清单编辑组件", () => {
 
     const remove = removeButton(listItems(host)[0]);
     expect(remove?.disabled).toBe(true);
+  });
+
+  it("OpenCode Go 可从提供商刷新模型并替换写死清单", async () => {
+    const settings = installSettings([OPENCODE_PROFILE], "p-opencode");
+    settings.discoverModels.mockResolvedValue({
+      ok: true,
+      models: ["deepseek-v4-pro", "kimi-k3.1-pro"],
+    });
+    const host = await renderPanel();
+    const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
+    if (!refresh) throw new Error("OpenCode refresh button not found");
+    await act(async () => { refresh.click(); });
+    expect(settings.discoverModels).toHaveBeenCalledWith({
+      provider: "OpenCode Go",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      apiKey: "oc_test",
+      explicitTransport: "openai",
+    });
+    expect(listItems(host).map(rowText)).toEqual(["deepseek-v4-pro", "kimi-k3.1-pro"]);
+    expect(listItems(host)[0].classList.contains("is-selected")).toBe(true);
+    const payload = await saveAndGetPayload(settings);
+    expect(payload.modelOptions).toMatchObject({
+      "deepseek-v4-pro": { multimodal: false },
+      "kimi-k3.1-pro": { multimodal: true },
+    });
+  });
+
+  it("旧自定义供应商指向 OpenCode Go URL 时也可以刷新提供商模型", async () => {
+    const settings = installSettings([CUSTOM_OPENCODE_PROFILE], "p-custom-opencode");
+    settings.discoverModels.mockResolvedValue({
+      ok: true,
+      models: ["deepseek-v4-pro", "hy4-flash"],
+    });
+    const host = await renderPanel();
+    const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
+    if (!refresh) throw new Error("custom OpenCode refresh button not found");
+    await act(async () => { refresh.click(); });
+    expect(settings.discoverModels).toHaveBeenCalledWith(expect.objectContaining({
+      provider: CUSTOM_ENDPOINT_PROVIDERS.cloud,
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    }));
+    expect(listItems(host).map(rowText)).toEqual(["deepseek-v4-pro", "hy4-flash"]);
+    const payload = await saveAndGetPayload(settings);
+    expect(payload.modelOptions).toMatchObject({
+      "deepseek-v4-pro": { multimodal: false },
+      "hy4-flash": { multimodal: true },
+    });
+  });
+
+  it("切换档案后丢弃迟到的模型刷新结果", async () => {
+    let finishRefresh!: (value: { ok: true; models: string[] }) => void;
+    const settings = installSettings([
+      OPENCODE_PROFILE,
+      { ...OPENCODE_PROFILE, id: "p-other", provider: PROVIDER, displayName: "Other profile", model: "glm-x", models: ["glm-x"] },
+    ], "p-opencode");
+    settings.discoverModels.mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve as typeof finishRefresh; }));
+    const host = await renderPanel();
+    const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
+    if (!refresh) throw new Error("OpenCode refresh button not found");
+    await act(async () => { refresh.click(); });
+    const otherProfile = Array.from(host.querySelectorAll<HTMLButtonElement>(".cy-model-profile"))
+      .find((button) => button.textContent?.includes("Other profile"));
+    if (!otherProfile) throw new Error("second profile not found");
+    await act(async () => { otherProfile.click(); });
+    await act(async () => { finishRefresh({ ok: true, models: ["late-model"] }); });
+    expect(listItems(host).map(rowText)).toEqual(["glm-x"]);
+  });
+
+  it("刷新回包保留同档案中刚修改的模型参数和默认模型", async () => {
+    let finishRefresh!: (value: { ok: true; models: string[] }) => void;
+    const settings = installSettings([OPENCODE_PROFILE], "p-opencode");
+    settings.discoverModels.mockImplementationOnce(() => new Promise((resolve) => {
+      finishRefresh = resolve as typeof finishRefresh;
+    }));
+    const host = await renderPanel();
+    const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
+    if (!refresh) throw new Error("OpenCode refresh button not found");
+    await act(async () => { refresh.click(); });
+
+    const targetRow = listItems(host).find((row) => rowText(row) === "deepseek-v4.1-flash");
+    const edit = targetRow?.querySelector<HTMLButtonElement>(".cy-model-list-item__edit");
+    if (!edit) throw new Error("model edit button not found");
+    await act(async () => { edit.click(); });
+
+    const dialog = document.querySelector<HTMLElement>("[role='dialog']");
+    const contextInput = dialog?.querySelector<HTMLInputElement>("input[type='number']");
+    const multimodalSwitch = dialog?.querySelector<HTMLElement>("[role='switch']");
+    if (!dialog || !contextInput || !multimodalSwitch) throw new Error("model option controls not found");
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      setValue?.call(contextInput, "64000");
+      contextInput.dispatchEvent(new Event("input", { bubbles: true }));
+      multimodalSwitch.click();
+    });
+    const saveOption = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.replace(/\s/g, "") === "保存修改");
+    if (!saveOption) throw new Error("model option save button not found");
+    await act(async () => { saveOption.click(); });
+
+    const kimiRow = listItems(host).find((row) => rowText(row) === "kimi-k3");
+    const kimiRadio = kimiRow ? radioOf(kimiRow) : undefined;
+    if (!kimiRadio) throw new Error("kimi default radio not found");
+    await act(async () => { kimiRadio.click(); });
+
+    await act(async () => {
+      finishRefresh({ ok: true, models: ["deepseek-v4.1-flash", "kimi-k3"] });
+    });
+    expect(listItems(host)[1].classList.contains("is-selected")).toBe(true);
+
+    const payload = await saveAndGetPayload(settings);
+    expect(payload.model).toBe("kimi-k3");
+    expect(payload.modelOptions).toMatchObject({
+      "deepseek-v4.1-flash": { contextWindowTokens: 64000, multimodal: false },
+    });
+  });
+
+  it("刷新期间修改 API Key 会丢弃旧请求结果", async () => {
+    let finishRefresh!: (value: { ok: true; models: string[] }) => void;
+    const settings = installSettings([OPENCODE_PROFILE], "p-opencode");
+    settings.discoverModels.mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve as typeof finishRefresh; }));
+    const host = await renderPanel();
+    const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
+    const keyInput = Array.from(host.querySelectorAll<HTMLInputElement>("input[type='password']"))[0];
+    if (!refresh || !keyInput) throw new Error("refresh controls not found");
+    await act(async () => { refresh.click(); });
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      setValue?.call(keyInput, "oc_changed");
+      keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { finishRefresh({ ok: true, models: ["late-model"] }); });
+    expect(listItems(host).map(rowText)).toEqual(["deepseek-v4.1-flash", "kimi-k3"]);
   });
 
   it("新建档案预填：清单 = preset mainModels 去重、默认模型居首", async () => {

@@ -9,6 +9,7 @@ import type { ProviderCapability, Transport } from "../../../shared/vendor-regis
 import type { AssistantContent } from "ai";
 import type { GeneratedImageOutput } from "../../../shared/generated-image";
 import type { GeneratedImageAttachment } from "../../../shared/generated-image";
+import type { ProviderSessionKind } from "./session-identity";
 
 // 厂商能力系类型已迁入 shared/vendor-registry/types（厂商注册表的类型事实源）；
 // 此处 re-export 保持既有 import 路径（./types）不变，调用方零改动。
@@ -146,6 +147,10 @@ export type StructuredOutputRequest =
 export interface ChatRequest {
   model: string;
   messages: ChatMessage[];
+  /** Stable conversation identity for providers that route by session. */
+  sessionId?: string;
+  /** Separates conversations from auxiliary calls and connection probes in routing identity. */
+  sessionKind?: ProviderSessionKind;
   tools?: ToolSpec[];
   /** Runtime semantic intent; the active Adapter maps it to named/required/any/auto/omitted wire syntax. */
   toolChoiceIntent?: { mode: "must_call"; toolName: string };

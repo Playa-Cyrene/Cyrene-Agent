@@ -19,6 +19,7 @@ import {
 } from "./types";
 import { contentText, recoverPortableMessage } from "./model-history";
 import { authHeaderFor } from "./auth";
+import { providerMetadataHeaders } from "./request-metadata";
 import { resolveEffectiveReasoning } from "../../../shared/reasoning";
 import { applyManualReasoningBody, normalizeManualReasoningConfig, resolveConfiguredReasoningCapability } from "../../../shared/manual-reasoning";
 import { applyReasoningPreference, readAdaptiveEffort } from "./reasoning";
@@ -281,6 +282,7 @@ export class ResponsesAdapter implements ChatVendorAdapter {
       headers: {
         "Content-Type": "application/json",
         ...authHeaderFor(this.capability, cfg.apiKey, "responses"),
+        ...providerMetadataHeaders(this.capability, req.sessionId, cfg.baseUrl, { sessionKind: req.sessionKind }),
       },
       body: JSON.stringify(wireBody),
     };
@@ -423,6 +425,7 @@ export class ResponsesAdapter implements ChatVendorAdapter {
     try {
       const req: ChatRequest = {
         model: cfg.model,
+        sessionKind: "connection-test",
         messages: [{ role: "user", content: "ping，请只回复两个字符：ok" }],
         stream: false,
       };

@@ -37,9 +37,70 @@ describe("PROVIDER_CAPABILITIES — schema smoke", () => {
     expect(getCapability("火山 AgentPlan（火山引擎）")).toBeUndefined();
     expect(PROVIDER_CAPABILITIES.some((capability) => capability.id === "volcengine")).toBe(false);
   });
+
+  test("OpenCode Go 使用官方网关并声明路由所需的客户端元数据", () => {
+    expect(getCapability("OpenCode Go")).toMatchObject({
+      id: "opencode-go",
+      transport: "openai",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      authStyle: "bearer",
+      defaultModel: "deepseek-v4.1-flash",
+      userAgent: "Cyrene-Agent",
+      sessionHeader: "x-opencode-session",
+      sessionIdPrefix: "ses_",
+    });
+  });
 });
 
 describe("PROVIDER_CAPABILITIES — 已知条目存在性回归", () => {
+  test("OpenCode Go 预设生成带客户端身份和稳定会话头的真实请求", () => {
+    const cfg = {
+      provider: "OpenCode Go",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      model: "kimi-k3",
+      apiKey: "oc_sk_test",
+    };
+    const adapter = getAdapterForConfig(cfg);
+    const first = adapter.buildRequest({
+      model: cfg.model,
+      sessionId: "conversation-a",
+      messages: [{ role: "user", content: "ping" }],
+    }, cfg);
+    const same = adapter.buildRequest({
+      model: cfg.model,
+      sessionId: "conversation-a",
+      messages: [{ role: "user", content: "again" }],
+    }, cfg);
+
+    expect(first.url).toBe("https://opencode.ai/inference/go/openai/v1/chat/completions");
+    expect(first.headers["User-Agent"]).toBe("Cyrene-Agent");
+    expect(first.headers["x-opencode-session"]).toMatch(/^ses_[a-f0-9]{32}$/);
+    expect(same.headers["x-opencode-session"]).toBe(first.headers["x-opencode-session"]);
+  });
+
+  test("OpenCode Go URL auto-detection repairs existing custom profiles", () => {
+    const cfg = {
+      provider: "自定义供应商",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      model: "kimi-k3",
+      apiKey: "oc_sk_test",
+    };
+    const adapter = getAdapterForConfig(cfg);
+    const request = adapter.buildRequest({
+      model: cfg.model,
+      sessionId: "conversation-a",
+      messages: [{ role: "user", content: "ping" }],
+    }, cfg);
+
+    expect(adapter.id).toBe("opencode-go");
+    expect(request.headers["User-Agent"]).toBe("Cyrene-Agent");
+    expect(request.headers["x-opencode-session"]).toMatch(/^ses_[a-f0-9]{32}$/);
+
+    const generic = getAdapterForConfig({ ...cfg, baseUrl: "https://proxy.test/v1" });
+    expect(generic.id).toBe("unknown");
+    expect(generic).not.toBe(adapter);
+  });
+
   test("MiniMax 默认使用官方优先的 Anthropic 入口", () => {
     expect(getCapability("MiniMax（稀宇科技）")).toMatchObject({
       transport: "anthropic",
@@ -84,7 +145,7 @@ describe("PROVIDER_CAPABILITIES — 已知条目存在性回归", () => {
     expect(JSON.parse(request.body)).toMatchObject({ stream: true });
   });
 
-  test("9 家 provider 的 displayName 都在表中", () => {
+  test("既有 provider 的 displayName 都在表中", () => {
     const names = new Set(PROVIDER_CAPABILITIES.map((c) => c.displayName));
     for (const expected of [
       "MiniMax（稀宇科技）",

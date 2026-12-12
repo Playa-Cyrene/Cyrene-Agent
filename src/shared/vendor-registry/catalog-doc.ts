@@ -33,6 +33,7 @@ const VENDOR_NAMES_EN: Readonly<Record<string, string>> = {
   mimo: "MiMo (Xiaomi)",
   grok: "Grok (xAI)",
   gemini: "Gemini (Google)",
+  "opencode-go": "OpenCode Go",
 };
 
 const TRANSPORT_NAMES_EN: Readonly<Record<Transport, string>> = {
@@ -67,6 +68,10 @@ const NOTES_EN: Readonly<Record<string, string>> = {
   "官方说明 temperature/top_p/top_k 应移除，传入会被忽略；未加采样白名单即不注入采样参数。": "Officially, temperature/top_p/top_k should be removed and are ignored if sent; with no sampling allowlist, no sampling parameters are sent.",
   "官方文档未说明 temperature/top_p 取值约束；未加采样白名单即不注入采样参数。": "The official docs do not state temperature/top_p constraints; with no sampling allowlist, no sampling parameters are sent.",
   "预设协议没有专用结构化输出规则，保留提示词 JSON 回退。": "No dedicated structured output rule exists for the preset transport; prompt-based JSON fallback is retained.",
+  "官方模型目录未声明该型号支持结构化输出；保留提示词 JSON 回退。": "The official model catalog does not declare structured-output support for this model; prompt-based JSON fallback is retained.",
+  "OpenCode 文档限定免费聊天模型仅在 OpenCode 客户端内使用；其他 Harness 即使携带 Go 密钥也会收到 HTTP 403。": "OpenCode documentation limits free chat models to the OpenCode client; other harnesses receive HTTP 403 even with a Go key.",
+  "需在 Go 工作区隐私设置中将 Regions 设为 Global 后使用。": "Set Regions to Global in the Go workspace privacy settings before use.",
+  "需在 Go 工作区允许使用会训练请求数据的付费端点后使用。": "Enable paid endpoints that train on request data in the Go workspace before use.",
   "现有推理规则未确认该型号。": "The existing reasoning rule has not been verified for this model.",
   "MiniMax-M2.x 系列": "MiniMax M2.x family",
   "doubao-seed 系列": "Doubao Seed family",
