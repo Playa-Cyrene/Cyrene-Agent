@@ -62,6 +62,7 @@ export interface KnowledgeReadResult {
   startLine: number;
   endLine: number;
   totalLines: number;
+  next?: { startLine: number; startOffset: number };
   content: string;
   contentHash: string;
 }
