@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   computeInitialNextFireAt,
   computeNextFireAtAfter,
@@ -64,6 +64,29 @@ describe("schedule calculator", () => {
     expect(monthly?.getDate()).toBe(15);
     expect(yearly?.getMonth()).toBe(2);
     expect(yearly?.getDate()).toBe(1);
+  });
+
+  it("restores the configured wall clock after the spring-forward gap", () => {
+    vi.stubEnv("TZ", "America/New_York");
+    try {
+      const daily: ScheduleConfig = { kind: "daily", timeOfDay: "02:30" };
+      const gapDay = computeNextFireAtAfter(daily, new Date(2026, 2, 7, 2, 30))!;
+      expect(iso(gapDay)).toBe("2026-03-08T07:30:00.000Z");
+      const monday = "2026-03-09T06:30:00.000Z";
+      expect(iso(computeNextFireAtAfter(daily, gapDay))).toBe(monday);
+      expect(iso(computeInitialNextFireAt(daily, gapDay))).toBe(monday);
+      expect(iso(normalizeOverdueNextFireAt(daily, gapDay, new Date(2026, 2, 9, 2, 35))))
+        .toBe("2026-03-10T06:30:00.000Z");
+      expect(iso(computeInitialNextFireAt({ kind: "weekdays", timeOfDay: "02:30" }, gapDay))).toBe(monday);
+      const weekly: ScheduleConfig = { kind: "weekly", dayOfWeek: 0, timeOfDay: "02:30" };
+      expect(iso(computeNextFireAtAfter(weekly, gapDay))).toBe("2026-03-15T06:30:00.000Z");
+      const monthly: ScheduleConfig = { kind: "monthly", dayOfMonth: 8, timeOfDay: "02:30" };
+      expect(iso(computeNextFireAtAfter(monthly, gapDay))).toBe("2026-04-08T06:30:00.000Z");
+      const yearly: ScheduleConfig = { kind: "yearly", month: 3, dayOfMonth: 8, timeOfDay: "02:30" };
+      expect(iso(computeNextFireAtAfter(yearly, gapDay))).toBe("2027-03-08T07:30:00.000Z");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("uses scheduledFireAt as interval baseline to avoid drift", () => {
