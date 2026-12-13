@@ -7,7 +7,7 @@ import { McpSettingsPanel } from "./McpSettingsPanel";
 
 // 保留真实设置面板、Ant Design 控件和 DOM 事件，只隔离翻译、图标及 IPC。
 vi.mock("../../i18n", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string, params?: { error?: string }) => params?.error ? `${key} ${params.error}` : key }),
 }));
 vi.mock("@lobehub/icons", () => ({ MCP: () => null }));
 
@@ -249,6 +249,38 @@ describe("MCP 参数在模式切换和提交时保留边界", () => {
     }));
     await clickControl("confirm");
     expectSubmittedArgs(correctedArgs);
+  });
+
+  it("批量部分失败时保留失败条目，重试只提交剩余服务器", async () => {
+    const entries = { "two!": { command: "first" }, two: { command: "second", args: ["x"] }, three: { command: "third" } };
+    await openJson([]);
+    await setText("cy-mcp-json", JSON.stringify({ mcpServers: entries }));
+    addMcpServer.mockResolvedValueOnce({ ok: true })
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce({ ok: false, error: "offline" });
+    await clickControl("confirm");
+    expect(addMcpServer.mock.calls.map(([config]) => config.name)).toEqual(["two!", "two", "three"]);
+    const editor = document.getElementById("cy-mcp-json") as HTMLTextAreaElement;
+    expect(JSON.parse(editor.value)).toEqual({ mcpServers: { two: entries.two, three: entries.three } });
+    expect(document.body.textContent).toContain("two: unavailable");
+    expect(document.body.textContent).toContain("three: offline");
+    await clickControl("confirm");
+    expect(addMcpServer.mock.calls.map(([config]) => config.name)).toEqual(["two!", "two", "three", "two", "three"]);
+    expect(addMcpServer.mock.calls.map(([config]) => config.id)).toEqual(["two", "two-2", "three", "two-2", "three"]);
+  });
+
+  it("部分失败后重试时保留超大数值参数和环境变量", async () => {
+    await openJson([]);
+    await setText("cy-mcp-json", '{"mcpServers":{"first":{"command":"first"},"retry":{"command":"second","args":[1e400,-1e400,42,false],"env":{"LIMIT":1e400}}}}');
+    addMcpServer.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, error: "offline" });
+    await clickControl("confirm");
+    const original = addMcpServer.mock.calls[1][0];
+    expect(original).toMatchObject({ args: ["Infinity", "-Infinity", "42", "false"], env: { LIMIT: "Infinity" } });
+    const draft = JSON.parse(document.querySelector<HTMLTextAreaElement>("#cy-mcp-json")!.value);
+    expect(draft.mcpServers.retry.args).toEqual(["Infinity", "-Infinity", 42, false]);
+    await clickControl("confirm");
+    expect(addMcpServer).toHaveBeenCalledTimes(3);
+    expect(addMcpServer).toHaveBeenLastCalledWith(original);
   });
 
   it("多服务器 JSON 中后一个参数无效时，前一个服务器也不会提前提交", async () => {
