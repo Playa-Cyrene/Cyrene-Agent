@@ -23,6 +23,13 @@ export interface SearchResult {
 
 export interface VectorSearchOptions {
   allowedEntryIds?: string[];
+  createdAtFrom?: number;
+}
+
+export function entryFilter(options: VectorSearchOptions): (entry: MemoryEntry) => boolean {
+  const ids = options.allowedEntryIds ? new Set(options.allowedEntryIds) : null;
+  return (entry) => (!ids || ids.has(entry.id))
+    && (options.createdAtFrom === undefined || entry.createdAt >= options.createdAtFrom);
 }
 
 // 防抖窗口：写操作静止 5 秒后才落盘，连续写期间（如批量导入）完全不写盘
@@ -395,8 +402,7 @@ export class JsonVectorStore {
 
     const now = Date.now();
     const results: SearchResult[] = [];
-    const allowedEntryIds = options.allowedEntryIds ? new Set(options.allowedEntryIds) : null;
-    const shouldKeep = (entry: MemoryEntry) => !allowedEntryIds || allowedEntryIds.has(entry.id);
+    const shouldKeep = entryFilter(options);
 
     // 全量扫描：实测 1 万条仅约 9ms，无需近似索引（IVF 已移除）
     for (const entry of this.entries) {
