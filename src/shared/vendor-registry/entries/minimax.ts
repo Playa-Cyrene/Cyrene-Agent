@@ -157,7 +157,7 @@ export const MINIMAX_REGISTRY = defineVendor({
       supportsDisable: false,
       autoEffort: "high",
     } },
-    // DeepSeek-Flash（Token Plan / M Plan 小模型位）：推理契约与 M3.1-Flash / M4 相同。
+    // DeepSeek-Flash（Token Plan / M Plan 小模型位）：与 M3.1-Flash / M4 不同，thinking disabled 可关闭思考（2026-12-14 国内 Token Plan 实测）。
     { modelPattern: /^DeepSeek-Flash$/i, modelInferencePattern: /^DeepSeek-Flash$/i, metadata: {
       status: "supported",
       evidence: {
@@ -171,7 +171,7 @@ export const MINIMAX_REGISTRY = defineVendor({
       supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
       defaultEffort: "high",
       requestStyle: "anthropic-adaptive",
-      supportsDisable: false,
+      supportsDisable: true,
       autoEffort: "high",
     } },
     // 其余 M3.1 名称（含仅 Token Plan 可用的历史名称 -Preview）沿用同一能力，但未按当前文档核验，保留 legacy 元数据。
