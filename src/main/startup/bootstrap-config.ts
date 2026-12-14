@@ -17,10 +17,12 @@ import { setAsrConfig } from "../asr/asr-config";
 import { setCallSettings } from "../call/call-manager";
 import { buildCallSystemPrompt } from "../call/call-prompt-builder";
 import { reactChatWindow } from "../windows/window-state";
+import { initializeOpenCodeGoSessionIdentity } from "../orchestrator/vendors/session-identity";
 
 export interface BootstrapConfigContext {
   waitForCallContext(signal: AbortSignal): Promise<void>;
   loadGeneralSettings: () => GeneralSettings;
+  userDataPath: string;
 }
 
 function getReactChatWindow(): BrowserWindow | null {
@@ -33,6 +35,8 @@ function getReactChatWindow(): BrowserWindow | null {
  */
 export function bootstrapConfigGetters(ctx: BootstrapConfigContext): void {
   const { loadGeneralSettings } = ctx;
+
+  initializeOpenCodeGoSessionIdentity(ctx.userDataPath);
 
   // 厂商适配层保持独立可测试；通过 getter 实时读取全局模型开关，避免反向依赖主进程入口。
   // thinkingOverride / disableMaxToken 仅对自定义端点生效（preset 厂商由 capability 表 + chat 下拉控制），
