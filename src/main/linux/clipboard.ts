@@ -29,6 +29,8 @@ async function writeWithWlCopy(text: string): Promise<void> {
       if (code === 0) resolve();
       else reject(new Error(stderr.trim() || `wl-copy exited with ${signal ?? code}`));
     });
+    // wl-copy 可能在读完输入前退出；写入错误只会从 stdin 发出。
+    child.stdin.once("error", reject);
     child.stdin.end(text);
   });
 }
