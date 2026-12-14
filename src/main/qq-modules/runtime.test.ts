@@ -36,6 +36,19 @@ describe("QQ private process RPC", () => {
     expect(order).toEqual(["response", "event"]); expect(hook).toHaveBeenCalledOnce();
     await promise; await runtime.close();
   });
+  it("retains the validated remote rejection code without changing transport uncertainty", async () => {
+    const peer = new FakeTransport(); peer.behavior = () => {};
+    const runtime = new QqModuleRuntime(peer, 1);
+    try {
+      const pending = runtime.request("ping", {});
+      const request = peer.messages[0];
+      peer.emit({ apiVersion: request.apiVersion, instanceId: request.instanceId, runtimeEpoch: request.runtimeEpoch,
+        kind: "response", responseTo: request.requestId, ok: false, error: { code: "busy" } });
+      await expect(pending).rejects.toMatchObject({ code: "remote", remoteCode: "busy", transmitted: true });
+      expect(runtime.pendingCount).toBe(0);
+      expect(runtime.isClosed).toBe(false);
+    } finally { await runtime.close(); }
+  });
   it("does not call response hooks for malformed replies and contains hook exceptions", async () => {
     const peer = new FakeTransport(); peer.behavior = () => {};
     const runtime = new QqModuleRuntime(peer, 1); const hook = vi.fn();
