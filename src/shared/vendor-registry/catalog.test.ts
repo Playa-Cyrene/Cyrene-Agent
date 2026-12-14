@@ -38,6 +38,14 @@ describe("内置静态型号目录", () => {
     expect(getBuiltinModels("deepseek", "vision")).toEqual([]);
   });
 
+  it("Gemini 4 recommends Carbon and preserves deprecated Argon in the catalog", () => {
+    const models = getBuiltinModels("gemini", "chat");
+    expect(models[0]).toBe("gemini-4-hydrogen");
+    expect(models).toContain("gemini-4-carbon");
+    expect(models).not.toContain("gemini-4-argon");
+    expect(GEMINI_REGISTRY.models.find((item) => item.model === "gemini-4-argon")?.recommendedFor).toEqual([]);
+  });
+
   it("Gemini 2.5 系列保留历史名称，不向新用户推荐受限型号", () => {
     const models = getBuiltinModels("gemini", "chat");
     expect(models).toContain("gemini-3.5-flash-lite");

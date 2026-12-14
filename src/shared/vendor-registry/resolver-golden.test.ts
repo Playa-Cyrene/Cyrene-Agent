@@ -183,6 +183,21 @@ describe("resolveReasoningCapability — 行为基准", () => {
     expect(row("kimi-k3")).toContain("历史未核验");
   });
 
+  // 预期值按官方推理指南与最新模型指南独立填写（核验 2026-12-12），不从注册表复制。
+  // 默认档位官方未写明，medium 是 GPT-6 系的产品默认档。
+  test("chatgpt + gpt-6.3-astra → 五档 effort，默认 medium，不可关闭，不支持 pro mode", () => {
+    const cap = resolveReasoningCapability("chatgpt", "gpt-6.3-astra");
+    expect(cap.control).toBe("effort");
+    expect(cap.requestStyle).toBe("openai-effort");
+    expect(cap.supportedEfforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(cap.defaultEffort).toBe("medium");
+    expect(cap.supportsDisable).toBe(false);
+    // 推理指南："GPT-6.3 Astra doesn't support pro mode"；不能落到 /^gpt-6/ 兜底规则。
+    expect(cap.supportsProMode).toBeFalsy();
+    expect(cap.lowEffortFallback).toBe("low");
+    expect(resolveReasoningCapability("unknown-provider", "gpt-6.3-astra").supportsProMode).toBeFalsy();
+  });
+
   // 预期值按官方推理指南与 GPT-6.2 迁移指南独立填写（核验 2026-11-18），不从注册表复制。
   test.each(["gpt-6.2-astra", "gpt-6.2-sol"])("chatgpt + %s → 五档 effort，默认 medium，拒绝 none 不可关闭，支持 pro mode", (model) => {
     const cap = resolveReasoningCapability("chatgpt", model);
