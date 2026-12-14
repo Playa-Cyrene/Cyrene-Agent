@@ -1410,8 +1410,10 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     // 点“新建”不真正创建 session，只清空当前模式的状态并回到欢迎页。
     // 工作区保留：如果当前 session 已绑定项目，新任务继续在该项目下创建；
     // 否则沿用之前通过 chooseWorkspace 选好的待绑定目录。
+    const generation = ++sessionSelectionGeneration.current;
     const activeId = activeSessionIdsRef.current[targetMode];
     const activeSession = activeId ? await store.get(activeId) : null;
+    if (generation !== sessionSelectionGeneration.current || targetMode !== activeModeRef.current) return;
     const inheritedWorkspace = activeSession?.workspaceBinding?.workspaceRoot
       ? {
           path: activeSession.workspaceBinding.workspaceRoot,
@@ -1419,6 +1421,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         }
       : pendingWorkspaceByMode[targetMode];
 
+    void store.setActiveSession(null, targetMode);
     setActiveSessionIds((current) => {
       const next = { ...current };
       delete next[targetMode];

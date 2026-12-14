@@ -11,7 +11,14 @@ const { alert, notice } = vi.hoisted(() => ({ alert: vi.fn(async () => {}), noti
 vi.mock("../../../components/feedback/FeedbackProvider", () => ({
   useFeedback: () => ({ alert, notice }),
 }));
-vi.mock("../components/ChatPageNavigation", () => ({ ChatPageNavigation: () => null }));
+vi.mock("../components/ChatPageNavigation", () => {
+  type Navigation = typeof import("../components/ChatPageNavigation");
+  return {
+    ChatPageNavigation: (props: React.ComponentProps<Navigation["ChatPageNavigation"]>) => (
+      <button onClick={props.onNewTask}>New task</button>
+    ),
+  };
+});
 vi.mock("../components/ChatPagePanelHost", () => ({ ChatPagePanelHost: () => null }));
 vi.mock("../components/ChatMessageList", () => ({ ChatMessageList: () => null }));
 vi.mock("../components/ChatComposer", async (importOriginal) => {
@@ -27,6 +34,7 @@ vi.mock("../components/ChatComposer", async (importOriginal) => {
         {props.recentProjects?.map((project) => (
           <button key={project} onClick={() => props.onSelectRecentProject?.(project)}>{project}</button>
         ))}
+        <output data-testid="conversation">{props.conversationId}</output>
         <output data-testid="workspace">{props.workspaceName}</output>
         <output data-testid="waiting">{String(props.waitingToSend)}</output>
       </>
@@ -89,6 +97,21 @@ async function click(label: string) {
   expect(button, label).toBeDefined();
   await act(async () => button!.click());
 }
+
+it("新建任务后撤销该窗口的语音目标，首次发言后登记新会话", async () => {
+  const store = await render(session);
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(session.id, "chat");
+  await click("New task");
+  expect(container.querySelector('[data-testid="conversation"]')?.textContent).toBe("");
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(null, "chat");
+
+  const next = { ...session, id: "new-chat" };
+  store.create.mockResolvedValue(next);
+  store.get.mockResolvedValue(next);
+  await click("Send A");
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(next.id, "chat");
+  expect(store.pendingEnqueue).toHaveBeenCalledWith(next.id, expect.objectContaining({ rawContent: "A" }));
+});
 
 it("显示等待状态，模型切换提交后才入队及认领", async () => {
   const store = await render(session);
