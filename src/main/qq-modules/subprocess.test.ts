@@ -24,8 +24,11 @@ function setup() {
 }
 it("runs real fake child IPC, delivers normalized inbound once and kills it on stop", async () => {
   const { manager, child, exited } = setup(); const handler = vi.fn(async () => null); manager.onMessage = handler;
-  await manager.start(); await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
-  expect(child.pid).toBeGreaterThan(0); expect(manager.getState().phase).toBe("running");
+  await manager.start();
+  expect(child.pid).toBeGreaterThan(0);
+  expect(manager.getState().phase).toBe("running");
+  child.send({ testCommand: "emit-inbound" });
+  await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
   expect(handler.mock.calls[0]?.[0]).toMatchObject({ channel: "qq", chatType: "private", chatId: "30000", text: "fake child input" });
   expect((await manager.send({ channel: "qq", chatType: "private", targetId: "30000", parts: [{ kind: "text", text: "response" }] })).outcome).toBe("sent");
   await manager.stop(); await exited; expect(manager.getState().phase).toBe("stopped");

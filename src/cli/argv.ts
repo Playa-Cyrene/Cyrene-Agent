@@ -11,7 +11,9 @@ export type Command =
   | { kind: "version" }
   | { kind: "help" }
   | { kind: "run" }
-  | { kind: "placeholder"; name: "doctor" | "init" | "update" }
+  | { kind: "control"; command: string }
+  | { kind: "doctor" }
+  | { kind: "placeholder"; name: "init" | "update" }
   | { kind: "unknown"; name: string };
 
 const SUBCOMMANDS = new Map<string, Command>([
@@ -20,7 +22,7 @@ const SUBCOMMANDS = new Map<string, Command>([
   ["version", { kind: "version" }],
   ["help", { kind: "help" }],
   ["run", { kind: "run" }],
-  ["doctor", { kind: "placeholder", name: "doctor" }],
+  ["doctor", { kind: "doctor" }],
   ["init", { kind: "placeholder", name: "init" }],
   ["update", { kind: "placeholder", name: "update" }],
 ]);
@@ -42,6 +44,12 @@ export function parseArgv(argv: readonly string[]): Command {
     const leftover = argv.find((a) => a.startsWith("-"));
     if (leftover !== undefined) return { kind: "unknown", name: leftover };
     return { kind: "default" };
+  }
+
+  if (sub === "control") {
+    const index = argv.indexOf(sub);
+    const command = argv.slice(index + 1).find((a) => !a.startsWith("-"));
+    return { kind: "control", command: command ?? "" };
   }
 
   const known = SUBCOMMANDS.get(sub);

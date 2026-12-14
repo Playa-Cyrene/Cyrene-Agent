@@ -15,6 +15,10 @@ export type HelperEvent =
 const UUID_V4_PNG_FILE_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.png$/i;
 const MAX_U32 = 0xffff_ffff;
 
+function pathApiFor(value: string): typeof path.posix {
+  return /^(?:[A-Za-z]:[\\/]|\\\\)/.test(value) ? path.win32 : path;
+}
+
 function invalidEvent(): never {
   throw new Error("INVALID_HELPER_EVENT");
 }
@@ -109,9 +113,10 @@ export function resolveCompletedFile(outputDirectory: string, fileName: string):
   if (!UUID_V4_PNG_FILE_NAME.test(fileName)) {
     throw new Error("INVALID_SCREENSHOT_FILE_NAME");
   }
-  const directory = path.win32.resolve(outputDirectory);
-  const resolved = path.win32.resolve(directory, fileName);
-  if (path.win32.dirname(resolved) !== directory) {
+  const pathApi = pathApiFor(outputDirectory);
+  const directory = pathApi.resolve(outputDirectory);
+  const resolved = pathApi.resolve(directory, fileName);
+  if (pathApi.dirname(resolved) !== directory) {
     throw new Error("INVALID_SCREENSHOT_FILE_NAME");
   }
   return resolved;
