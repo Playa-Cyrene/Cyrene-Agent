@@ -167,10 +167,16 @@ interface PendingWorkspace {
   displayName?: string;
 }
 
+interface WelcomeModels {
+  profileId?: string;
+  model?: string;
+}
+
 interface SubmissionTail {
   committed: Promise<void>;
   selectionGeneration: number;
   workspace?: PendingWorkspace;
+  models?: WelcomeModels;
   creation?: Promise<string | undefined>;
 }
 
@@ -244,6 +250,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const [pendingSessionModelByMode, setPendingSessionModelByMode] = useState<
     Partial<Record<ConversationMode, string>>
   >({});
+  const creatingModels = useRef<Partial<Record<ConversationMode, WelcomeModels>>>({});
   const [sessionsByMode, setSessionsByMode] = useState<Partial<Record<ConversationMode, ChatSessionMeta[]>>>({});
   const [sidebarSessions, setSidebarSessions] = useState<ChatSessionMeta[]>(EMPTY_SESSIONS);
   // 会话未读检测：列表刷新时对比新旧 messageCount，非当前查看的会话收到新消息则加入集合
@@ -830,12 +837,29 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     });
   }
 
-  async function selectSession(sessionId: string, targetMode: ConversationMode = mode) {
+  function detachWelcomeModels(targetMode: ConversationMode) {
+    if (!creatingModels.current[targetMode]) return;
+    delete creatingModels.current[targetMode];
+    setPendingModelProfileByMode((current) => ({ ...current, [targetMode]: undefined }));
+    setPendingSessionModelByMode((current) => ({ ...current, [targetMode]: undefined }));
+  }
+
+  async function selectSession(
+    sessionId: string,
+    targetMode: ConversationMode = mode,
+    prepare?: (session: ChatSession) => Promise<ChatSession>,
+  ) {
     const store = chatStore();
     if (!store) return;
     const generation = ++sessionSelectionGeneration.current;
-    const session = await store.get(sessionId);
+    const loaded = await store.get(sessionId);
+    const session = loaded && prepare ? await prepare(loaded) : loaded;
     if (!session || generation !== sessionSelectionGeneration.current) return;
+    // 同会话后台回读不应使正在打开的目录选择器失效。
+    if (activeSessionIdsRef.current[targetMode] !== sessionId) {
+      ++workspaceSelectionRequest.current;
+      detachWelcomeModels(targetMode);
+    }
     setActiveSession(session);
     // 环形图快照初始化：session 级（压缩后写入）与消息级（最近 run 留下）取最新；
     // 分母统一换成主进程实时解析的窗口容量，避免展示陈旧值。
@@ -880,7 +904,6 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     }
     hydrateMessages(sessionId, uiMessages, hasActiveRunForSession(activeRunsBySession.current, sessionId));
     // 选中会话即离开该模式的欢迎页，不能让旧目录被下次新建继承。
-    ++workspaceSelectionRequest.current;
     setPendingWorkspaceByMode((current) => current[targetMode] ? { ...current, [targetMode]: undefined } : current);
     setWorkspaceNames((current) => bindWorkspaceName(current, targetMode, session.workspaceBinding?.displayName));
     if (targetMode === activeModeRef.current) void store.setActiveSession(sessionId, targetMode);
@@ -1254,32 +1277,33 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
           ? t("chatPage.newTaskTitle")
           : t("chatPage.newChatTitle"),
     });
-    // 欢迎页暂存的模型选择在此落地（问题 2：无会话时选择器曾被静默丢弃）。
-    const pendingModelProfileId = pendingModelProfileByMode[targetMode];
-    if (pendingModelProfileId) {
-      await store.setModelProfile(session.id, pendingModelProfileId);
-      setPendingModelProfileByMode((current) => {
-        const next = { ...current };
-        delete next[targetMode];
-        return next;
-      });
-    }
-    const pendingSessionModel = pendingSessionModelByMode[targetMode];
-    if (pendingSessionModel) {
-      await store.setSessionModel(session.id, pendingSessionModel);
-      setPendingSessionModelByMode((current) => {
-        const next = { ...current };
-        delete next[targetMode];
-        return next;
-      });
-    }
+    // 绑定、刷新和读取会话期间欢迎页仍可切换模型。激活前按档案、模型的顺序提交同次新建的最新选择。
+    const prepareModels = async (current: ChatSession) => {
+      const pending = tail.models;
+      while (pending?.profileId || pending?.model) {
+        if (pending.profileId) {
+          const profileId = pending.profileId;
+          delete pending.profileId;
+          current = await store.setModelProfile(session.id, profileId) ?? current;
+        } else if (pending.model) {
+          const pendingSessionModel = pending.model;
+          delete pending.model;
+          const result = await store.setSessionModel(session.id, pendingSessionModel);
+          if (result.ok) current = result.session;
+        }
+      }
+      return current;
+    };
     // 只绑定本次创建的会话。先完成绑定，再由选中的会话回读目录名，避免迟到回执覆盖其他会话。
     const workspaceResult = pendingWorkspace && await store.setWorkspace(session.id, pendingWorkspace.path);
     await refreshSessions(targetMode, false);
     // 再次新建时欢迎页的 scopeKey 不变，必须以按下发送时的选择代次为准。
     if (activeScopeRef.current === scopeKey && selectionGeneration === sessionSelectionGeneration.current) {
-      await selectSession(session.id, targetMode);
+      await selectSession(session.id, targetMode, prepareModels);
+    } else {
+      await prepareModels(session);
     }
+    if (creatingModels.current[targetMode] === tail.models) detachWelcomeModels(targetMode);
     // 读取新会话期间追加的消息仍属于这次新建。切走时只清理本次选择。
     if (pendingWorkspace) {
       setPendingWorkspaceByMode((current) => current[targetMode] === pendingWorkspace
@@ -1476,6 +1500,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const activeId = activeSessionIdsRef.current[targetMode];
     const activeSession = activeId ? await store.get(activeId) : null;
     if (request !== workspaceSelectionRequest.current) return;
+    detachWelcomeModels(targetMode);
     const inheritedWorkspace = activeSession?.workspaceBinding?.workspaceRoot
       ? {
           path: activeSession.workspaceBinding.workspaceRoot,
@@ -1570,6 +1595,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       committed,
       selectionGeneration: sessionSelectionGeneration.current,
       workspace: activeSessionId ? undefined : pendingWorkspaceByMode[mode],
+      models: activeSessionId ? undefined : (creatingModels.current[mode] ??= {
+        profileId: pendingModelProfileByMode[mode], model: pendingSessionModelByMode[mode],
+      }),
     };
     submissionTails.current.set(scopeKey, tail);
     try {
@@ -2240,15 +2268,22 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
             contextUsage={latestContextUsage}
             mainModelFailure={activeSessionId ? mainModelFailureBySession[activeSessionId] : undefined}
             onSelectSessionModel={(model) => {
-              if (!activeSessionId) {
-                setPendingSessionModelByMode((current) => ({ ...current, [mode]: model }));
+              if (activeSessionId) {
+                modelSwitcher.switchModel(activeSessionId, model);
                 return;
               }
-              modelSwitcher.switchModel(activeSessionId, model);
+              const pending = creatingModels.current[mode];
+              if (pending) pending.model = model;
+              setPendingSessionModelByMode((current) => ({ ...current, [mode]: model }));
             }}
             onSelectModelProfile={(modelProfileId) => {
               // 欢迎页（无会话）：暂存选择，ensureSession 建会话后落地；不再静默丢弃。
               if (!activeSessionId) {
+                const pending = creatingModels.current[mode];
+                if (pending) {
+                  pending.profileId = modelProfileId;
+                  delete pending.model;
+                }
                 setPendingModelProfileByMode((current) => ({ ...current, [mode]: modelProfileId }));
                 setPendingSessionModelByMode((current) => {
                   const next = { ...current };

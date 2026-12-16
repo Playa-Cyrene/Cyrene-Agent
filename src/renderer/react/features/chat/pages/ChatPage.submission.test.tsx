@@ -32,12 +32,14 @@ vi.mock("../components/ChatComposer", async (importOriginal) => {
         <button onClick={() => props.onQueueMessage?.("A")}>Queue A</button>
         <button onClick={() => props.onQueueMessage?.("B")}>Queue B</button>
         <button onClick={props.onChooseWorkspace}>Pick folder</button>
+        <button onClick={() => props.onSelectModelProfile?.("new-profile")}>Switch profile</button>
         <button onClick={() => props.onSelectSessionModel?.("new-model")}>Switch model</button>
         {props.recentProjects?.map((project) => (
           <button key={project} onClick={() => props.onSelectRecentProject?.(project)}>{project}</button>
         ))}
         <output data-testid="workspace">{props.workspaceName}</output>
         <output data-testid="workspace-root">{props.workspaceRoot}</output>
+        <output data-testid="model">{props.activeModelProfileId}/{props.activeSessionModel}</output>
         <output data-testid="waiting">{String(props.waitingToSend)}</output>
       </>
     ),
@@ -77,7 +79,7 @@ async function render(activeSession: ChatSession | null) {
     get: vi.fn<ChatStoreApi["get"]>(async () => activeSession),
     create: vi.fn<ChatStoreApi["create"]>(),
     getSidebarOrganization: vi.fn(async () => null),
-    onChanged: unsubscribe,
+    onChanged: vi.fn<ChatStoreApi["onChanged"]>(unsubscribe),
     onSidebarOrganizationChanged: unsubscribe,
     onReactSwitchSession: unsubscribe,
     setActiveSession: vi.fn(),
@@ -85,6 +87,7 @@ async function render(activeSession: ChatSession | null) {
     pendingClaim: vi.fn<ChatStoreApi["pendingClaim"]>().mockResolvedValue({ ok: true, claimed: false }),
     pendingEnqueue: vi.fn<ChatStoreApi["pendingEnqueue"]>().mockResolvedValue({ ok: true, queue: [] }),
     setSessionModel: vi.fn<ChatStoreApi["setSessionModel"]>(),
+    setModelProfile: vi.fn<ChatStoreApi["setModelProfile"]>(),
     listRecentProjects: vi.fn<ChatStoreApi["listRecentProjects"]>().mockResolvedValue([recentPath]),
     validateWorkspacePath: vi.fn<ChatStoreApi["validateWorkspacePath"]>(),
     pickWorkspaceFolder: vi.fn<ChatStoreApi["pickWorkspaceFolder"]>(),
@@ -295,6 +298,96 @@ it.each([
     expect(store.setWorkspace).toHaveBeenCalledTimes(2);
     expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith("new-1", expect.objectContaining({ rawContent: "B" }));
   }
+});
+
+it.each([false, true])("首发绑定中切换档案和模型只作用于本次新会话（切走=%s）", async (switchAway) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  const store = await render(null);
+  const binding = Promise.withResolvers<{ ok: boolean }>();
+  let created: ChatSession = { ...session, id: "new-A", mode: "work", model: "old-model" };
+  const other = { ...projectSession("B"), modelProfileId: "B-profile", model: "B-model" };
+  store.create.mockResolvedValueOnce(created).mockResolvedValue({ ...created, id: "next" });
+  store.get.mockImplementation(async (id) => id === "B" ? other : { ...created, id });
+  store.validateWorkspacePath.mockResolvedValue({ ok: true });
+  store.setWorkspace.mockReturnValueOnce(binding.promise).mockResolvedValue({ ok: true });
+  store.setModelProfile.mockImplementation(async (_id, modelProfileId) => {
+    created = { ...created, modelProfileId, model: "default" };
+    return created;
+  });
+  store.setSessionModel.mockImplementation(async (_id, model) => {
+    created = { ...created, model };
+    return { ok: true, session: created };
+  });
+  await click(recentPath);
+  await click("Send A");
+  expect(store.setWorkspace).toHaveBeenCalledOnce();
+  await click("Switch profile");
+  await click("Queue B");
+  await click("Switch model");
+  if (switchAway) await click("Select B");
+  await act(async () => binding.resolve({ ok: true }));
+
+  expect(store.setModelProfile).toHaveBeenCalledExactlyOnceWith("new-A", "new-profile");
+  expect(store.setSessionModel).toHaveBeenCalledExactlyOnceWith("new-A", "new-model");
+  expect(store.setModelProfile).toHaveBeenCalledBefore(store.setSessionModel);
+  expect(store.setSessionModel).toHaveBeenCalledBefore(store.pendingEnqueue);
+  expect(store.pendingEnqueue.mock.calls.map(([id]) => id)).toEqual(["new-A", "new-A"]);
+  expect(container.querySelector('[data-testid="model"]')?.textContent).toBe(switchAway ? "B-profile/B-model" : "new-profile/new-model");
+
+  await click("New task");
+  expect(container.querySelector('[data-testid="model"]')?.textContent).toBe("/");
+  await click(recentPath);
+  await click("Send A");
+  expect(store.setModelProfile).toHaveBeenCalledOnce();
+  expect(store.setSessionModel).toHaveBeenCalledOnce();
+});
+
+it("欢迎页读回新会话时仍可更换档案，档案提交期间选择的模型在入队前生效", async () => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  const store = await render(null);
+  const read = Promise.withResolvers<ChatSession>();
+  const profile = Promise.withResolvers<ChatSession>();
+  const created = projectSession("new-A");
+  store.create.mockResolvedValue(created);
+  store.get.mockReturnValue(read.promise);
+  store.validateWorkspacePath.mockResolvedValue({ ok: true });
+  store.setWorkspace.mockResolvedValue({ ok: true });
+  store.setModelProfile.mockReturnValue(profile.promise);
+  store.setSessionModel.mockResolvedValue({ ok: true, session: { ...created, modelProfileId: "new-profile", model: "new-model" } });
+  await click(recentPath);
+  await click("Send A");
+  expect(store.get).toHaveBeenCalledWith(created.id);
+  await click("Switch profile");
+  await act(async () => read.resolve(created));
+  expect(store.setModelProfile).toHaveBeenCalledExactlyOnceWith(created.id, "new-profile");
+  await click("Switch model");
+  expect(store.setSessionModel).not.toHaveBeenCalled();
+  expect(store.pendingEnqueue).not.toHaveBeenCalled();
+  await act(async () => profile.resolve({ ...created, modelProfileId: "new-profile" }));
+
+  expect(store.setSessionModel).toHaveBeenCalledExactlyOnceWith(created.id, "new-model");
+  expect(store.pendingEnqueue).toHaveBeenCalledOnce();
+  expect(store.setSessionModel).toHaveBeenCalledBefore(store.pendingEnqueue);
+});
+
+it.each([false, true])("目录选择器等待期间，同会话刷新保留选择（切换会话=%s）", async (switchAway) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  const active = { ...session, id: "A", mode: "work" as const };
+  const store = await render(active);
+  const picker = Promise.withResolvers<Awaited<ReturnType<ChatStoreApi["pickWorkspaceFolder"]>>>();
+  store.pickWorkspaceFolder.mockReturnValue(picker.promise);
+  store.get.mockImplementation(async (id) => ({ ...active, id }));
+  store.get.mockClear();
+  store.validateWorkspacePath.mockResolvedValue({ ok: true });
+  store.setWorkspace.mockResolvedValue({ ok: true, binding: projectSession("removed").workspaceBinding });
+  await click("Pick folder");
+  await act(async () => store.onChanged.mock.calls[0][0]());
+  expect(store.get).toHaveBeenCalledWith("A");
+  if (switchAway) await click("Select B");
+  await act(async () => picker.resolve({ ok: true, path: recentPath, displayName: "removed" }));
+
+  expect(store.setWorkspace.mock.calls).toEqual(switchAway ? [] : [["A", recentPath]]);
+  expect(workspaceName()).toBe(switchAway ? "" : "removed");
 });
 
 it.each([false, true])("欢迎页选择目录时切到已有会话，丢弃迟到的选择（系统选择器=%s）", async (pick) => {
