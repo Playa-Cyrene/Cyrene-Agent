@@ -162,6 +162,18 @@ function applyLiveContextWindow(
   return { ...snapshot, contextWindowTokens: liveContextWindow };
 }
 
+interface PendingWorkspace {
+  path: string;
+  displayName?: string;
+}
+
+interface SubmissionTail {
+  committed: Promise<void>;
+  selectionGeneration: number;
+  workspace?: PendingWorkspace;
+  creation?: Promise<string | undefined>;
+}
+
 interface SubmittingDraft {
   scope: string;
   content: string;
@@ -217,8 +229,10 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const [drafts, setDrafts] = useState<Record<string, string>>({});
 
   const [workspaceNames, setWorkspaceNames] = useState<Partial<Record<ConversationMode, string>>>({});
+  const workspaceSelectionRequest = useRef(0);
+  const bindingSessions = useRef(new Set<string>());
   const [pendingWorkspaceByMode, setPendingWorkspaceByMode] = useState<
-    Partial<Record<ConversationMode, { path: string; displayName?: string }>>
+    Partial<Record<ConversationMode, PendingWorkspace>>
   >({});
   // 最近绑定的项目文件夹：工作文件夹下拉的候选，打开下拉时再懒加载
   const [recentProjects, setRecentProjects] = useState<string[]>([]);
@@ -429,7 +443,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const cancelRequestedTurnsRef = useRef(new Set<string>());
   // 会话待发队列投影：权威数据是主进程会话文件里的 pendingMessages，
   // 页面只持显示快照，入队/删除/认领/其他窗口变更后按稳定标识（id）对账刷新
-  const submissionTails = useRef(new Map<string, Promise<void>>());
+  const submissionTails = useRef(new Map<string, SubmissionTail>());
   const submissions = useRef(new Map<string, SubmittingDraft>());
   const [submittingDrafts, setSubmittingDrafts] = useState<SubmittingDraft[]>([]);
   const [waitingClaims, setWaitingClaims] = useState<ReadonlySet<string>>(new Set());
@@ -865,10 +879,10 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       });
     }
     hydrateMessages(sessionId, uiMessages, hasActiveRunForSession(activeRunsBySession.current, sessionId));
-    setWorkspaceNames((current) => ({
-      ...current,
-      [targetMode]: session.workspaceBinding?.displayName,
-    }));
+    // 选中会话即离开该模式的欢迎页，不能让旧目录被下次新建继承。
+    ++workspaceSelectionRequest.current;
+    setPendingWorkspaceByMode((current) => current[targetMode] ? { ...current, [targetMode]: undefined } : current);
+    setWorkspaceNames((current) => bindWorkspaceName(current, targetMode, session.workspaceBinding?.displayName));
     if (targetMode === activeModeRef.current) void store.setActiveSession(sessionId, targetMode);
     // 切到会话即对账队列投影，并尝试消费队列/恢复残留认领
     // （页面刷新、进程重启后队列消费的恢复入口；会话忙或队列空时内部直接返回）
@@ -1227,16 +1241,16 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     [],
   );
 
-  async function ensureSession(targetMode: ConversationMode): Promise<string> {
+  async function ensureSession(targetMode: ConversationMode, tail: SubmissionTail): Promise<string | undefined> {
     // 已有会话在按 Enter 时冻结，欢迎页提交始终创建自己的会话。
     const store = chatStore();
     if (!store) throw new Error(t("chatPage.errorChatStoreUnavailable"));
-    const hasPendingWorkspace = !!pendingWorkspaceByMode[targetMode];
+    const { workspace: pendingWorkspace, selectionGeneration } = tail;
     const session = await store.create({
       identityId: null,
       mode: targetMode,
       title:
-        targetMode === "work" || targetMode === "code" || hasPendingWorkspace
+        targetMode === "work" || targetMode === "code" || pendingWorkspace
           ? t("chatPage.newTaskTitle")
           : t("chatPage.newChatTitle"),
     });
@@ -1259,8 +1273,38 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         return next;
       });
     }
+    // 只绑定本次创建的会话。先完成绑定，再由选中的会话回读目录名，避免迟到回执覆盖其他会话。
+    const workspaceResult = pendingWorkspace && await store.setWorkspace(session.id, pendingWorkspace.path);
     await refreshSessions(targetMode, false);
-    if (activeScopeRef.current === scopeKey) await selectSession(session.id, targetMode);
+    // 再次新建时欢迎页的 scopeKey 不变，必须以按下发送时的选择代次为准。
+    if (activeScopeRef.current === scopeKey && selectionGeneration === sessionSelectionGeneration.current) {
+      await selectSession(session.id, targetMode);
+    }
+    // 读取新会话期间追加的消息仍属于这次新建。切走时只清理本次选择。
+    if (pendingWorkspace) {
+      setPendingWorkspaceByMode((current) => current[targetMode] === pendingWorkspace
+        ? { ...current, [targetMode]: undefined }
+        : current);
+    }
+    if (pendingWorkspace && !workspaceResult?.ok) {
+      // 最近项目或继承的目录可能已被移动或删除，提示重选并阻止入队。
+      await feedback.alert({
+        tone: "error",
+        title: t("chatPage.setWorkspaceFailedTitle"),
+        message: t("chatPage.setWorkspaceFailed", {
+          error: isShellCompletionSettlementPending(workspaceResult?.error) ? t("chatPage.backgroundSettlementPending") : workspaceResult?.error ?? t("chatPage.unknownError"),
+        }),
+      });
+      return;
+    }
+    if (targetMode === "learn" && workspaceResult?.isEmpty) {
+      const confirmed = await feedback.confirm({
+        title: t("chatPage.learnStructureConfirmTitle"),
+        message: t("chatPage.emptyDirLearnStructureConfirm"),
+        confirmText: t("common.confirm"),
+      });
+      if (confirmed) await initVaultStructure(session.id, { confirm: false });
+    }
     return session.id;
   }
 
@@ -1302,14 +1346,19 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   async function applyWorkspaceSelection(
     targetMode: ConversationMode,
     workspace: { path: string; displayName: string },
+    request = ++workspaceSelectionRequest.current,
   ) {
     if (targetMode === "chat") return;
     const store = chatStore();
     if (!store) return;
 
+    // 目录选择属于点击时的会话或欢迎页，异步返回时不得改绑后来选中的会话。
+    const activeId = activeSessionId;
+    const isCurrent = () => request === workspaceSelectionRequest.current && activeScopeRef.current === scopeKey;
     // 选中即验证：最近项目下拉是打开时的快照，目录可能在选中前已被移走；
     // 失效路径不得显示为已选上，直接提示重选（发送时的 setWorkspace 会再兜底验证一次）
     const validated = await store.validateWorkspacePath(workspace.path);
+    if (!isCurrent()) return;
     if (!validated?.ok) {
       await feedback.alert({
         tone: "error",
@@ -1321,10 +1370,10 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       return;
     }
 
-    const activeId = activeSessionIdsRef.current[targetMode];
     // 引用可能已过期（例如会话已在侧边栏被删除），绑定前先确认存在；
     // 已不存在就清掉残留引用，按"无会话"走暂存路径，避免报"session not found"。
     const activeSession = activeId ? await store.get(activeId) : null;
+    if (!isCurrent()) return;
     if (activeId && !activeSession) {
       setActiveSessionIds((current) => {
         const next = { ...current };
@@ -1334,7 +1383,15 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       });
     }
     if (activeSession && activeId) {
-      const result = await store.setWorkspace(activeId, workspace.path);
+      // 同一会话只允许一次写入；已经绑定时直接用回读值同步界面。
+      if (bindingSessions.current.has(activeId)) return;
+      const existing = activeSession.workspaceBinding;
+      bindingSessions.current.add(activeId);
+      const result = existing
+        ? { ok: true, binding: existing }
+        : await store.setWorkspace(activeId, workspace.path).finally(() => bindingSessions.current.delete(activeId));
+      if (existing) bindingSessions.current.delete(activeId);
+      if (activeScopeRef.current !== scopeKey) return;
       if (!result.ok) {
         // 长操作失败：错误详情需阅读，用单按钮错误弹窗
         await feedback.alert({
@@ -1344,7 +1401,10 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         });
         return;
       }
-      setWorkspaceNames((current) => ({ ...current, [targetMode]: workspace.displayName }));
+      if (result.binding) {
+        setActiveSession((current) => current?.id === activeId ? { ...current, workspaceBinding: result.binding } : current);
+      }
+      setWorkspaceNames((current) => bindWorkspaceName(current, targetMode, result.binding?.displayName ?? workspace.displayName));
       // Learn 模式：空目录询问是否初始化通用学习结构
       if (targetMode === "learn" && result.isEmpty) {
         const confirmed = await feedback.confirm({
@@ -1369,12 +1429,13 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     if (targetMode === "chat") return;
     const store = chatStore();
     if (!store) return;
+    const request = ++workspaceSelectionRequest.current;
     const picked = await store.pickWorkspaceFolder();
-    if (!picked.ok || !picked.path) return;
+    if (!picked.ok || !picked.path || request !== workspaceSelectionRequest.current) return;
     await applyWorkspaceSelection(targetMode, {
       path: picked.path,
       displayName: picked.displayName ?? t("chatPage.defaultWorkspaceName"),
-    });
+    }, request);
   }
 
   // 打开工作文件夹下拉时刷新最近项目列表
@@ -1410,8 +1471,11 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     // 点“新建”不真正创建 session，只清空当前模式的状态并回到欢迎页。
     // 工作区保留：如果当前 session 已绑定项目，新任务继续在该项目下创建；
     // 否则沿用之前通过 chooseWorkspace 选好的待绑定目录。
+    ++sessionSelectionGeneration.current;
+    const request = ++workspaceSelectionRequest.current;
     const activeId = activeSessionIdsRef.current[targetMode];
     const activeSession = activeId ? await store.get(activeId) : null;
+    if (request !== workspaceSelectionRequest.current) return;
     const inheritedWorkspace = activeSession?.workspaceBinding?.workspaceRoot
       ? {
           path: activeSession.workspaceBinding.workspaceRoot,
@@ -1434,7 +1498,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     setPendingWorkspaceByMode((current) => {
       const next = { ...current };
       if (inheritedWorkspace) {
-        next[targetMode] = inheritedWorkspace;
+        next[targetMode] = { ...inheritedWorkspace };
       } else {
         delete next[targetMode];
       }
@@ -1502,23 +1566,31 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const previous = submissionTails.current.get(scopeKey);
     let release!: () => void;
     const committed = new Promise<void>(resolve => { release = resolve; });
-    submissionTails.current.set(scopeKey, committed);
+    const tail: SubmissionTail = {
+      committed,
+      selectionGeneration: sessionSelectionGeneration.current,
+      workspace: activeSessionId ? undefined : pendingWorkspaceByMode[mode],
+    };
+    submissionTails.current.set(scopeKey, tail);
     try {
-      await previous;
-      await enqueueAndConsumeDraft(id, submission, parsedMessage, release);
+      await previous?.committed;
+      // 仅同一次新建期间追加的消息共享创建和绑定结果。再次点新建即使沿用同一路径也独立建会话。
+      if (tail.workspace && previous?.workspace === tail.workspace) tail.creation = previous.creation;
+      await enqueueAndConsumeDraft(id, submission, parsedMessage, release, tail);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       feedback.notice({ tone: "error", message: submissions.current.get(id)?.committedId
         ? detail : t("chatPage.errorEnqueueFailed", { error: detail }) });
     } finally {
       release();
-      if (submissionTails.current.get(scopeKey) === committed) submissionTails.current.delete(scopeKey);
+      if (submissionTails.current.get(scopeKey) === tail) submissionTails.current.delete(scopeKey);
       updateSubmittingDraft(id);
     }
   }
 
   async function enqueueAndConsumeDraft(
     userMessageId: string, submission: SubmittingDraft, parsedMessage: ReturnType<typeof parseComposerMessage>, release: () => void,
+    tail: SubmissionTail,
   ) {
     const { content } = submission;
     // 提前反馈仅用于显示，模型变更、会话准备、入队成功仍是派发前置条件。
@@ -1533,60 +1605,11 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const visibleMessage = parsedMessage.visibleContent;
     const attachmentsForMessage = submission.attachments.map((attachment) => ({ ...attachment }));
     const targetMode = mode;
-    const sessionId = activeSessionId ?? await ensureSession(targetMode);
+    const sessionId = activeSessionId ?? await (tail.creation ??= ensureSession(targetMode, tail));
+    if (!sessionId) return;
     if (submission.scope !== sessionId) {
       submission = { ...submission, scope: sessionId };
       updateSubmittingDraft(userMessageId, submission);
-    }
-
-    // 如果新建任务时已选好工作区但尚未创建 session，在这里一并绑定。
-    const pendingWorkspace = pendingWorkspaceByMode[targetMode];
-    if (pendingWorkspace) {
-      const workspaceResult = await chatStore()?.setWorkspace(sessionId, pendingWorkspace.path);
-      if (workspaceResult?.ok) {
-        setWorkspaceNames((current) => bindWorkspaceName(
-          current,
-          targetMode,
-          pendingWorkspace.displayName ?? t("chatPage.defaultWorkspaceName"),
-        ));
-        if (targetMode === "learn" && workspaceResult.isEmpty) {
-          const confirmed = await feedback.confirm({
-            title: t("chatPage.learnStructureConfirmTitle"),
-            message: t("chatPage.emptyDirLearnStructureConfirm"),
-            confirmText: t("common.confirm"),
-          });
-          if (confirmed) {
-            await initVaultStructure(sessionId, { confirm: false });
-          }
-        }
-        setPendingWorkspaceByMode((current) => {
-          const next = { ...current };
-          delete next[targetMode];
-          return next;
-        });
-      } else {
-        // 绑定失败（典型：最近项目/继承的目录已被移动或删除）：必须停下提示重选。
-        // 静默继续会被主进程派发守卫拒绝，用户只看到"未绑定工作区"却不知道原因。
-        await feedback.alert({
-          tone: "error",
-          title: t("chatPage.setWorkspaceFailedTitle"),
-          message: t("chatPage.setWorkspaceFailed", {
-            error: isShellCompletionSettlementPending(workspaceResult?.error) ? t("chatPage.backgroundSettlementPending") : workspaceResult?.error ?? t("chatPage.unknownError"),
-          }),
-        });
-        // 撤掉"已选上"的显示并清掉失效暂存，让欢迎页重新出现工作区选择入口
-        setWorkspaceNames((current) => {
-          const next = { ...current };
-          delete next[targetMode];
-          return next;
-        });
-        setPendingWorkspaceByMode((current) => {
-          const next = { ...current };
-          delete next[targetMode];
-          return next;
-        });
-        return;
-      }
     }
 
     // 统一走主进程权威队列：只有入队确认成功后才清草稿和附件（失败保留并提示）。
