@@ -461,6 +461,7 @@ function commitVaultExport(root: string, notes: Map<string, string>): void {
       const file = path.join(root, name);
       const backup = path.join(stage, "previous", name);
       fs.mkdirSync(path.dirname(backup), { recursive: true });
+      snapshot?.beforeReplace(file);
       fs.renameSync(file, backup);
       backups.set(file, backup);
     }

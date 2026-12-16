@@ -11,7 +11,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { memoryStore } from "./memory-store";
-import { forgetVaultFile, L2_DIR, prepareVaultImport, watchVaultFiles } from "./obsidian-vault-snapshot";
+import { forgetVaultFile, L2_DIR, noteVaultEvent, prepareVaultImport, watchVaultFiles } from "./obsidian-vault-snapshot";
 import { setImportingMemory } from "./obsidian-sync-flag";
 import { addL2MemoryVector, deleteUserMemoryVectors } from "../rag/index";
 import { logger, LogTag } from "../logger";
@@ -286,6 +286,7 @@ export function startVaultWatcher(vaultPath: string): void {
     watchVaultFiles(resolvedL2Dir);
     watcher = fs.watch(resolvedL2Dir, { recursive: false, persistent: false }, (_eventType, filename) => {
       if (!filename || !filename.endsWith(".md")) return;
+      noteVaultEvent(filename);
       pendingFiles.add(filename);
       scheduleProcess();
     });

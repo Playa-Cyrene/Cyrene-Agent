@@ -199,7 +199,7 @@ describe("vault watcher", () => {
     expect(fs.readFileSync(path.join(electronMock.userDataDir, "memory.json"), "utf8")).toContain("undo-vector")
   }, 24000)
 
-  it("停止监听期间的磁盘编辑在恢复监听后再次保存时仍会回流", async () => {
+  it.each([false, true])("恢复监听后再次保存离线编辑，防抖期间回滚也能回流（回滚=%s）", async (rollback) => {
     const { memoryStore } = await import("./memory-store")
     const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
     const { startVaultWatcher, stopVaultWatcher } = await import("./obsidian-importer")
@@ -212,6 +212,21 @@ describe("vault watcher", () => {
     fs.writeFileSync(file, edited)
     startVaultWatcher(vaultDir)
     fs.writeFileSync(file, edited)
+    if (rollback) {
+      // 先让真实保存进入监听器的防抖队列，再模拟清单提交失败。
+      await wait(100)
+      const rename = fs.renameSync
+      const stub = vi.spyOn(fs, "renameSync").mockImplementation((source, target) => {
+        if (target === path.join(vaultDir, ".cyrene-export-manifest.json")) throw new Error("清单被占用")
+        rename(source, target)
+      })
+      try {
+        expect(await exportMemoryToObsidianVault(vaultDir)).toMatchObject({ ok: false, error: "清单被占用" })
+      } finally {
+        stub.mockRestore()
+      }
+      expect(fs.readFileSync(file, "utf8")).toBe(edited)
+    }
     await expect.poll(async () => (await memoryStore.getAllL2()).find((m) => m.id === item.id)?.content,
       { timeout: 8000 }).toBe("离线编辑")
     expect(fs.readFileSync(path.join(electronMock.userDataDir, "memory.json"), "utf8")).toContain("离线编辑")
