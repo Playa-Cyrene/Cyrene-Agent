@@ -300,6 +300,69 @@ it.each([
   }
 });
 
+it.each([
+  { mode: "chat", newTask: false },
+  { mode: "learn", newTask: false },
+  { mode: "chat", newTask: true },
+] as const)("$mode 无目录欢迎页仅在同一次新建时共用会话与所选模型（再新建=$newTask）", async ({ mode, newTask }) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, mode);
+  const store = await render(null);
+  const first = Promise.withResolvers<ChatSession>();
+  const created = { ...session, id: "new-1", mode };
+  store.create.mockResolvedValue({ ...created, id: "new-2" });
+  store.get.mockImplementation(async (id) => ({ ...created, id }));
+  if (mode === "chat") store.create.mockReturnValueOnce(first.promise);
+  else {
+    store.create.mockResolvedValueOnce(created);
+    store.get.mockReturnValueOnce(first.promise);
+  }
+  store.setSessionModel.mockResolvedValue({ ok: true, session: { ...created, model: "new-model" } });
+  await click("Switch model");
+  await click("Send A");
+  if (newTask) await click("New task");
+  await click("Queue B");
+  expect(store.pendingEnqueue).not.toHaveBeenCalled();
+  await act(async () => first.resolve(created));
+
+  expect(store.create).toHaveBeenCalledTimes(newTask ? 2 : 1);
+  expect(store.setSessionModel).toHaveBeenCalledExactlyOnceWith(created.id, "new-model");
+  expect(store.pendingEnqueue.mock.calls.map(([id, entry]) => [id, entry.rawContent]))
+    .toEqual([[created.id, "A"], [newTask ? "new-2" : created.id, "B"]]);
+});
+
+for (const failure of ["回读会话", "档案", "模型", "档案成功后写模型"] as const) {
+  it.each([false, true])(`欢迎页${failure}失败时不入队，重试保留原选择（抛异常=%s）`, async (reject) => {
+    const store = await render(null);
+    let created = 0;
+    store.create.mockImplementation(async () => ({ ...session, id: `new-${++created}` }));
+    store.get.mockImplementation(async (id) => ({ ...session, id }));
+    store.setModelProfile.mockImplementation(async (id, modelProfileId) => ({ ...session, id, modelProfileId }));
+    store.setSessionModel.mockImplementation(async (id, model) => ({ ok: true, session: { ...session, id, model } }));
+    if (failure === "回读会话") {
+      if (reject) store.get.mockRejectedValueOnce(new Error("read failed"));
+      else store.get.mockResolvedValueOnce(null);
+    } else if (failure === "档案") {
+      if (reject) store.setModelProfile.mockRejectedValueOnce(new Error("write failed"));
+      else store.setModelProfile.mockResolvedValueOnce(null);
+    } else {
+      if (reject) store.setSessionModel.mockRejectedValueOnce(new Error("write failed"));
+      else store.setSessionModel.mockResolvedValueOnce({ ok: false, error: "write failed" });
+    }
+
+    if (failure !== "模型") await click("Switch profile");
+    if (failure !== "档案") await click("Switch model");
+    await click("Send A");
+    expect(store.pendingEnqueue).not.toHaveBeenCalled();
+    expect(notice).toHaveBeenCalledWith(expect.objectContaining({ tone: "error" }));
+    await click("Send A");
+
+    expect(store.pendingEnqueue).toHaveBeenCalledOnce();
+    const [id] = store.pendingEnqueue.mock.calls[0];
+    if (failure !== "模型") expect(store.setModelProfile).toHaveBeenLastCalledWith(id, "new-profile");
+    if (failure !== "档案") expect(store.setSessionModel).toHaveBeenLastCalledWith(id, "new-model");
+  });
+}
+
 it.each([false, true])("首发绑定中切换档案和模型只作用于本次新会话（切走=%s）", async (switchAway) => {
   localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
   const store = await render(null);
@@ -368,6 +431,26 @@ it("欢迎页读回新会话时仍可更换档案，档案提交期间选择的�
   expect(store.setSessionModel).toHaveBeenCalledExactlyOnceWith(created.id, "new-model");
   expect(store.pendingEnqueue).toHaveBeenCalledOnce();
   expect(store.setSessionModel).toHaveBeenCalledBefore(store.pendingEnqueue);
+});
+
+it("模型写入期间重新选回档案时，迟到的模型回执不覆盖该档案的默认模型", async () => {
+  const store = await render(null);
+  const write = Promise.withResolvers<Awaited<ReturnType<ChatStoreApi["setSessionModel"]>>>();
+  const profile = { ...session, modelProfileId: "new-profile", model: "default" };
+  store.create.mockResolvedValue(session);
+  store.get.mockResolvedValue(session);
+  store.setModelProfile.mockResolvedValue(profile);
+  store.setSessionModel.mockReturnValue(write.promise);
+  await click("Switch profile");
+  await click("Switch model");
+  await click("Send A");
+  expect(store.setSessionModel).toHaveBeenCalledOnce();
+  await click("Switch profile");
+  await act(async () => write.resolve({ ok: true, session: { ...profile, model: "new-model" } }));
+
+  expect(store.setModelProfile).toHaveBeenCalledTimes(2);
+  expect(store.pendingEnqueue).toHaveBeenCalledOnce();
+  expect(container.querySelector('[data-testid="model"]')?.textContent).toBe("new-profile/default");
 });
 
 it.each([false, true])("目录选择器等待期间，同会话刷新保留选择（切换会话=%s）", async (switchAway) => {

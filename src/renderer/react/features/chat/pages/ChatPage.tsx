@@ -853,6 +853,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     if (!store) return;
     const generation = ++sessionSelectionGeneration.current;
     const loaded = await store.get(sessionId);
+    if (prepare && !loaded) throw new Error(t("chatPage.lastTurnRefreshFailed"));
     const session = loaded && prepare ? await prepare(loaded) : loaded;
     if (!session || generation !== sessionSelectionGeneration.current) return;
     // 同会话后台回读不应使正在打开的目录选择器失效。
@@ -1280,17 +1281,23 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     // 绑定、刷新和读取会话期间欢迎页仍可切换模型。激活前按档案、模型的顺序提交同次新建的最新选择。
     const prepareModels = async (current: ChatSession) => {
       const pending = tail.models;
-      while (pending?.profileId || pending?.model) {
-        if (pending.profileId) {
-          const profileId = pending.profileId;
-          delete pending.profileId;
-          current = await store.setModelProfile(session.id, profileId) ?? current;
-        } else if (pending.model) {
-          const pendingSessionModel = pending.model;
-          delete pending.model;
+      // 只记录本次创建已写入的值，不消费用户选择。任一步失败后，重试仍需完整应用档案和模型。
+      const applied: WelcomeModels = {};
+      while (pending) {
+        const { profileId, model: pendingSessionModel } = pending;
+        // 重新选择同一档案也会清除先前指定的模型。
+        if (profileId && (profileId !== applied.profileId || (applied.model && !pendingSessionModel))) {
+          const updated = await store.setModelProfile(session.id, profileId);
+          if (!updated) throw new Error(t("chatPage.errorModelRequestFailed"));
+          current = updated;
+          applied.profileId = profileId;
+          applied.model = undefined;
+        } else if (pendingSessionModel && pendingSessionModel !== applied.model) {
           const result = await store.setSessionModel(session.id, pendingSessionModel);
-          if (result.ok) current = result.session;
-        }
+          if (!result.ok) throw new Error(result.error);
+          current = result.session;
+          applied.model = pendingSessionModel;
+        } else break;
       }
       return current;
     };
@@ -1602,8 +1609,8 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     submissionTails.current.set(scopeKey, tail);
     try {
       await previous?.committed;
-      // 仅同一次新建期间追加的消息共享创建和绑定结果。再次点新建即使沿用同一路径也独立建会话。
-      if (tail.workspace && previous?.workspace === tail.workspace) tail.creation = previous.creation;
+      // 每次新建都有独立的模型选择对象；没有工作区的欢迎页同样复用本次创建。
+      if (tail.models && previous?.models === tail.models) tail.creation = previous.creation;
       await enqueueAndConsumeDraft(id, submission, parsedMessage, release, tail);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
