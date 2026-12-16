@@ -173,6 +173,7 @@ interface WelcomeModels {
 }
 
 interface SubmissionTail {
+  draftId: string;
   committed: Promise<void>;
   selectionGeneration: number;
   workspace?: PendingWorkspace;
@@ -960,6 +961,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     });
     if (!selectCurrent) return;
     const currentId = activeSessionIdsRef.current[targetMode];
+    // 首发准备期间仅更新列表，等工作区和模型就绪后由 ensureSession 激活会话。
+    const preparing = creatingModels.current[targetMode];
+    if (!currentId && preparing && submissionTails.current.get(`mode:${targetMode}`)?.models === preparing) return;
     const nextId = listed.some((session) => session.id === currentId) ? currentId : listed[0]?.id;
     if (nextId) {
       await selectSession(nextId, targetMode);
@@ -1329,12 +1333,24 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       return;
     }
     if (targetMode === "learn" && workspaceResult?.isEmpty) {
+      // 新会话已激活，等待状态和停止操作要跟随它。此时追加的消息也必须排在本次初始化之后。
+      const draft = submissions.current.get(tail.draftId);
+      const latest = submissionTails.current.get(scopeKey);
+      const hasNext = latest && latest !== tail && latest.models === tail.models;
+      if (draft?.stop.requested && !hasNext) return session.id;
+      if (draft) updateSubmittingDraft(tail.draftId, { ...draft, scope: session.id });
+      if (latest && latest.models === tail.models) {
+        submissionTails.current.set(session.id, latest);
+        void latest.committed.then(() => {
+          if (submissionTails.current.get(session.id) === latest) submissionTails.current.delete(session.id);
+        });
+      }
       const confirmed = await feedback.confirm({
         title: t("chatPage.learnStructureConfirmTitle"),
         message: t("chatPage.emptyDirLearnStructureConfirm"),
         confirmText: t("common.confirm"),
       });
-      if (confirmed) await initVaultStructure(session.id, { confirm: false });
+      if (confirmed && (!draft?.stop.requested || hasNext)) await initVaultStructure(session.id, { confirm: false });
     }
     return session.id;
   }
@@ -1599,6 +1615,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     let release!: () => void;
     const committed = new Promise<void>(resolve => { release = resolve; });
     const tail: SubmissionTail = {
+      draftId: id,
       committed,
       selectionGeneration: sessionSelectionGeneration.current,
       workspace: activeSessionId ? undefined : pendingWorkspaceByMode[mode],
