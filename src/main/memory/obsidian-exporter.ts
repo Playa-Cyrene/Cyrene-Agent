@@ -5,13 +5,11 @@ import { entityGraph } from "./entity-graph";
 import type { L2Memory, ReflectionLog, ConflictLog } from "./memory-types";
 import { logger, LogTag } from "../logger";
 import { loadObsidianVaultConfig, saveObsidianVaultConfig, isVaultBound } from "./obsidian-vault-config";
+import {
+  CONFLICT_DIR, ENTITY_DIR, L2_DIR, MANIFEST_FILE, NOTE_DIRS, REFLECTION_DIR,
+  prepareVaultSnapshot, readManifest, type ExportManifest,
+} from "./obsidian-vault-snapshot";
 import { isImportingMemory } from "./obsidian-sync-flag";
-
-const MANIFEST_FILE = ".cyrene-export-manifest.json";
-const L2_DIR = "记忆";
-const ENTITY_DIR = "实体";
-const REFLECTION_DIR = "回顾";
-const CONFLICT_DIR = "冲突";
 
 const L2_STATUS_LABEL: Record<L2Memory["status"], string> = {
   active: "活跃",
@@ -26,11 +24,6 @@ export interface ExportResult {
   outputPath?: string;
   fileCount?: number;
   error?: string;
-}
-
-interface ExportManifest {
-  exportedAt: number;
-  files: string[];
 }
 
 // ── 工具函数 ──
@@ -418,32 +411,6 @@ function buildConflictMarkdown(log: ConflictLog, idToSlug: Map<string, string>):
   return lines.join("\n");
 }
 
-const NOTE_DIRS = [L2_DIR, ENTITY_DIR, REFLECTION_DIR, CONFLICT_DIR];
-
-function isExportNote(name: unknown): name is string {
-  if (name === "画像.md" || name === "近况.md") return true;
-  if (typeof name !== "string") return false;
-  const [dir, file, ...rest] = name.split("/");
-  return NOTE_DIRS.includes(dir) && rest.length === 0 && !!file && !/[\\:\0]/.test(file) && file.endsWith(".md");
-}
-
-function readManifest(file: string): Set<string> {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) return new Set();
-  if (stat.isFile()) {
-    const raw = fs.readFileSync(file, "utf8");
-    try {
-      const data = JSON.parse(raw) as ExportManifest;
-      if (Number.isFinite(data?.exportedAt) && Array.isArray(data.files) && data.files.every(isExportNote)) {
-        return new Set(data.files);
-      }
-    } catch {
-      // 无法识别归属时保留整个库，不能将已有文件当成可替换的导出物。
-    }
-  }
-  throw new Error(`无法识别原导出清单 ${MANIFEST_FILE}，请检查清单或选择其他文件夹`);
-}
-
 /** 同步提交，避免两次自动/手动导出在检查归属与写入清单之间交错。 */
 function commitVaultExport(root: string, notes: Map<string, string>): void {
   const manifestPath = path.join(root, MANIFEST_FILE);
@@ -474,6 +441,7 @@ function commitVaultExport(root: string, notes: Map<string, string>): void {
 
   for (const dir of NOTE_DIRS) fs.mkdirSync(path.join(root, dir), { recursive: true });
   // 暂存目录不在“记忆”监听范围内。原目录保持不动，回流仍监听同一目录。
+  const publishSnapshot = prepareVaultSnapshot(path.join(root, L2_DIR), notes);
   const stage = fs.mkdtempSync(path.join(root, ".cyrene-export-"));
   const backups = new Map<string, string>();
   const created = new Map<string, string>();
@@ -503,6 +471,7 @@ function commitVaultExport(root: string, notes: Map<string, string>): void {
       created.set(file, source);
     }
     fs.renameSync(stagedManifest, manifestPath);
+    publishSnapshot?.();
   } catch (error) {
     for (const [file, source] of created) {
       try {

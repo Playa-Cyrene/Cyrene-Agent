@@ -11,12 +11,12 @@
 import * as fs from "fs";
 import * as path from "path";
 import { memoryStore } from "./memory-store";
+import { forgetVaultFile, L2_DIR, prepareVaultImport, watchVaultFiles } from "./obsidian-vault-snapshot";
 import { setImportingMemory } from "./obsidian-sync-flag";
 import { addL2MemoryVector, deleteUserMemoryVectors } from "../rag/index";
 import { logger, LogTag } from "../logger";
 import type { L2Memory } from "./memory-types";
 
-const L2_DIR = "记忆";
 const RELATIONS_HEADING = "## 关联";
 const IMPORT_DEBOUNCE_MS = 2000;
 
@@ -230,12 +230,23 @@ async function processPending(): Promise<void> {
   pendingFiles.clear();
   if (files.length === 0) return;
 
+  const currentWatcher = watcher;
   const l2Dir = path.join(watchedVaultPath, L2_DIR);
   let changedCount = 0;
   // 标志由 importL2Markdown 单点管理（每个文件回写期间 set true，结束后 set false）
   for (const fname of files) {
-    const result = await importL2File(path.join(l2Dir, fname));
-    if (result.changed) changedCount++;
+    if (!currentWatcher || currentWatcher !== watcher) return;
+    try {
+      const text = fs.readFileSync(path.join(l2Dir, fname), "utf8");
+      const accept = prepareVaultImport(fname, text);
+      if (!accept) continue;
+      const result = await importL2Markdown(text);
+      if (result.ok) accept();
+      if (result.changed) changedCount++;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") forgetVaultFile(fname);
+      else logger.warn(LogTag.Cyrene, `[obsidian-import] import failed: ${String(error)}`);
+    }
   }
   if (changedCount > 0) {
     logger.info(LogTag.Cyrene, `[obsidian-import] imported ${changedCount} changed memory(ies) from vault`);
@@ -262,6 +273,7 @@ export function startVaultWatcher(vaultPath: string): void {
   // 两者前缀不一致会触发 libuv 断言。使用 realpath 获取规范化长路径。
   const resolvedL2Dir = fs.realpathSync.native(l2Dir);
   try {
+    watchVaultFiles(resolvedL2Dir);
     watcher = fs.watch(resolvedL2Dir, { recursive: false, persistent: false }, (_eventType, filename) => {
       if (!filename || !filename.endsWith(".md")) return;
       pendingFiles.add(filename);
@@ -279,6 +291,7 @@ export function startVaultWatcher(vaultPath: string): void {
       LogTag.Cyrene,
       `[obsidian-import] fs.watch failed: ${err instanceof Error ? err.message : String(err)}`,
     );
+    watchVaultFiles(null);
     watcher = null;
     watchedVaultPath = null;
   }
@@ -286,6 +299,7 @@ export function startVaultWatcher(vaultPath: string): void {
 
 /** 停止监听（解绑时调用）。 */
 export function stopVaultWatcher(): void {
+  watchVaultFiles(null);
   if (debounceTimer) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
