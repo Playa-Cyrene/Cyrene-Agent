@@ -161,7 +161,7 @@ describe("vault watcher", () => {
     const late = prepareVaultImport("React.md", "第一次编辑")
     expect(late).toBeDefined()
     expect(prepareVaultImport("React.md", "第一次编辑")).toBeDefined()
-    prepareVaultSnapshot(dir, new Map([["记忆/React.md", "新导出"]]))!()
+    prepareVaultSnapshot(dir, new Map([["记忆/React.md", "新导出"]]))!.commit()
     late!()
     expect(prepareVaultImport("React.md", "新导出")).toBeUndefined()
     if (process.platform === "win32" || process.platform === "darwin") {
@@ -198,4 +198,22 @@ describe("vault watcher", () => {
     expect(await current()).toMatchObject({ content: "原文", ragId: "undo-vector", syncStatus: "synced" })
     expect(fs.readFileSync(path.join(electronMock.userDataDir, "memory.json"), "utf8")).toContain("undo-vector")
   }, 24000)
+
+  it("停止监听期间的磁盘编辑在恢复监听后再次保存时仍会回流", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    const { startVaultWatcher, stopVaultWatcher } = await import("./obsidian-importer")
+    const item = await memoryStore.addL2Memory({ content: "关机前", triggerText: "t", sourceConversationId: "c", isPinned: false })
+    expect((await exportMemoryToObsidianVault(vaultDir)).ok).toBe(true)
+    startVaultWatcher(vaultDir)
+    stopVaultWatcher()
+    const file = path.join(vaultDir, "记忆", `${item.id}.md`)
+    const edited = fs.readFileSync(file, "utf8").replaceAll("关机前", "离线编辑")
+    fs.writeFileSync(file, edited)
+    startVaultWatcher(vaultDir)
+    fs.writeFileSync(file, edited)
+    await expect.poll(async () => (await memoryStore.getAllL2()).find((m) => m.id === item.id)?.content,
+      { timeout: 8000 }).toBe("离线编辑")
+    expect(fs.readFileSync(path.join(electronMock.userDataDir, "memory.json"), "utf8")).toContain("离线编辑")
+  }, 15000)
 })

@@ -441,7 +441,7 @@ function commitVaultExport(root: string, notes: Map<string, string>): void {
 
   for (const dir of NOTE_DIRS) fs.mkdirSync(path.join(root, dir), { recursive: true });
   // 暂存目录不在“记忆”监听范围内。原目录保持不动，回流仍监听同一目录。
-  const publishSnapshot = prepareVaultSnapshot(path.join(root, L2_DIR), notes);
+  const snapshot = prepareVaultSnapshot(path.join(root, L2_DIR), notes);
   const stage = fs.mkdtempSync(path.join(root, ".cyrene-export-"));
   const backups = new Map<string, string>();
   const created = new Map<string, string>();
@@ -471,7 +471,7 @@ function commitVaultExport(root: string, notes: Map<string, string>): void {
       created.set(file, source);
     }
     fs.renameSync(stagedManifest, manifestPath);
-    publishSnapshot?.();
+    snapshot?.commit();
   } catch (error) {
     for (const [file, source] of created) {
       try {
@@ -485,6 +485,7 @@ function commitVaultExport(root: string, notes: Map<string, string>): void {
     for (const [file, backup] of backups) {
       try {
         fs.copyFileSync(backup, file, fs.constants.COPYFILE_EXCL);
+        snapshot?.restored(file);
       } catch { keepBackup = true; }
     }
     if (keepBackup) throw new Error(`导出失败，未能完全恢复。请保留并检查备份目录：${stage}`, { cause: error });
