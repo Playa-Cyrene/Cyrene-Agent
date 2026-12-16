@@ -1,7 +1,6 @@
 // 独立文件：验证 fs.watch 监听 <vault>/记忆/ 目录，能在用户编辑 md 后回流到 PMRS。
 //
-// 单独成文件的原因同 obsidian-importer-loop.test.ts：避免与多个 describe 共用
-// vi.resetModules() 累计后偶发的模块命名空间未初始化现象。此处仅一次 reset + 单个测试。
+// 单独隔离文件监听器，并在每个测试结束后关闭监听再删除目录。
 
 import * as fs from "fs"
 import * as os from "os"
@@ -171,4 +170,32 @@ describe("vault watcher", () => {
     forgetVaultFile("React.md")
     expect(prepareVaultImport("React.md", "新导出")).toBeDefined()
   })
+
+  it("向量重建未完成时撤销正文，较早的向量结果不能覆盖撤销后的版本", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    const { startVaultWatcher } = await import("./obsidian-importer")
+    const { addL2MemoryVector, deleteUserMemoryVectors } = await import("../rag/index")
+    const item = await memoryStore.addL2Memory({ content: "原文", triggerText: "t", sourceConversationId: "c", isPinned: false })
+    expect((await exportMemoryToObsidianVault(vaultDir)).ok).toBe(true)
+    const file = path.join(vaultDir, "记忆", `${item.id}.md`)
+    const original = fs.readFileSync(file, "utf8")
+    const current = async () => (await memoryStore.getAllL2()).find((m) => m.id === item.id)
+    let resolve!: (id: string) => void
+    const pending = new Promise<string>((done) => { resolve = done })
+    vi.mocked(addL2MemoryVector).mockReturnValueOnce(pending).mockResolvedValueOnce("undo-vector")
+    startVaultWatcher(vaultDir)
+    try {
+      fs.writeFileSync(file, original.replaceAll("原文", "修改稿"))
+      await expect.poll(() => vi.mocked(addL2MemoryVector).mock.calls.some(([text]) => text === "修改稿"), { timeout: 8000 }).toBe(true)
+      expect((await current())?.content).toBe("修改稿")
+      fs.writeFileSync(file, original)
+      await expect.poll(async () => (await current())?.ragId, { timeout: 8000 }).toBe("undo-vector")
+    } finally {
+      resolve("late-vector")
+    }
+    await expect.poll(() => vi.mocked(deleteUserMemoryVectors).mock.calls.flat().flat().includes("late-vector")).toBe(true)
+    expect(await current()).toMatchObject({ content: "原文", ragId: "undo-vector", syncStatus: "synced" })
+    expect(fs.readFileSync(path.join(electronMock.userDataDir, "memory.json"), "utf8")).toContain("undo-vector")
+  }, 24000)
 })
