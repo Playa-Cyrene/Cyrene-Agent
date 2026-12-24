@@ -10,35 +10,8 @@ interface CopyButtonProps {
   color?: string;
 }
 
-/** 复制文本到剪贴板：优先 navigator.clipboard，权限被拒时回落到隐藏 textarea + execCommand。
- *  供消息复制按钮与文件卡片右键菜单等共用。 */
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // 权限被拒或无 clipboard 上下文，回落到下面
-  }
-  // Fallback：临时 textarea + execCommand('copy')
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "");
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  ta.style.pointerEvents = "none";
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
-  try {
-    ok = document.execCommand("copy");
-  } catch {
-    ok = false;
-  }
-  document.body.removeChild(ta);
-  return ok;
-}
+import { copyTextToClipboard } from "../../../lib/clipboard";
+export { copyTextToClipboard };
 
 export function CopyButton({ text, size = 16, color = "#8e8e93" }: CopyButtonProps) {
   const { t } = useTranslation();

@@ -1,5 +1,6 @@
 import { BrowserWindow } from "electron";
 import { IPC } from "../../shared/ipc-channels";
+import { isWindowMaximized, toggleWindowMaximized } from "../linux/window-display-mode";
 import type { IpcScope } from "../application/ipc-scope";
 import { reactChatSession, reactChatWindow } from "../windows/window-state";
 
@@ -15,15 +16,12 @@ export function registerChatWindowIpc(ipc: IpcScope, onChatReady?: () => void): 
   ipc.on(IPC.CHAT_TOGGLE_MAXIMIZE, (event) => {
     const senderWindow = BrowserWindow.fromWebContents(event.sender);
     if (!senderWindow) return;
-    if (senderWindow.isMaximized()) {
-      senderWindow.unmaximize();
-    } else {
-      senderWindow.maximize();
-    }
+    void toggleWindowMaximized(senderWindow).catch((error) => console.warn("[Window] maximize failed:", error));
   });
 
   ipc.handle(IPC.CHAT_IS_MAXIMIZED, (event) => {
-    return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
+    const window = BrowserWindow.fromWebContents(event.sender);
+    return window ? isWindowMaximized(window).catch(() => false) : false;
   });
 
   // reactChatWindow → main：声明 ChatPage 已挂好 IPC 监听

@@ -53,6 +53,12 @@ jobs:
       - name: Build
         run: pnpm run build
 
+      - name: Test Windows sandbox setup upgrade and command boundaries
+        timeout-minutes: 10
+        env:
+          CYRENE_WINDOWS_SANDBOX_SMOKE: "1"
+        run: node scripts/verify/windows-sandbox.mjs
+
       - name: Test build, packaging and recording scripts
         run: pnpm run test:scripts
 

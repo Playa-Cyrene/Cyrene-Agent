@@ -45,6 +45,7 @@ describe("pet window move controller", () => {
 
   function createWindow(position: [number, number] = [100, 200]): PetWindowLike & {
     setBounds: ReturnType<typeof vi.fn>;
+    moveExternally(x: number, y: number): void;
   } {
     let current = position;
     return {
@@ -53,6 +54,9 @@ describe("pet window move controller", () => {
       setBounds: vi.fn(({ x, y }: { x: number; y: number }) => {
         current = [x, y];
       }),
+      moveExternally: (x: number, y: number) => {
+        current = [x, y];
+      },
     };
   }
 
@@ -87,6 +91,29 @@ describe("pet window move controller", () => {
     expect(window.setBounds).toHaveBeenCalledTimes(1);
   });
 
+  it("re-reads the actual window position after an external move", () => {
+    vi.useFakeTimers();
+    const window = createWindow([100, 100]);
+    const persist = vi.fn();
+    const controller = new PetWindowMoveController(() => window, getWindowSize, persist);
+
+    controller.moveRelative(10, 0);
+    controller.finishDragging();
+    expect(persist).toHaveBeenLastCalledWith({ x: 110, y: 100 });
+
+    window.moveExternally(1500, 600);
+    controller.moveRelative(5, 0);
+    expect(window.setBounds).toHaveBeenLastCalledWith({
+      x: 1505,
+      y: 600,
+      width: 400,
+      height: 500,
+    }, false);
+
+    controller.finishDragging();
+    expect(persist).toHaveBeenLastCalledWith({ x: 1505, y: 600 });
+  });
+
   it("uses the current configured size for relative and queued moves", () => {
     vi.useFakeTimers();
     const window = createWindow();
@@ -100,6 +127,39 @@ describe("pet window move controller", () => {
     size = { width: 500, height: 625 };
     vi.advanceTimersByTime(16);
     expect(window.setBounds).toHaveBeenLastCalledWith({ x: 200, y: 250, width: 500, height: 625 }, false);
+  });
+
+  it("serializes asynchronous compositor moves and keeps only the newest queued target", async () => {
+    vi.useFakeTimers();
+    const window = createWindow();
+    let resolveFirst!: () => void;
+    const firstMove = new Promise<void>((resolve) => { resolveFirst = resolve; });
+    const move = vi.fn()
+      .mockImplementationOnce(() => firstMove)
+      .mockResolvedValue(undefined);
+    const controller = new PetWindowMoveController(
+      () => window,
+      getWindowSize,
+      vi.fn(),
+      undefined,
+      move,
+    );
+
+    controller.queueAbsolute(120, 220);
+    vi.advanceTimersByTime(16);
+    expect(move).toHaveBeenCalledTimes(1);
+
+    controller.queueAbsolute(130, 230);
+    vi.advanceTimersByTime(16);
+    controller.queueAbsolute(140, 240);
+    vi.advanceTimersByTime(16);
+    expect(move).toHaveBeenCalledTimes(1);
+
+    resolveFirst();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(move).toHaveBeenCalledTimes(2);
+    expect(move).toHaveBeenLastCalledWith(window, { x: 140, y: 240, width: 400, height: 500 });
   });
 
   it("rejects invalid coordinates without moving or persisting them", () => {

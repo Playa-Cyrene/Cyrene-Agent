@@ -161,3 +161,34 @@ body {
   color: var(--rb-text-default);
   background: var(--rb-active-light);
 }
+
+/* Accessibility: keep notifications usable when the user requests less motion. */
+@media (prefers-reduced-motion: reduce) {
+  .toast-card,
+  .toast-card * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+.toast-card:focus-visible {
+  outline: 2px solid #5a6cff;
+  outline-offset: 2px;
+}
+
+@media (prefers-contrast: more) {
+  .toast-card {
+    border-color: currentColor !important;
+    border-width: 2px !important;
+    text-shadow: none !important;
+  }
+  .toast-card:focus-visible {
+    outline-width: 3px;
+  }
+}
+
+body.toast-interactive { display: block; background: var(--rb-surface-page); overflow: auto; color: var(--rb-text-primary); }
+.toast-interactive h1 { margin: 18px 24px 8px; font: 600 20px system-ui; }
+.toast-interactive #toast-empty { margin: 24px; }
+.toast-interactive #toast-stack { max-height: none !important; overflow: visible; }
