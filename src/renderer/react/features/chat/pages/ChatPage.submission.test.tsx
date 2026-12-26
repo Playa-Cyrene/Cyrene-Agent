@@ -46,6 +46,7 @@ vi.mock("../components/ChatComposer", async (importOriginal) => {
         {props.recentProjects?.map((project) => (
           <button key={project} onClick={() => props.onSelectRecentProject?.(project)}>{project}</button>
         ))}
+        <output data-testid="conversation">{props.conversationId}</output>
         <output data-testid="workspace">{props.workspaceName}</output>
         <output data-testid="workspace-root">{props.workspaceRoot}</output>
         <output data-testid="model">{props.activeModelProfileId}/{props.activeSessionModel}</output>
@@ -119,6 +120,35 @@ async function click(label: string) {
   expect(button, label).toBeDefined();
   await act(async () => button!.click());
 }
+
+it("新建期间和完成后的后台刷新不会重新登记旧语音目标", async () => {
+  const store = await render(session);
+  const history = Promise.withResolvers<ChatSession>();
+  store.get.mockReturnValueOnce(history.promise);
+  store.setActiveSession.mockClear();
+  const [changed] = store.onChanged.mock.calls[0];
+  await click("New task");
+  await act(async () => changed());
+  await act(async () => history.resolve(session));
+  await act(async () => changed());
+  expect(store.setActiveSession).toHaveBeenCalledExactlyOnceWith(null, "chat");
+  expect(container.querySelector('[data-testid="conversation"]')?.textContent).toBe("");
+});
+
+it("新建任务后撤销该窗口的语音目标，首次发言后登记新会话", async () => {
+  const store = await render(session);
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(session.id, "chat");
+  await click("New task");
+  expect(container.querySelector('[data-testid="conversation"]')?.textContent).toBe("");
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(null, "chat");
+
+  const next = { ...session, id: "new-chat" };
+  store.create.mockResolvedValue(next);
+  store.get.mockResolvedValue(next);
+  await click("Send A");
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(next.id, "chat");
+  expect(store.pendingEnqueue).toHaveBeenCalledWith(next.id, expect.objectContaining({ rawContent: "A" }));
+});
 
 it("显示等待状态，模型切换提交后才入队及认领", async () => {
   const store = await render(session);

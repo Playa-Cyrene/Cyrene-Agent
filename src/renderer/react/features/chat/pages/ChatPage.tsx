@@ -1558,6 +1558,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         }
       : pendingWorkspaceByMode[targetMode];
 
+    void store.setActiveSession(null, targetMode);
     setActiveSessionIds((current) => {
       const next = { ...current };
       delete next[targetMode];
