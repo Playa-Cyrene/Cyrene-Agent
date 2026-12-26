@@ -307,6 +307,8 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const activeSessionIdsRef = useRef(activeSessionIds);
   const activeScopeRef = useRef(`mode:${mode}`);
   const sessionSelectionGeneration = useRef(0);
+  const newChatModes = useRef(new Set<ConversationMode>());
+  const pendingNewChat = useRef<{ mode: ConversationMode; generation: number } | null>(null);
   const sidebarSelectionRequest = useRef(0);
 
   const activeRunsBySession = useRef<Record<string, { assistantId: string; runId?: string; mode: ConversationMode }>>({});
@@ -887,6 +889,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         && current[sessionId]?.contextWindowTokens === next.contextWindowTokens) return current;
       return { ...current, [sessionId]: next };
     });
+    newChatModes.current.delete(targetMode);
     setActiveSessionIds((current) => {
       const next = { ...current, [targetMode]: sessionId };
       activeSessionIdsRef.current = next;
@@ -969,7 +972,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
       if (existing && sessionMetaListEqual(existing, listed)) return current;
       return { ...current, [targetMode]: listed };
     });
-    if (!selectCurrent) return;
+    const pending = pendingNewChat.current;
+    if (!selectCurrent || newChatModes.current.has(targetMode)
+      || (pending?.mode === targetMode && pending.generation === sessionSelectionGeneration.current)) return;
     const currentId = activeSessionIdsRef.current[targetMode];
     // 首发准备期间仅更新列表，等工作区和模型就绪后由 ensureSession 激活会话。
     const preparing = creatingModels.current[targetMode];
@@ -1531,11 +1536,20 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     // 点“新建”不真正创建 session，只清空当前模式的状态并回到欢迎页。
     // 工作区保留：如果当前 session 已绑定项目，新任务继续在该项目下创建；
     // 否则沿用之前通过 chooseWorkspace 选好的待绑定目录。
-    ++sessionSelectionGeneration.current;
-    const request = ++workspaceSelectionRequest.current;
+    const generation = ++sessionSelectionGeneration.current;
     const activeId = activeSessionIdsRef.current[targetMode];
-    const activeSession = activeId ? await store.get(activeId) : null;
-    if (request !== workspaceSelectionRequest.current) return;
+    const workspaceRequest = ++workspaceSelectionRequest.current;
+    const request = { mode: targetMode, generation };
+    pendingNewChat.current = request;
+    let activeSession: ChatSession | null | undefined;
+    try {
+      activeSession = activeId ? await store.get(activeId) : null;
+    } finally {
+      if (pendingNewChat.current === request) pendingNewChat.current = null;
+    }
+    if (generation !== sessionSelectionGeneration.current || targetMode !== activeModeRef.current) return;
+    if (workspaceRequest !== workspaceSelectionRequest.current) return;
+    newChatModes.current.add(targetMode);
     detachWelcomeModels(targetMode);
     const inheritedWorkspace = activeSession?.workspaceBinding?.workspaceRoot
       ? {
@@ -2047,7 +2061,6 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   }, []);
   const navNewTask = useCallback(() => {
     ++sidebarSelectionRequest.current;
-    ++sessionSelectionGeneration.current;
     void navActionsRef.current.createNewTask();
   }, []);
   const navTogglePanel = useCallback((panel: ChatPagePanel) => {
