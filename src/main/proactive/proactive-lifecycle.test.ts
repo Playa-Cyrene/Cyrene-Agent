@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   deps: null as ProactiveChatServiceDeps | null,
   settings: {} as ModelSettings,
   listSessions: vi.fn(),
+  readProjection: vi.fn<ConversationJournalService["readProjection"]>(),
   getSessionRecord: vi.fn(),
   getOrCreateSessionByPurpose: vi.fn(),
   runModel: vi.fn(),
@@ -24,7 +25,11 @@ vi.mock("../channels/manager", () => ({ channelManager: {} }));
 vi.mock("../channels/proactive-delivery", () => ({
   canStartProactiveChannelDelivery: vi.fn(), sendProactiveChannelMessage: vi.fn(),
 }));
-vi.mock("../orchestrator", () => ({ buildAlwaysOnContext: vi.fn(), buildMemoryInjection: vi.fn() }));
+vi.mock("../orchestrator", () => ({
+  buildAlwaysOnContext: vi.fn().mockResolvedValue(""),
+  buildMemoryInjection: vi.fn().mockResolvedValue(""),
+}));
+vi.mock("../settings-store", () => ({ loadUserProfile: () => ({ timezone: "UTC" }) }));
 vi.mock("../prompts/prompt-loader", () => ({ loadPromptFile: vi.fn() }));
 vi.mock("../settings/model-settings", async (importOriginal) => ({
   ...await importOriginal<typeof import("../settings/model-settings")>(),
@@ -38,6 +43,8 @@ vi.mock("./proactive-service", () => ({
 }));
 
 import { createProactiveLifecycle } from "./proactive-lifecycle";
+import { createDefaultProactiveState } from "./proactive-policy";
+import { loadProactiveState } from "./proactive-state-store";
 import { normalizeModelSettings, resolveSessionModelSettings } from "../settings/model-settings";
 
 const defaultProfile = {
@@ -67,11 +74,39 @@ beforeEach(() => {
     provider: "OpenAI", apiKey: "", baseUrl: "https://stale.example.test/v1", model: "stale-model",
     modelProfiles: [defaultProfile, boundProfile], defaultModelProfileId: "default",
   } as never);
-  mocks.listSessions.mockResolvedValue([]);
+  mocks.listSessions.mockReset().mockResolvedValue([]);
   mocks.getSessionRecord.mockResolvedValue(null);
   mocks.runModel.mockResolvedValue({ kind: "silent" });
   general = { proactiveDeliveryTarget: "local" } as GeneralSettings;
-  createProactiveLifecycle({ loadGeneralSettings: () => general, conversationJournal: {} as ConversationJournalService }).initializeProactiveChatService();
+  const journal: Pick<ConversationJournalService, "readProjection"> = { readProjection: mocks.readProjection };
+  createProactiveLifecycle({ loadGeneralSettings: () => general, conversationJournal: journal as ConversationJournalService }).initializeProactiveChatService();
+});
+
+describe("proactive message history", () => {
+  it.each([true, false])("selects both histories from one session list (proactive session present: %s)", async (hasProactive) => {
+    const sessions = hasProactive
+      ? [{ id: "ordinary" }, { id: "proactive", purpose: "proactive-chat" }]
+      : [{ id: "ordinary" }];
+    // 模拟旧实现在检查到主动会话后、再次查询其 ID 前，会话已被删除。
+    mocks.listSessions.mockResolvedValueOnce(sessions).mockResolvedValueOnce(sessions);
+    mocks.readProjection.mockImplementation(async (id) => ({
+      throughSeq: 1,
+      messages: [{ id: `${id}-message`, role: "user" as const, content: `history from ${id}`, at: 0 }],
+    }));
+    const state = createDefaultProactiveState();
+    vi.mocked(loadProactiveState).mockReturnValue(state);
+
+    const prompt = await mocks.deps!.buildMessages({ sceneId: "test", score: 90, sceneCooldownMs: 0 }, state);
+
+    expect(mocks.listSessions).toHaveBeenCalledOnce();
+    expect(prompt[0].content).toContain("history from ordinary");
+    if (hasProactive) {
+      expect(prompt[0].content).toContain("history from proactive");
+    } else {
+      expect(mocks.readProjection).toHaveBeenCalledTimes(1);
+      expect(prompt[0].content).not.toContain("history from proactive");
+    }
+  });
 });
 
 describe("proactive delivery uses Chat model resolution", () => {

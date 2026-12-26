@@ -240,6 +240,8 @@ describe("ConversationJournalService", () => {
     const compactor = new ConversationTranscriptCompactor({ store, summarize: async () => "摘要" });
     await compactor.compact({ conversationId: "c1", trigger: "manual", retainTokens: 1 });
 
+    expect((await journal.readProjectionPage("c1", 1, 1)).messages[0].content).toBe("旧问题".repeat(20));
+
     // UI 投影仍保留完整历史，但锚点已位于压缩边界之前：必须拒绝，
     // 否则 UI 截断旧尾部而模型视图仍保留摘要与旧回答，造成分支分裂
     await expect(journal.appendRewind("c1", {
@@ -300,6 +302,34 @@ describe("ConversationJournalService", () => {
     expect(first).toMatchObject({ messageCount: 5, hasMore: true, nextBefore: 3 });
     expect(second).toMatchObject({ messageCount: 5, hasMore: true, nextBefore: 1 });
     expect(third).toMatchObject({ messageCount: 5, hasMore: false, nextBefore: null });
+  });
+
+  it("serves older pages without requesting the full audit and refreshes after branch changes", async () => {
+    const { root, store, journal } = createJournal();
+    for (let n = 1; n <= 6; n++) await journal.appendUser("c1", userInput(`u${n}`, String(n)));
+    const latest = await journal.readProjectionPage("c1", null, 2);
+    expect(latest.messages.map(message => message.content)).toEqual(["5", "6"]);
+
+    const audit = vi.spyOn(store, "readAuditEntries");
+    const older = await journal.readProjectionPage("c1", latest.nextBefore, 2);
+    expect(older.messages.map(message => message.content)).toEqual(["3", "4"]);
+    expect(audit).not.toHaveBeenCalled();
+
+    await journal.appendPresentation("c1", "user:u2", 1, { sticker: "calm" });
+    await journal.withdrawUserTurn("c1", "u4");
+    const branch = await journal.readProjectionPage("c1", latest.nextBefore, 2);
+    expect(branch.messages.map(message => message.content)).toEqual(["2", "3"]);
+    expect(branch.messages[0].sticker).toBe("calm");
+    expect(branch.messageCount).toBe(3);
+
+    await closeConversationDatabases();
+    const reopened = new ConversationJournalService(new ConversationTranscriptStore(root));
+    expect(await reopened.readProjectionPage("c1", null, 2)).toEqual(branch);
+
+    await store.deleteConversation("c1");
+    for (let n = 1; n <= 6; n++) await journal.appendUser("c1", userInput(`n${n}`, `new ${n}`));
+    expect((await journal.readProjectionPage("c1", 2, 2)).messages.map(message => message.content))
+      .toEqual(["new 1", "new 2"]);
   });
 
   it("withdrawUserTurn 写入墓碑且重复撤回为 absent", async () => {
