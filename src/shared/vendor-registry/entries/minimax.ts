@@ -47,6 +47,14 @@ export const MINIMAX_REGISTRY = defineVendor({
       ],
     },
     {
+      model: "DeepSeek-Flash",
+      recommendedFor: ["chat"],
+      unknownCapabilities: [
+        { feature: "sampling", transport: "anthropic", note: "现有采样白名单未覆盖该型号。" },
+        { feature: "structuredOutput", transport: "anthropic", note: "预设协议没有专用结构化输出规则，保留提示词 JSON 回退。" },
+      ],
+    },
+    {
       model: "MiniMax-M3",
       recommendedFor: ["chat"],
       unknownCapabilities: [
@@ -147,6 +155,23 @@ export const MINIMAX_REGISTRY = defineVendor({
       defaultEffort: "high",
       requestStyle: "anthropic-adaptive",
       supportsDisable: false,
+      autoEffort: "high",
+    } },
+    // DeepSeek-Flash（Token Plan / M Plan 小模型位）：与 M3.1-Flash / M4 不同，thinking disabled 可关闭思考（2026-12-14 国内 Token Plan 实测）。
+    { modelPattern: /^DeepSeek-Flash$/i, modelInferencePattern: /^DeepSeek-Flash$/i, metadata: {
+      status: "supported",
+      evidence: {
+        kind: "official",
+        url: "https://platform.minimax.cn/docs/m-plan/faq",
+        checkedAt: "2026-12-14",
+        transports: ["anthropic"],
+      },
+    }, capability: {
+      control: "toggle-effort",
+      supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      defaultEffort: "high",
+      requestStyle: "anthropic-adaptive",
+      supportsDisable: true,
       autoEffort: "high",
     } },
     // 其余 M3.1 名称（含仅 Token Plan 可用的历史名称 -Preview）沿用同一能力，但未按当前文档核验，保留 legacy 元数据。
