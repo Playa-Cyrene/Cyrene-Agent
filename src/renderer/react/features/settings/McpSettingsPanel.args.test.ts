@@ -280,6 +280,39 @@ describe("MCP 参数在模式切换和提交时保留边界", () => {
     expect(addMcpServer.mock.calls.map(([config]) => config.id)).toEqual(["two", "two-2", "three", "two-2", "three"]);
   });
 
+  it("导入期间拒绝切换表单后仍保留失败项，重试不会重复添加成功项", async () => {
+    await openJson([]);
+    const entries = { one: { command: "first" }, two: { command: "second" } };
+    await setText("cy-mcp-json", JSON.stringify({ mcpServers: entries }));
+    const gate = Promise.withResolvers<{ ok: boolean; error: string }>();
+    addMcpServer.mockResolvedValueOnce({ ok: true }).mockReturnValueOnce(gate.promise);
+    await clickControl("confirm");
+    expect(addMcpServer).toHaveBeenCalledTimes(2);
+
+    await clickControl("formMode");
+    expect(document.body.textContent).toContain("settingsPage.mcp.batchJsonOnly");
+    await act(async () => gate.resolve({ ok: false, error: "offline" }));
+
+    expect(document.body.textContent).toContain("two: offline");
+    const draft = JSON.parse(document.querySelector<HTMLTextAreaElement>("#cy-mcp-json")!.value);
+    expect(draft).toEqual({ mcpServers: { two: entries.two } });
+    await clickControl("confirm");
+    expect(addMcpServer.mock.calls.map(([config]) => config.name)).toEqual(["one", "two", "two"]);
+  });
+
+  it("导入期间成功切换到表单后不显示旧 JSON 提交的错误", async () => {
+    await openJson([]);
+    const gate = Promise.withResolvers<{ ok: boolean; error: string }>();
+    addMcpServer.mockReturnValueOnce(gate.promise);
+    await clickControl("confirm");
+    expect(addMcpServer).toHaveBeenCalledTimes(1);
+    await clickControl("formMode");
+    await act(async () => gate.resolve({ ok: false, error: "offline" }));
+
+    expect(document.querySelector<HTMLInputElement>("#cy-mcp-name")?.value).toBe("demo");
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it.each(["重开", "继续编辑"])("导入期间%s的草稿不被旧批次的结果覆盖", async (action) => {
     await openJson([]);
     const entries = { one: { command: "first" }, two: { command: "second" } };

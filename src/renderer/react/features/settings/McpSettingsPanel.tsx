@@ -229,11 +229,15 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
 
   function switchMode(next: "form" | "json") {
     if (next === mode) return;
-    draftRevision.current++;
+    // 被拒绝的切换不会改变草稿，仍需接收当前批次的添加结果。
+    function commitModeSwitch() {
+      draftRevision.current++;
+      setMode(next);
+    }
     setError("");
     // 无法转换时保留两边草稿，返回原编辑器不能被另一边的旧内容覆盖。
     if (next === unsyncedSource) {
-      setMode(next);
+      commitModeSwitch();
       return;
     }
     if (next === "json") {
@@ -271,7 +275,7 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
     } else {
       setUnsyncedSource("json");
     }
-    setMode(next);
+    commitModeSwitch();
   }
 
   async function submit() {
