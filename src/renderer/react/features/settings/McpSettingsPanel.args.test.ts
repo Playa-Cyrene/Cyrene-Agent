@@ -97,6 +97,17 @@ describe("MCP 参数在模式切换和提交时保留边界", () => {
     "left\\tright",
   ];
 
+  it("多服务器草稿在选择表单后仍可完整编辑和提交", async () => {
+    const draft = JSON.stringify({ mcpServers: { one: { command: "first" }, two: { url: "https://example.com" } } });
+    await openJson([]);
+    await setText("cy-mcp-json", draft);
+    await clickControl("formMode");
+    await clickControl("jsonMode");
+    expect((document.getElementById("cy-mcp-json") as HTMLTextAreaElement).value).toBe(draft);
+    await clickControl("confirm");
+    expect(addMcpServer.mock.calls.map(([config]) => config.name)).toEqual(["one", "two"]);
+  });
+
   it("反复切换 JSON → 表单 → JSON 后参数及其他字段保持不变", async () => {
     await openJson(args);
 
@@ -267,6 +278,31 @@ describe("MCP 参数在模式切换和提交时保留边界", () => {
     await clickControl("confirm");
     expect(addMcpServer.mock.calls.map(([config]) => config.name)).toEqual(["two!", "two", "three", "two", "three"]);
     expect(addMcpServer.mock.calls.map(([config]) => config.id)).toEqual(["two", "two-2", "three", "two-2", "three"]);
+  });
+
+  it.each(["重开", "继续编辑"])("导入期间%s的草稿不被旧批次的结果覆盖", async (action) => {
+    await openJson([]);
+    const entries = { one: { command: "first" }, two: { command: "second" } };
+    await setText("cy-mcp-json", JSON.stringify({ mcpServers: entries }));
+    const gate = Promise.withResolvers<{ ok: boolean }>();
+    addMcpServer.mockResolvedValueOnce({ ok: true }).mockReturnValueOnce(gate.promise);
+    await clickControl("confirm");
+    expect(addMcpServer).toHaveBeenCalledTimes(2);
+    if (action === "重开") {
+      await clickControl("cancel");
+      await clickControl("addServer");
+      await clickControl("jsonMode");
+    }
+    const draft = JSON.stringify({ mcpServers: { three: { command: "new draft" } } });
+    await setText("cy-mcp-json", draft);
+    await act(async () => {
+      if (action === "重开") gate.reject(new Error("offline"));
+      else gate.resolve({ ok: true });
+    });
+    expect(document.querySelector<HTMLTextAreaElement>("#cy-mcp-json")?.value).toBe(draft);
+    expect(document.body.textContent).not.toContain("two: offline");
+    await clickControl("confirm");
+    expect(addMcpServer.mock.calls.map(([config]) => config.name)).toEqual(["one", "two", "three"]);
   });
 
   it("部分失败后重试时保留超大数值参数和环境变量", async () => {

@@ -126,6 +126,7 @@ export class NapCatAdapter implements ChannelAdapter {
   private migrationIdentity: NapCatMigrationIdentity | null = null;
   private readonly scope = new AsyncLocalStorage<ConnectionScope>();
   private readonly pending = new Set<Promise<unknown>>();
+  private readonly admittedInbound = new Set<ConnectionScope>();
   private dedupe = new Map<string, number>();
 
   constructor(private readonly onStatusChanged?: () => void) {}
@@ -336,8 +337,20 @@ export class NapCatAdapter implements ChannelAdapter {
   private acceptEvent(event: OneBotEvent, client: OneBotActionClient): Promise<void> {
     if (!this.acceptingInbound || this.quiescing || client !== this.client) return Promise.resolve();
     const scope = { client, epoch: this.connectionEpoch, active: true };
+    this.admittedInbound.add(scope);
     return this.track(this.scope.run(scope, () => this.handleEvent(event, client)))
-      .finally(() => { scope.active = false; });
+      .finally(() => { scope.active = false; this.admittedInbound.delete(scope); });
+  }
+
+  /** Host routing captures only the live inbound scopes admitted before drain.
+   * A later callback may finish normalization, but cannot import another scope,
+   * reuse an expired admission, or outlive the actual authenticated connection. */
+  captureAdmittedInboundForDrain(): () => boolean {
+    const admitted = new Set(this.admittedInbound);
+    return () => {
+      const scope = this.scope.getStore();
+      return !!scope && admitted.has(scope) && scope.active && this.scopedClient() === scope.client;
+    };
   }
 
   /** 只暴露已完成登录校验的身份，配置值和握手头不能作为账号证明。 */

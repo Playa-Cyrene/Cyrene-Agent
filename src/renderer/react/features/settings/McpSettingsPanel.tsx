@@ -1,7 +1,7 @@
 // MCP Settings Panel — MCP 服务器配置：列表、添加（表单/JSON 双模式）、删除
 // 表单字段设计与 ZCode 的 McpServerForm 对齐：名称、类型（本地进程/远程 HTTP/远程 SSE）、
 // 本地填命令+参数，远程填 URL；环境变量/请求头以 JSON 文本折叠在"高级"里。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Collapse, Input, Modal, Popconfirm, Spin } from "antd";
 import { MCP } from "@lobehub/icons";
 import { FolderOpen, Plus, UtensilsCrossed } from "lucide-react";
@@ -203,6 +203,7 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
   const [addedIds, setAddedIds] = useState<string[]>([]);
+  const draftRevision = useRef(0);
 
   // 每次打开时重置（关闭再开不残留上次的输入），支持推荐模板预填
   useEffect(() => {
@@ -214,11 +215,13 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
       setError("");
       setMode("form");
     }
+    return () => { draftRevision.current++; };
     // initialForm 由调用方以字面量传入，仅需在开合时机应用
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   function updateForm(patch: Partial<McpFormState>) {
+    draftRevision.current++;
     setForm((current) => ({ ...current, ...patch }));
     setUnsyncedSource(null);
     setError("");
@@ -226,6 +229,7 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
 
   function switchMode(next: "form" | "json") {
     if (next === mode) return;
+    draftRevision.current++;
     setError("");
     // 无法转换时保留两边草稿，返回原编辑器不能被另一边的旧内容覆盖。
     if (next === unsyncedSource) {
@@ -247,10 +251,14 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
         setUnsyncedSource("form");
       }
     } else if (jsonText.trim()) {
-      // JSON → 表单：解析成功时把第一个服务器填回表单；失败则保留表单现状
+      // 表单一次只能编辑一个服务器，批量配置留在 JSON 编辑器。
       try {
         const servers = parseJsonServers(jsonText);
-        if (servers.length > 0) {
+        if (servers.length > 1) {
+          setError(t("settingsPage.mcp.batchJsonOnly"));
+          return;
+        }
+        if (servers.length === 1) {
           const patch = entryToFormPatch(servers[0].name, servers[0].entry);
           setForm((current) => ({ ...current, ...patch }));
           setUnsyncedSource(null);
@@ -339,6 +347,7 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
     }
 
     // 逐个连接并保存（addMcpServer 内部先连接成功才持久化）
+    const submittedRevision = draftRevision.current;
     setAdding(true);
     try {
       const added: McpServerConfigView[] = [];
@@ -358,16 +367,18 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
         }
       }
       if (added.length > 0) {
+        // 列表刷新可能晚于重试，已成功的服务器 ID 立即保留。
+        setAddedIds((previous) => [...previous, ...added.map((config) => config.id)]);
         onAdded(added.length === 1
           ? t("settingsPage.mcp.added", { name: added[0].name, count: toolCount })
           : `${t("settingsPage.mcp.addedFromJson", { count: added.length })} ${added.map((config) => config.name).join(", ")}`);
       }
+      // 添加结果仍要同步到列表，只有未经修改的原草稿可以被关闭或写入失败项。
+      if (draftRevision.current !== submittedRevision) return;
       if (failures.size === 0) {
         onClose();
       } else {
         if (added.length > 0) {
-          // 列表刷新可能晚于重试，已成功的服务器 ID 立即保留。
-          setAddedIds((previous) => [...previous, ...added.map((config) => config.id)]);
           const remaining = Object.fromEntries([...sourceEntries].filter(([name]) => failures.has(name)));
           setJsonText(JSON.stringify({ mcpServers: remaining }, (_key, value) => normalizeDraftValue(value), 2));
           setMode("json");
@@ -444,7 +455,12 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
       </> : (
         <div className="cy-settings-mcp-modal__field">
           <label htmlFor="cy-mcp-json">{t("settingsPage.mcp.jsonLabel")}</label>
-          <Input.TextArea id="cy-mcp-json" rows={12} value={jsonText} placeholder={t("settingsPage.mcp.jsonPlaceholder")} onChange={(event) => { setJsonText(event.target.value); setUnsyncedSource(null); setError(""); }} spellCheck={false} />
+          <Input.TextArea id="cy-mcp-json" rows={12} value={jsonText} placeholder={t("settingsPage.mcp.jsonPlaceholder")} onChange={(event) => {
+            draftRevision.current++;
+            setJsonText(event.target.value);
+            setUnsyncedSource(null);
+            setError("");
+          }} spellCheck={false} />
         </div>
       )}
       {error && <Alert type="error" showIcon message={error} />}
