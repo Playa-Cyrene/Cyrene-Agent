@@ -248,7 +248,10 @@ export class AppImageTransaction {
   }
 }
 
-export async function confirmAppImageHealth(input: { target: string; currentVersion: string; resourcesPath: string; hostVersion: string; token?: string }): Promise<boolean> {
+export async function confirmAppImageHealth(input: {
+  target: string; currentVersion: string; resourcesPath: string; hostVersion: string; token?: string; signal?: AbortSignal;
+}): Promise<boolean> {
+  input.signal?.throwIfAborted();
   const state = await readAppImageJournal(input.target);
   if (!state || !["armed", "installed"].includes(state.phase)) return false;
   // The new application's compiled host version can differ from the old one.
@@ -265,10 +268,11 @@ export async function confirmAppImageHealth(input: { target: string; currentVers
     const binary = path.join(directory, name); await ownedFile(binary, true);
     if (await hashFile(binary, "sha256") !== matches[0].slice(0, 64)) throw new Error("APPIMAGE_UPDATE_HOST_CHECKSUM_MISMATCH");
     if (!name.endsWith(".node")) {
-      const result = await exec(binary, ["--version"], { encoding: "utf8", timeout: 3000 });
+      const result = await exec(binary, ["--version"], { encoding: "utf8", timeout: 3000, signal: input.signal });
       if (result.stdout.trim() !== `${name} ${input.hostVersion}`) throw new Error("APPIMAGE_UPDATE_HOST_VERSION_MISMATCH");
     }
   }
+  input.signal?.throwIfAborted();
   await atomicJson(path.join(appImageUpdateDirectory(input.target), `health-${state.token}.json`),
     { token: state.token, version: input.currentVersion, hostVersion: input.hostVersion });
   return true;

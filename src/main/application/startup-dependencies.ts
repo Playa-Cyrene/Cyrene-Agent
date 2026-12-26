@@ -3,7 +3,6 @@ import { closeConversationDatabases } from "../storage/conversation-database-cli
 import { app, BrowserWindow, dialog, screen } from "electron";
 import * as path from "path";
 import { ensureGpuSandboxAcl } from "../gpu-sandbox-acl";
-import { confirmCurrentAppImageHealth } from "../updater/transactional-appimage-updater";
 import { disposeInactiveWindowRules } from "../linux/inactive-window";
 import { registerClipboardIpc } from "../clipboard/clipboard-ipc";
 import { setPetMenuControlHandler, startControlServer } from "../control/control-server";
@@ -98,8 +97,6 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   shutdown.register({ id: "terms-gate", phase: "closePersistence", dispose: releaseTermsGate });
   shutdown.register({ id: "conversation-database", phase: "closePersistence", dispose: closeConversationDatabases });
   shutdown.register({ id: "inactive-window-rules", phase: "stopLocalResources", dispose: disposeInactiveWindowRules });
-  void readiness.waitFor("ready").then(() => confirmCurrentAppImageHealth())
-    .catch((error) => { if (readiness.getPhase() === "ready") console.warn("[AppImage] health confirmation failed:", error); });
 
   // 注入应用图标路径 getter（窗口工厂统一读取，避免循环依赖）。
   // 必须在 shell 阶段之前注入：聊天窗口壳与托盘在 shell 阶段创建时就会读取，

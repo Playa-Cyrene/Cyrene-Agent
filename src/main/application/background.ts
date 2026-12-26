@@ -8,7 +8,7 @@
  *   B: 记忆协调 → 重排序器预热
  *   C: 截图预热
  *   D: 更新检查
- * 全部组结算后推进 ready；失败进入 degradedReasons，不阻塞聊天。
+ * 更新重启时先启动调度器并确认健康，再开始可选预热。全部组结算后才推进 ready。
  */
 
 import { checkStartupActive } from "./startup-cancellation";
@@ -37,6 +37,7 @@ export interface BackgroundDependencies {
   pruneRemovedMcp(signal: AbortSignal): Promise<void>;
   prepareChatCapabilities(signal: AbortSignal): Promise<void>;
   restoreMcp(signal: AbortSignal): Promise<void>;
+  confirmUpdateHealth?(signal: AbortSignal): Promise<void>;
   reconcileMemory(signal: AbortSignal): Promise<void>;
   initializeReranker(signal: AbortSignal): Promise<void>;
   prewarmScreenshot(signal: AbortSignal): Promise<void>;
@@ -235,7 +236,7 @@ export function startBackground(deps: BackgroundDependencies): BackgroundHandle 
     dispose: async () => { disposeOptional(updateCheckDisposer); },
   });
 
-  async function groupA(producersReady: Promise<unknown>): Promise<void> {
+  async function startChannelsAndScheduler(): Promise<void> {
     await runTracked("mcp-prune", "mcp", (signal) => deps.pruneRemovedMcp(signal));
 
     // MCP 恢复屏障：等待“恢复尝试已结算”（成功/失败/30s 超时）。
@@ -263,12 +264,17 @@ export function startBackground(deps: BackgroundDependencies): BackgroundHandle 
       if (signal.aborted) throw new Error("aborted before channels start");
       await channels.start(signal);
     });
-    await runTracked("scheduler-start", "scheduler", (signal) => {
+    const started = await runTracked("scheduler-start", "scheduler", (signal) => {
       if (signal.aborted) throw new Error("aborted before scheduler start");
       scheduler.start();
-      return Promise.resolve();
+      return Promise.resolve(true);
     });
-    await producersReady;
+    if (started && deps.confirmUpdateHealth && !isShuttingDown()) {
+      await runTracked("update-health", "update-health", deps.confirmUpdateHealth);
+    }
+  }
+
+  async function startProducers(): Promise<void> {
     await runTracked("proactive-trigger", "proactive", async (signal) => {
       if (signal.aborted) throw new Error("aborted before proactive trigger start");
       proactiveTriggerDisposer = await deps.startProactiveTrigger(signal);
@@ -296,8 +302,16 @@ export function startBackground(deps: BackgroundDependencies): BackgroundHandle 
   }
 
   const settled = (async () => {
-    const producersReady = Promise.all([groupB(), runTracked("chat-capabilities", "chat", deps.prepareChatCapabilities)]);
-    await Promise.allSettled([groupA(producersReady), producersReady, groupC(), groupD()]);
+    const servicesReady = startChannelsAndScheduler();
+    // 只有更新重启受 worker 的健康确认时限约束。普通启动仍并行预热。
+    if (deps.confirmUpdateHealth) {
+      await servicesReady;
+      if (isShuttingDown()) return;
+    }
+    const producers = Promise.all([
+      servicesReady, groupB(), runTracked("chat-capabilities", "chat", deps.prepareChatCapabilities),
+    ]).then(startProducers);
+    await Promise.allSettled([producers, groupC(), groupD()]);
     try {
       if (readiness.getPhase() === "background-starting") {
         readiness.transition("ready");

@@ -67,8 +67,8 @@ export async function recoverAppImageBeforeStartup(): Promise<boolean> {
   return transaction(process.env.APPIMAGE).recoverInterrupted();
 }
 
-export async function confirmCurrentAppImageHealth(): Promise<void> {
+export async function confirmCurrentAppImageHealth(signal: AbortSignal): Promise<void> {
   if (process.platform !== "linux" || !app.isPackaged || !process.env.APPIMAGE) return;
   await confirmAppImageHealth({ target: process.env.APPIMAGE, currentVersion: app.getVersion(), resourcesPath: process.resourcesPath,
-    hostVersion: OVERLAY_HOST_VERSION, token: process.env.CYRENE_UPDATE_TOKEN });
+    hostVersion: OVERLAY_HOST_VERSION, token: process.env.CYRENE_UPDATE_TOKEN, signal });
 }

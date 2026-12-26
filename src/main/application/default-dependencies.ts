@@ -16,7 +16,7 @@ import { app, BrowserWindow, screen, session } from "electron";
 import http from "node:http";
 import * as fs from "fs";
 import * as path from "path";
-import { getAppUpdater } from "../updater/transactional-appimage-updater";
+import { confirmCurrentAppImageHealth, getAppUpdater } from "../updater/transactional-appimage-updater";
 
 import { getExternalContentPaths } from "../external-content-paths";
 import { migrateStagedExternalContent } from "../external-content-migration";
@@ -926,6 +926,8 @@ export async function createRuntimeDependencies(
         shutdown,
         channels: core.channels,
         scheduler: core.scheduler,
+        confirmUpdateHealth: process.platform === "linux" && app.isPackaged && process.env.APPIMAGE && process.env.CYRENE_UPDATE_TOKEN
+          ? confirmCurrentAppImageHealth : undefined,
         pruneRemovedMcp: async () => {
           // 一次性清理已下架的内置 MCP（Firecrawl hosted 等）
           const removed = await pruneMcpServersByIds([...REMOVED_BUILTIN_MCP_IDS]);

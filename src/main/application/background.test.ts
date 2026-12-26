@@ -73,6 +73,63 @@ describe("createBackgroundTaskRunner", () => {
 });
 
 describe("startBackground", () => {
+  it("更新重启在调度器就绪后确认健康，不等超过 90 秒的预热", async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    const deps = makeBackgroundDeps(calls, {
+      confirmUpdateHealth: vi.fn(async () => {
+        await Promise.resolve();
+        calls.push("health");
+      }),
+      initializeReranker: async () => {
+        calls.push("reranker");
+        await new Promise(resolve => setTimeout(resolve, 100_000));
+      },
+    });
+    const background = startBackground(deps);
+    try {
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(deps.confirmUpdateHealth).toHaveBeenCalledOnce();
+      expect(calls.indexOf("scheduler")).toBeGreaterThanOrEqual(0);
+      expect(calls.indexOf("health")).toBeGreaterThan(calls.indexOf("scheduler"));
+      for (const task of ["reranker", "screenshot", "chat-capabilities"]) {
+        expect(calls.indexOf(task)).toBeGreaterThan(calls.indexOf("health"));
+      }
+      expect(deps.readiness.getPhase()).toBe("background-starting");
+      expect(deps.startProactiveTrigger).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await background.settled;
+      expect(deps.readiness.getPhase()).toBe("ready");
+      expect(deps.confirmUpdateHealth).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("调度器启动失败时不确认更新健康", async () => {
+    const deps = makeBackgroundDeps([], { confirmUpdateHealth: vi.fn(async () => {}) });
+    deps.scheduler.start.mockImplementation(() => { throw new Error("scheduler failed"); });
+    await startBackground(deps).settled;
+    expect(deps.readiness.getDegradedReasons().has("scheduler")).toBe(true);
+    expect(deps.confirmUpdateHealth).not.toHaveBeenCalled();
+  });
+
+  it("退出会中止进行中的健康检查，且不再启动预热", async () => {
+    const started = Promise.withResolvers<void>();
+    const deps = makeBackgroundDeps([], {
+      confirmUpdateHealth: (signal) => new Promise<void>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        started.resolve();
+      }),
+    });
+    const background = startBackground(deps);
+    await started.promise;
+    await deps.shutdown.requestControlledShutdown({ reason: "test", finalAction: () => undefined });
+    await background.settled;
+    expect(deps.initializeReranker).not.toHaveBeenCalled();
+    expect(deps.readiness.getPhase()).toBe("stopped");
+  });
+
   it.each(["memory", "reranker"] as const)("starts channels and keeps a once task due during slow %s initialization", async (slowStage) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-18T00:00:00Z"));
