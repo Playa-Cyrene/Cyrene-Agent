@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { OpenAICompatAdapter } from "./openai-adapter";
 import type { ProviderCapability } from "./types";
 
@@ -17,6 +17,25 @@ const capability: ProviderCapability = {
 };
 
 describe("OpenAICompatAdapter", () => {
+  test("Gemini 官方旧 Flash 转发后不改变 wire model 或保存偏好，中转站仍可关闭", () => {
+    const adapter = new OpenAICompatAdapter("gemini", { ...capability, id: "gemini", supportsThinking: true });
+    const model = "gemini-2.5-flash";
+    const base = { provider: "gemini", model, apiKey: "k", reasoning: { mode: "off" as const } };
+    const request = { model, messages: [{ role: "user" as const, content: "hi" }] };
+    const wire = (baseUrl: string) => JSON.parse(adapter.buildRequest(request, { ...base, baseUrl }).body);
+    const official = "https://generativelanguage.googleapis.com/v1beta/openai";
+    const time = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 10, 30));
+    try {
+      expect(wire(official)).toMatchObject({ model, reasoning_effort: "none" });
+      time.mockReturnValue(Date.UTC(2026, 11, 1));
+      expect(wire(official)).toMatchObject({ model, reasoning_effort: "minimal" });
+      expect(wire("https://relay.example/v1")).toMatchObject({ model, reasoning_effort: "none" });
+      expect(base.reasoning).toEqual({ mode: "off" });
+    } finally {
+      time.mockRestore();
+    }
+  });
+
   test("derives Kimi prompt_cache_key from stable prompt and tool identity only", () => {
     const adapter = new OpenAICompatAdapter("kimi", { ...capability, cacheStrategy: "prompt_cache_key" });
     const base = {

@@ -23,6 +23,13 @@ export interface SearchResult {
 
 export interface VectorSearchOptions {
   allowedEntryIds?: string[];
+  createdAtFrom?: number;
+}
+
+export function entryFilter(options: VectorSearchOptions): (entry: MemoryEntry) => boolean {
+  const ids = options.allowedEntryIds ? new Set(options.allowedEntryIds) : null;
+  return (entry) => (!ids || ids.has(entry.id))
+    && (options.createdAtFrom === undefined || entry.createdAt >= options.createdAtFrom);
 }
 
 // 防抖窗口：写操作静止 5 秒后才落盘，连续写期间（如批量导入）完全不写盘
@@ -285,17 +292,32 @@ export class JsonVectorStore {
   ): Promise<MemoryEntry> {
     this.validateDimensionsForProvider(provider);
 
-    // 去重检查
-    const existing = await this.search(text, source, provider, 1, 0.95);
-    if (existing.length > 0) {
-      // 更新权重和时间
-      existing[0].entry.weight = Math.min(existing[0].entry.weight + 0.1, 5.0);
-      existing[0].entry.lastRecalledAt = Date.now();
-      this.scheduleSave();
-      return existing[0].entry;
-    }
-
     const embedding = await provider.embed(text);
+    let duplicate: MemoryEntry | undefined;
+    let bestSimilarity = -Infinity;
+    for (const entry of this.entries) {
+      if (entry.source !== source) continue;
+      if (source === "chat_history") {
+        // 历史索引保留每一轮的原文、角色和时间，仅合并同一条消息的重复写入。
+        if (entry.text === text && entry.metadata?.sessionId === metadata?.sessionId
+          && entry.metadata?.role === metadata?.role && entry.metadata?.ts === metadata?.ts) {
+          duplicate = entry;
+          break;
+        }
+        continue;
+      }
+      const similarity = cosineSimilarity(embedding, entry.embedding);
+      if (similarity >= 0.95 && similarity > bestSimilarity) {
+        bestSimilarity = similarity;
+        duplicate = entry;
+      }
+    }
+    if (duplicate) {
+      duplicate.weight = Math.min(duplicate.weight + 0.1, 5.0);
+      duplicate.lastRecalledAt = Date.now();
+      this.scheduleSave();
+      return duplicate;
+    }
     // 首次成功写入后记录索引元数据
     this.ensureIndexMeta(provider, embedding.length);
     const entry: MemoryEntry = {
@@ -395,8 +417,7 @@ export class JsonVectorStore {
 
     const now = Date.now();
     const results: SearchResult[] = [];
-    const allowedEntryIds = options.allowedEntryIds ? new Set(options.allowedEntryIds) : null;
-    const shouldKeep = (entry: MemoryEntry) => !allowedEntryIds || allowedEntryIds.has(entry.id);
+    const shouldKeep = entryFilter(options);
 
     // 全量扫描：实测 1 万条仅约 9ms，无需近似索引（IVF 已移除）
     for (const entry of this.entries) {

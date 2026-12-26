@@ -1767,8 +1767,11 @@ describe("agui-bridge background shell smoke (mock sessions, isolated SQLite)", 
     const original = await start();
     await expect.poll(() => bridge.__getSessionActiveRunForTest("original")).toBeUndefined();
     mocks.skipDefaultRunFinished = true; mocks.neverComplete = true; mocks.completeOnAbort = true;
+    const continuationStarted = Promise.withResolvers<typeof original>();
+    mocks.runCyreneAgent.mockImplementationOnce(continuationStarted.resolve);
     original.onShellJobComplete!(snapshot("learn-active"));
-    await expect.poll(() => mocks.runCyreneAgent.mock.calls.length).toBe(2);
+    const continuation = await continuationStarted.promise;
+    expect(JSON.stringify(continuation.messages)).toContain("learn-active");
     await expect(mocks.handlers.get(IPC.AGUI_RUN)!({}, { sessionId: "other-vault", assistantTurnId: "other" })).rejects.toThrow("LEARN_RUN_ACTIVE");
     expect(mocks.runCyreneAgent).toHaveBeenCalledTimes(2);
     expect(bridge.__getSessionActiveRunForTest("other-vault")).toBeUndefined();
@@ -2074,17 +2077,30 @@ describe("agui-bridge background shell smoke (mock sessions, isolated SQLite)", 
     const original = await start();
     await expect.poll(() => bridge.__getSessionActiveRunForTest("original")).toBeUndefined();
     mocks.getSession.mockImplementation((id: string) => ({ id, mode, messages: [] }));
-    original.onShellJobComplete!(snapshot());
     const { getConversationTranscriptStore } = await import("./orchestrator/conversation-transcript-store");
-    await expect.poll(async () => (await getConversationTranscriptStore(mocks.userDataRoot).read("original")).entries.filter(entry => entry.kind === "background_event_pending").length).toBe(1);
-    // 等待超过重试间隔，确保没有继续读取会话或遗留待投递事件。
-    await new Promise(resolve => setTimeout(resolve, 100));
-    const reads = mocks.getSession.mock.calls.length;
-    await new Promise(resolve => setTimeout(resolve, 1200));
-    expect(mocks.getSession.mock.calls.length).toBe(reads);
-    expect(mocks.runCyreneAgent).toHaveBeenCalledTimes(1);
-    expect(await original.pollShellCompletions!()).toEqual([]);
-    expect((await getConversationTranscriptStore(mocks.userDataRoot).read("original")).entries[0].kind).toBe("background_event_pending");
+    const store = getConversationTranscriptStore(mocks.userDataRoot);
+    const retired = Promise.withResolvers<void>();
+    const append = store.append.bind(store);
+    const observe = vi.spyOn(store, "append").mockImplementation(async (...args) => {
+      const entry = await append(...args);
+      if (entry.kind === "background_event_retired") retired.resolve();
+      return entry;
+    });
+    try {
+      original.onShellJobComplete!(snapshot());
+      await retired.promise;
+      // 退役已写入，再经过工作线程屏障，让这次正常分发完成最后的会话检查。
+      await store.waitForIdle("original");
+      const reads = mocks.getSession.mock.calls.length;
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      expect(mocks.getSession.mock.calls.length).toBe(reads);
+      expect(mocks.runCyreneAgent).toHaveBeenCalledTimes(1);
+      expect(await original.pollShellCompletions!()).toEqual([]);
+      const events = (await store.readAuditEntries("original")).filter(entry => entry.kind.startsWith("background_event"));
+      expect(events.map(entry => entry.kind)).toEqual(["background_event_pending", "background_event_retired"]);
+    } finally {
+      observe.mockRestore();
+    }
   });
 
   it.each(["code", "work", "learn"])("keeps a %s completion durable without waking a rebound workspace", async mode => {

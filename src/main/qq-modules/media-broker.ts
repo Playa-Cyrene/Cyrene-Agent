@@ -40,6 +40,8 @@ export interface QqMediaTransferContext {
   maxFileBytes?: number;
   /** Host-owned authorization check; invoked after every asynchronous boundary. */
   assertAuthorized: () => void;
+  /** Internal inbound ownership tracking; only reported after a successful remote release. */
+  onReleased?: (mediaId: string) => void;
 }
 /** Construct only in trusted host composition. Module metadata never selects a path or URL. */
 export class QqMediaBroker {
@@ -155,7 +157,9 @@ export class QqMediaBroker {
     return () => { context.signal?.throwIfAborted(); context.assertAuthorized(); if (Date.now() - started >= QQ_MEDIA_LIMITS.transferTimeoutMs) throw new Error("QQ_MEDIA_TIMEOUT"); };
   }
   async release(context: QqMediaTransferContext, mediaId: string): Promise<void> {
-    try { await context.runtime.request("mediaRelease", { connectionEpoch: context.connectionEpoch, mediaId }); } catch { /* disconnect/expiry also revokes handles */ }
+    try { await context.runtime.request("mediaRelease", { connectionEpoch: context.connectionEpoch, mediaId }); }
+    catch { return; /* disconnect/expiry also revokes handles */ }
+    context.onReleased?.(mediaId);
   }
   upload(context: QqMediaTransferContext, operationId: string, conversation: QqConversation, part: Exclude<OutgoingPart, { kind: "text" | "card" | "sticker" }>): Promise<QqMedia> {
     return this.track(this.uploadInternal(context, operationId, conversation, part));
