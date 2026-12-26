@@ -4,6 +4,7 @@ import {
   normalizeReasoningPreference,
   resolveEffectiveReasoning,
   resolveReasoningCapability,
+  resolveReasoningModel,
   type ReasoningCapability,
   type ReasoningPreference,
 } from "./reasoning";
@@ -290,7 +291,7 @@ describe("MODEL_REASONING_RULES — 9 家全部存在性", () => {
     expect(cap.requestStyle).toBe("anthropic-adaptive");
   });
 
-  test.each(["MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview"])("minimax %s → toggle-effort + anthropic-adaptive + 强制思考（不可关闭）", (model) => {
+  test.each(["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview"])("minimax %s → toggle-effort + anthropic-adaptive + 强制思考（不可关闭）", (model) => {
     const cap = resolveReasoningCapability("minimax", model);
     expect(cap.control).toBe("toggle-effort");
     expect(cap.requestStyle).toBe("anthropic-adaptive");
@@ -561,6 +562,44 @@ describe("resolveEffectiveReasoning", () => {
     expect(resolveEffectiveReasoning({ mode: "off", proMode: true }, proCap))
       .toEqual({ mode: "off" });
   });
+
+  describe("lowEffortFallback：想少用推理的偏好不直接升到默认档", () => {
+    const lowFallbackCap: ReasoningCapability = {
+      control: "effort",
+      supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      defaultEffort: "medium",
+      requestStyle: "openai-effort",
+      supportsDisable: false,
+      supportsProMode: true,
+      lowEffortFallback: "low",
+    };
+
+    test.each([
+      [{ mode: "off" }, { mode: "on", effort: "low" }],
+      [{ mode: "off", proMode: true }, { mode: "on", effort: "low" }],
+      [{ mode: "on", effort: "minimal" }, { mode: "on", effort: "low" }],
+      [{ mode: "on", effort: "minimal", proMode: true }, { mode: "on", effort: "low", proMode: true }],
+      [{ mode: "auto" }, { mode: "on", effort: "medium" }],
+      [undefined, { mode: "on", effort: "medium" }],
+      [{ mode: "on", effort: "high" }, { mode: "on", effort: "high" }],
+    ] as const)("%j → %j", (preference, expected) => {
+      expect(resolveEffectiveReasoning(preference, lowFallbackCap)).toEqual(expected);
+    });
+
+    test("支持关闭的模型仍保持 off；支持 minimal 的模型仍保留 minimal", () => {
+      expect(resolveEffectiveReasoning({ mode: "off" }, { ...lowFallbackCap, supportsDisable: true }))
+        .toEqual({ mode: "off" });
+      expect(resolveEffectiveReasoning(
+        { mode: "on", effort: "minimal" },
+        { ...lowFallbackCap, supportedEfforts: ["minimal", "low", "medium"] },
+      )).toEqual({ mode: "on", effort: "minimal" });
+    });
+
+    test("回退档本身不受支持时忽略，回到默认档", () => {
+      expect(resolveEffectiveReasoning({ mode: "off" }, { ...lowFallbackCap, supportedEfforts: ["medium", "high"] }))
+        .toEqual({ mode: "on", effort: "medium" });
+    });
+  });
 });
 
 // ── E. 规则表数据完整性 ──────────────────────────────────────
@@ -695,5 +734,28 @@ describe("resolveReasoningCapability — 厂商/模型家族错配时按模型�
     expect(cap.requestStyle).toBe("thinking-type");
     expect(cap.supportedEfforts).toEqual(["low", "high", "max"]);
     expect(cap.supportsDisable).toBe(false);
+  });
+});
+
+
+describe("Gemini 2.5 Flash 官方转发", () => {
+  const base = "https://generativelanguage.googleapis.com/v1beta/openai";
+  const cutoff = Date.UTC(2026, 11, 1);
+  test("转发前保留旧型号能力，转发后只更改官方端点的推理能力解析", () => {
+    expect(resolveReasoningModel("gemini-2.5-flash", base, "openai", cutoff - 1)).toBe("gemini-2.5-flash");
+    const model = resolveReasoningModel("gemini-2.5-flash", base, "openai", cutoff);
+    expect(model).toBe("gemini-3.5-flash-lite");
+    expect(resolveEffectiveReasoning({ mode: "off" }, resolveReasoningCapability("gemini", model)))
+      .toEqual({ mode: "on", effort: "minimal" });
+    expect(resolveReasoningModel("gemini-2.5-flash", base + "/chat/completions", "openai", cutoff)).toBe(model);
+  });
+  test("中转站、不同协议、Flash-Lite 与 Pro 保留原来的型号解析", () => {
+    for (const endpoint of ["https://relay.example/v1", base + "/other", "https://generativelanguage.googleapis.com.example/v1beta/openai"]) {
+      expect(resolveReasoningModel("gemini-2.5-flash", endpoint, "openai", cutoff)).toBe("gemini-2.5-flash");
+    }
+    expect(resolveReasoningModel("gemini-2.5-flash", base, "responses", cutoff)).toBe("gemini-2.5-flash");
+    expect(resolveReasoningModel("gemini-2.5-flash-lite", base, "openai", cutoff)).toBe("gemini-2.5-flash-lite");
+    expect(resolveReasoningModel("gemini-2.5-pro", base, "openai", cutoff)).toBe("gemini-2.5-pro");
+    expect(resolveReasoningCapability("gemini", "gemini-2.5-flash-lite").supportsDisable).toBe(true);
   });
 });

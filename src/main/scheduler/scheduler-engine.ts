@@ -30,6 +30,7 @@ export class SchedulerEngine {
   private readonly now: () => Date;
   private readonly id: () => string;
   private unsubscribeStore?: () => void;
+  private pendingStartup?: Date;
 
   constructor(private readonly deps: SchedulerEngineDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -37,6 +38,7 @@ export class SchedulerEngine {
   }
 
   start(): void {
+    this.pendingStartup = isTermsExecutionAllowed() ? undefined : this.now();
     this.normalizeOverdueTasks();
     this.unsubscribeStore?.();
     this.unsubscribeStore = this.deps.store.onChange(() => this.scheduleNextTimer());
@@ -48,6 +50,7 @@ export class SchedulerEngine {
     this.timer = null;
     this.unsubscribeStore?.();
     this.unsubscribeStore = undefined;
+    this.pendingStartup = undefined;
   }
 
   /**
@@ -61,13 +64,12 @@ export class SchedulerEngine {
 
   async fireNow(taskId: string): Promise<{ ok: boolean; reason?: string }> {
     if (!isTermsExecutionAllowed()) return { ok: false, reason: "E_TERMS_CONSENT_REQUIRED" };
+    if (this.pendingStartup) this.normalizeOverdueTasks();
     const task = this.deps.store.getTasks().find(t => t.id === taskId);
     if (!task) return { ok: false, reason: "task not found" };
     if (!isTaskEnabled(task)) return { ok: false, reason: "task is disabled" };
     if (!this.canRun(task)) return { ok: false, reason: "plugin not running" };
-    if (this.runningTaskIds.has(task.id)) return { ok: false, reason: "task already running" };
-    await this.runOne(task, this.now(), true);
-    return { ok: true };
+    return this.runOne(task, this.now(), true);
   }
 
   private canRun(task: ScheduledTask): boolean {
@@ -83,7 +85,9 @@ export class SchedulerEngine {
 
   private normalizeOverdueTasks(): void {
     if (!isTermsExecutionAllowed()) return;
-    const now = this.now();
+    // 等待同意期间没有关机。只整理启动前错过的任务，保留恰在启动时和等待期间到期的任务。
+    const now = this.pendingStartup ? new Date(this.pendingStartup.getTime() - 1) : this.now();
+    this.pendingStartup = undefined;
     for (const task of this.deps.store.getTasks()) {
       if (!isTaskEnabled(task) || !task.nextFireAt) continue;
       if ((task.maxRuns !== undefined && (task.runCount ?? 0) >= task.maxRuns)
@@ -140,6 +144,7 @@ export class SchedulerEngine {
 
   private async fireDueTasks(): Promise<void> {
     if (!isTermsExecutionAllowed()) { this.scheduleNextTimer(); return; }
+    if (this.pendingStartup) this.normalizeOverdueTasks();
     const now = this.now();
     const due = this.deps.store.getTasks().filter(task => {
       if (!isTaskEnabled(task) || !task.nextFireAt) return false;
@@ -197,7 +202,7 @@ export class SchedulerEngine {
     this.scheduleNextTimer();
   }
 
-  private async runOne(task: ScheduledTask, scheduledFireAt: Date, manual: boolean): Promise<void> {
+  private async runOne(task: ScheduledTask, scheduledFireAt: Date, manual: boolean): Promise<{ ok: boolean; reason?: string }> {
     if (this.runningTaskIds.has(task.id)) {
       if (!manual) {
         this.deps.store.recordHistory({
@@ -210,11 +215,12 @@ export class SchedulerEngine {
           effectiveToolIds: [],
         });
       }
-      return;
+      return { ok: false, reason: "task already running" };
     }
     this.runningTaskIds.add(task.id);
     try {
-      await this.deps.runTask(task, scheduledFireAt, manual);
+      const result = await this.deps.runTask(task, scheduledFireAt, manual);
+      return result.ok ? { ok: true } : { ok: false, reason: result.error ?? "定时任务执行失败" };
     } finally {
       this.runningTaskIds.delete(task.id);
     }

@@ -5,6 +5,7 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ToolDefinition, toolRegistry, type ToolEffectKind } from "./tools/registry/tool-registry";
+import { ToolExecutionError } from "./tools/registry/tool-execution-error";
 
 const LOG_PREFIX = "[MCP Adapter]";
 
@@ -179,6 +180,9 @@ export async function connectMcpServer(config: McpServerConfig): Promise<string[
       name: "[" + config.name + "] " + mt.name,
       description: mt.description || mt.name,
       enabled: true,
+      // MCP 不经过 Shell 沙箱，第三方 annotations/效果 override 不能证明权限边界。
+      // 复用仅完全访问或逐次审批可用的高风险等级，避免缺省 safe 放行。
+      risk: "input-control",
       effectKind: resolvedEffectKind,
       inputSchema: {
         type: "object",
@@ -212,8 +216,20 @@ export async function connectMcpServer(config: McpServerConfig): Promise<string[
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           console.error(LOG_PREFIX, "工具调用失败 [" + toolId + "]:", msg);
-          if (msg.startsWith("E_MCP_TOOL_FAILED")) throw err;
-          throw new Error(`E_MCP_TOOL_FAILED: ${msg}`);
+          // 只读调用保留原错误路径，继续由 Harness 分类和重试，不能覆盖已有超时语义。
+          if (resolvedEffectKind === "read") {
+            if (msg.startsWith("E_MCP_TOOL_FAILED")) throw err;
+            throw new Error(`E_MCP_TOOL_FAILED: ${msg}`);
+          }
+          // 请求已进入第三方执行边界：响应错误不能证明副作用未发生。
+          // 只读以外保留 unknown，让 Harness 登记并阻止未核实的重复调用。
+          throw new ToolExecutionError(
+            "E_MCP_TOOL_FAILED",
+            msg.startsWith("E_MCP_TOOL_FAILED") ? msg : `E_MCP_TOOL_FAILED: ${msg}`,
+            "partial_failure",
+            false,
+            "unknown",
+          );
         }
       },
     };

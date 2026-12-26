@@ -198,6 +198,7 @@ export function App() {
   const [cacheTracks, setCacheTracks] = useState<Track[]>([]);
   const [activePlaylistId, setActivePlaylistId] = useState("");
   const playlistLoadSeq = useRef(0);
+  const playbackSeq = useRef(0);
   const [failedPlaylist, setFailedPlaylist] = useState<Playlist | null>(null);
   // 同步网易云歌单最新值给 onStateChanged 回调用，避免闭包陷阱导致重复拉取
   const neteasePlaylistsRef = useRef<Playlist[]>([]);
@@ -600,6 +601,7 @@ export function App() {
   // ── 播放指定歌曲（本地 queue 管理 + IPC 派发） ──────────────
   const playTrack = useCallback(
     (track: Track) => {
+      const request = ++playbackSeq.current;
       // 新的主动播放操作优先于此前失败的歌单加载；后台播放事件不清除此提示。
       setFailedPlaylist(null);
       endedRef.current = false;
@@ -632,8 +634,9 @@ export function App() {
         playbackMode: current.playbackMode,
         playlistId: activePlaylistIdRef.current,
       }).then((r) => {
-        if (!r.ok) throw new Error(r.errorCode ?? "E_PLAYBACK_FAILED");
+        if (!r.ok && r.errorCode !== "E_PLAYBACK_SUPERSEDED") throw new Error(r.errorCode ?? "E_PLAYBACK_FAILED");
       }).catch((err) => {
+        if (request !== playbackSeq.current) return;
         patch({ isLoading: false, error: "播放失败：" + (err instanceof Error ? err.message : String(err)) });
       });
 
@@ -759,6 +762,7 @@ export function App() {
           isPlaying = false;
           positionMs = 0;
           queueIndex = Math.min(queueIndex, queue.length - 1);
+          playbackSeq.current++;
           void api?.playbackStop();
         }
         setState((s) => ({ ...s, queue, queueIndex, currentTrack, isPlaying, positionMs }));

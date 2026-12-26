@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("electron", () => ({
   contextBridge: { exposeInMainWorld: (name: string, api: unknown) => state.exposed.set(name, api) },
-  ipcRenderer: { invoke: state.invoke, on: state.on, off: state.off }, webUtils: {},
+  ipcRenderer: { invoke: state.invoke, on: state.on, off: state.off, removeListener: vi.fn(), listenerCount: vi.fn() }, webUtils: {},
 }));
 let api: TermsApi;
 beforeEach(async () => {
@@ -21,7 +21,7 @@ it("passes the exact displayed consent tuple through the dedicated IPC", async (
   const response = { ok: true };
   state.invoke.mockResolvedValue(response);
   expect(await api.get()).toBe(response);
-  expect(state.invoke).toHaveBeenLastCalledWith(IPC.TERMS_GET);
+  expect(state.invoke).toHaveBeenCalledExactlyOnceWith(IPC.TERMS_GET);
   expect(await api.accept(request)).toBe(response);
   expect(state.invoke).toHaveBeenLastCalledWith(IPC.TERMS_ACCEPT, request);
 });

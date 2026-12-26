@@ -2,10 +2,15 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { describe, expect, it, vi } from "vitest";
-import { SchedulerEngine } from "./scheduler-engine";
+import { IPC } from "../../shared/ipc-channels";
+import type { IpcScope } from "../application/ipc-scope";
+import { registerSchedulerIpc } from "./scheduler-ipc";
+import { SchedulerEngine, type SchedulerEngineDeps } from "./scheduler-engine";
 import { computeExecutionSpecFingerprint, taskExecutionSpec } from "./execution-spec";
 import { createSchedulerStore } from "./scheduler-store";
 import type { ScheduledTask, ScheduledTaskHistoryEntry, ScheduledRunResult } from "./types";
+
+vi.mock("electron", () => ({}));
 
 function tmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-engine-"));
@@ -81,6 +86,23 @@ describe("SchedulerEngine", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("returns a manual task failure and releases the task for a later retry", async () => {
+    const runTask = vi.fn<SchedulerEngineDeps["runTask"]>()
+      .mockResolvedValueOnce({ ok: false, error: "创建会话失败", historyId: "h1", effectiveToolIds: [] })
+      .mockResolvedValueOnce({ ok: true, historyId: "h2", effectiveToolIds: [] });
+    const store = {
+      ...makeStore([dailyTask()]), addTask: vi.fn(), deleteTask: vi.fn(),
+      toggleTask: vi.fn(), getHistory: vi.fn(),
+    };
+    const engine = new SchedulerEngine({ store, runTask });
+    const handle = vi.fn<IpcScope["handle"]>();
+    registerSchedulerIpc(store, engine, () => [], { handle, on: vi.fn(), dispose: vi.fn(), removeHandler: vi.fn() });
+    const [, fireNow] = handle.mock.calls.find(([channel]) => channel === IPC.SCHEDULER_FIRE_NOW)!;
+
+    expect(await fireNow(null, "task-1")).toEqual({ ok: false, reason: "创建会话失败", error: "创建会话失败" });
+    expect(await fireNow(null, "task-1")).toEqual({ ok: true, value: true });
   });
 
   it("returns a clear fireNow error when the task is already running", async () => {
@@ -385,5 +407,32 @@ it("does not replay an already admitted once run if consent changes during its p
     await vi.advanceTimersByTimeAsync(3000);
     expect(runTask).toHaveBeenCalledTimes(1);
     expect(store.getTasks()[0].enabled).toBe(false);
+  } finally { engine.stop(); restore(); vi.useRealTimers(); }
+});
+
+it("normalizes only pre-launch misses when consent is accepted after startup", async () => {
+  const { configureTermsExecutionGate } = await import("../terms/terms-runtime");
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-06-22T08:00:00.000Z"));
+  let accepted = false;
+  const restore = configureTermsExecutionGate(() => accepted);
+  const once = (id: string, runAt: string, endAt?: string) =>
+    dailyTask({ id, schedule: { kind: "once", runAt }, nextFireAt: runAt, endAt });
+  const store = makeStore([
+    once("expired", "2026-06-19T08:00:00Z", "2026-06-20T08:00:00Z"),
+    once("missed", "2026-06-22T07:59:59Z"),
+    once("waiting", "2026-06-22T08:00:01Z"),
+  ]);
+  const runTask = vi.fn(async (_task: ScheduledTask) => ({}) as ScheduledRunResult);
+  const engine = new SchedulerEngine({ store, runTask });
+  try {
+    engine.start();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(store.updateTask).not.toHaveBeenCalled();
+    accepted = true;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(runTask.mock.calls.map(([task]) => task.id)).toEqual(["waiting"]);
+    expect(store.history).toContainEqual(expect.objectContaining({ taskId: "missed", status: "skipped" }));
+    expect(store.getTasks().every(task => !task.enabled)).toBe(true);
   } finally { engine.stop(); restore(); vi.useRealTimers(); }
 });

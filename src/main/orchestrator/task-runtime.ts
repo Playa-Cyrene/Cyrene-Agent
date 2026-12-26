@@ -7,7 +7,7 @@ import type { HarnessInput, HarnessResult } from "./harness/types";
 import { getHarnessRunStore } from "./harness/run-store";
 import { getConversationTranscriptStore } from "./conversation-transcript-store";
 import { createTranscriptSink } from "./transcript-sink";
-import { projectTaskTodoItems, projectTaskTranscriptMessages } from "./task-transcript-projection";
+import { buildFullModelContext } from "./conversation-transcript-projection";
 import { resolveEffectKind, type ToolDefinition } from "./tools/registry/tool-registry";
 import type { VendorConfig, ChatMessage } from "./vendors/types";
 import type { ToolContext } from "./tools/registry/tool-context";
@@ -77,6 +77,7 @@ export interface TaskRuntimeParentContext {
   systemPrompt: string;
   vendorConfig: VendorConfig;
   tools: ToolDefinition[];
+  channelRun?: true;
   capabilities?: RunCapabilities;
   resolvedWorkspaceRoot?: string;
   signal?: AbortSignal;
@@ -195,12 +196,11 @@ export function createTaskExecutor(input: {
         runs: getHarnessRunStore(input.parent.transcriptRoot),
       }
     : undefined;
-  let transcriptHistory: ReturnType<typeof projectTaskTranscriptMessages> | undefined;
-  let transcriptTodoItems: ReturnType<typeof projectTaskTodoItems> | undefined;
   return async (request) => {
+    let transcriptContext: ReturnType<typeof buildFullModelContext> | undefined;
     const profile = getTaskAgentProfile(request.subagentType);
     const lease = characterPool.acquire(input.parent.parentConversationId, request.companionId);
-    let session: TaskSession;
+    let session: TaskSession | undefined;
     try {
       const previous = request.taskId
         ? null
@@ -240,11 +240,36 @@ export function createTaskExecutor(input: {
         // 对话历史以 transcript 为唯一来源：checkpoint 全量快照退役后，
         // resume 的 harness 输入靠重投影（含当前 prompt，它刚追加为最后一个 user 条目）。
         const snapshot = await transcript.store.read(session.id);
-        transcriptHistory = projectTaskTranscriptMessages(snapshot.entries);
-        transcriptTodoItems = projectTaskTodoItems(snapshot.entries);
+        transcriptContext = buildFullModelContext(snapshot.entries, transcript.runs);
       }
     } catch (error) {
-      lease.release();
+      // create/resume 已提交 running，但首条 prompt 或恢复读取仍可能失败。
+      // 此时尚未启动 harness，也要结束本轮元数据，否则同进程重试会一直被 running 拦住。
+      // session 只在本次成功取得所有权后赋值，不能终止 resume 守卫拒绝的其他活动任务。
+      try {
+        if (session) {
+          const cancelled = input.parent.signal?.aborted;
+          try {
+            await transcript?.runs.markTerminal(session.childRunId, cancelled ? "cancelled" : "failed");
+          } catch (terminalError) {
+            // runs.create 自身失败时可能尚无 run 行；其余落库错误保留诊断。
+            if (!(terminalError instanceof Error && terminalError.message === "HARNESS_RUN_NOT_FOUND")) {
+              console.error("[TaskRuntime] preparation run terminal 记录失败:", terminalError);
+            }
+          }
+          try {
+            await input.store.checkpoint(session.id, {
+              status: cancelled ? "cancelled" : "failed",
+              error: { code: cancelled ? "TASK_CANCELLED" : "TASK_RUNTIME_ERROR", message: error instanceof Error ? error.message : String(error) },
+              completedAt: Date.now(),
+            });
+          } catch (checkpointError) {
+            console.error("[TaskRuntime] preparation checkpoint 失败:", checkpointError);
+          }
+        }
+      } finally {
+        lease.release();
+      }
       throw error;
     }
 
@@ -266,6 +291,7 @@ export function createTaskExecutor(input: {
       allowedSkillIds: new Set(taskSkills.map((skill) => skill.id)),
       permissionMode: input.parent.permissionMode,
       allowUserInteraction: false,
+      channelRun: input.parent.channelRun,
       readOnly: accessMode === "read_only",
     };
 
@@ -323,7 +349,7 @@ export function createTaskExecutor(input: {
         assistantTurnId: `${session.childRunId}:assistant`,
         systemPrompt: promptLayers.stablePrefix,
         promptLayers,
-        messages: (transcriptHistory ?? session.messages) as ChatMessage[],
+        messages: (transcriptContext?.messages ?? session.messages) as ChatMessage[],
         tools: taskTools,
         vendorConfig: taskModel.vendorConfig,
         config: {
@@ -332,8 +358,8 @@ export function createTaskExecutor(input: {
           ...(taskModel.contextWindowTokens ? { contextWindowTokens: taskModel.contextWindowTokens } : {}),
         },
         initialState: {
-          todoItems: transcriptTodoItems ?? session.todoItems,
-          uncertainEffects: [],
+          todoItems: transcriptContext ? (transcriptContext.todoItems ?? []) : session.todoItems,
+          uncertainEffects: transcriptContext?.uncertainEffects ?? [],
         },
         ...(transcriptSink ? { transcriptSink } : {}),
         signal: input.parent.signal,

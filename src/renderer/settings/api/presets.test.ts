@@ -1,7 +1,30 @@
 import { describe, expect, it } from "vitest";
+import { PROVIDER_CAPABILITIES } from "../../../main/orchestrator/vendors/capabilities";
 import { MODEL_PRESETS, presetTransportUrl } from "./presets";
 
 describe("provider preset transport endpoints", () => {
+  it("uses Sonnet 5.5 for both Claude runtime fallback and new-profile default", () => {
+    const claude = MODEL_PRESETS.find((preset) => preset.providerId === "claude")!;
+    const runtime = PROVIDER_CAPABILITIES.find((capability) => capability.id === "claude")!;
+    expect(runtime.defaultModel).toBe("claude-sonnet-5-5");
+    expect(claude.mainModels[0]).toBe(runtime.defaultModel);
+    expect(claude.mainModels).toContain("claude-sonnet-4-6");
+    expect(claude.mainModels).toEqual(expect.arrayContaining(["claude-opus-5-6", "claude-sonnet-5-6"]));
+    expect(claude.mainModels).toContain("claude-fable-5-2");
+  });
+
+  it("keeps free-tier Hydrogen as the Gemini new-profile default and lists paid-only Neon", () => {
+    // 新建档案默认取 mainModels[0]；Neon 仅付费层可用，免费层 key 的新档案不能默认落到它。
+    const gemini = MODEL_PRESETS.find((preset) => preset.providerId === "gemini")!;
+    expect(gemini.mainModels[0]).toBe("gemini-4-hydrogen");
+    expect(gemini.mainModels).toContain("gemini-helium");
+    expect(gemini.mainModels).toContain("gemini-4-neon");
+    expect(gemini.mainModels).toContain("gemini-4-carbon");
+    expect(gemini.mainModels).not.toContain("gemini-4-argon");
+    expect(gemini.mainModels).toContain("gemini-3.5-flash-lite");
+    expect(gemini.mainModels).not.toContain("gemini-2.5-flash-lite");
+  });
+
   it("keeps provider display order and custom entries independent of new candidates", () => {
     expect(MODEL_PRESETS.map(({ providerId }) => providerId)).toEqual([
       "minimax", "deepseek", "doubao", "glm", "kimi", "qwen", "chatgpt", "claude", "mimo", "grok", "gemini", "custom-cloud", "custom-local",

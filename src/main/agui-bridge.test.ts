@@ -136,14 +136,20 @@ vi.mock("./permission", () => ({
   checkPermission: vi.fn(),
 }));
 
-beforeEach(() => { mocks.userDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-bridge-db-")); });
-afterEach(async () => { await closeConversationDatabases(); });
+let fixtureRoot: string;
+beforeEach(() => {
+  fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-bridge-db-"));
+  mocks.userDataRoot = fixtureRoot;
+});
+afterEach(async () => {
+  await closeConversationDatabases();
+  fs.rmSync(fixtureRoot, { recursive: true, force: true });
+});
 
 describe("agui-bridge sticker event ordering", () => {
   // 每个测试前重置可定制的终态行为字段，
   // 避免上一个测试的副作用泄漏到下一个测试。
   beforeEach(() => {
-    mocks.userDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-bridge-db-"));
     mocks.runFinishedResult = undefined;
     mocks.emitDuplicateRunFinished = false;
     mocks.errorAfterRunFinished = null;
@@ -1663,6 +1669,72 @@ describe("agui-bridge background shell smoke (mock sessions, isolated SQLite)", 
   });
   const snapshot = (jobId = "job-smoke") => ({ jobId, pid: null, status: "exited" as const, exitCode: 7,
     reason: null, totalBytes: 4, logFile: "fixture.log", command: "fixture", shell: "cmd", startedAt: "2026-01-01", durationMs: 10, tail: "done" });
+  it.each(["shell-read", "run-create", "build", "build-cleanup-fails"])("settles preparation cancellation at %s before returning", async phase => {
+    const { EventEmitter } = await import("node:events");
+    const { ConversationDatabaseClient } = await import("./storage/conversation-database-client");
+    const { ConversationTranscriptStore } = await import("./orchestrator/conversation-transcript-store");
+    const { ShellCompletionDispatcher } = await import("./orchestrator/shell-completion-dispatcher");
+    const { createPendingTurnLifecycle } = await import("./plugin-host/pending-turn-lifecycle");
+    let release!: () => void;
+    let markEntered!: () => void;
+    const phaseEntered = new Promise<void>(resolve => { markEntered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const pause = async () => { markEntered(); await gate; };
+    const publisher = { publishTurnStarted: vi.fn(), publishTurnFinished: vi.fn() };
+    const turns = createPendingTurnLifecycle({ publisher: publisher as never });
+    const resume = vi.spyOn(ShellCompletionDispatcher.prototype, "resume");
+    const originalCall = ConversationDatabaseClient.prototype.call;
+    const database = vi.spyOn(ConversationDatabaseClient.prototype, "call").mockImplementation(async function (method, ...args) {
+      const result = await originalCall.call(this, method, ...args);
+      if (phase === "run-create" && method === "runs.create") await pause();
+      return result;
+    });
+    const originalRead = ConversationTranscriptStore.prototype.readShellCompletionEntries;
+    const read = vi.spyOn(ConversationTranscriptStore.prototype, "readShellCompletionEntries").mockImplementation(async function (...args) {
+      const result = await originalRead.apply(this, args);
+      if (phase === "shell-read") await pause();
+      return result;
+    });
+    const mode = phase === "run-create" ? "chat" : "work";
+    mocks.getSession.mockReturnValue({ id: "cancel-preparation", mode, messages: [], workspaceBinding: { workspaceRoot: mocks.userDataRoot, displayName: "test", boundAt: 1 } });
+    bridge.registerAgUiIpc(async () => {
+      if (phase.startsWith("build")) await pause();
+      return { options: { settings: { provider: "test", baseUrl: "", model: "fake", apiKey: "", contextWindowTokens: 256000 }, messages: [], timeoutMs: 1000, toolSystemContent: "", soulSystemBaseContent: "" }, latestUserText: "test" };
+    }, async () => {}, () => null, undefined, undefined, turns);
+    const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false, send: vi.fn() });
+    const call = mocks.handlers.get(IPC.AGUI_RUN)!({ sender }, { sessionId: "cancel-preparation", assistantTurnId: "answer", userTurnId: "user", currentUser: { turnId: "user", text: "test", visibleContent: "test" } }) as Promise<unknown>;
+    try {
+      await Promise.race([
+        phaseEntered,
+        call.then(() => { throw new Error(`Run finished before entering preparation phase: ${phase}`); }),
+      ]);
+      const runId = bridge.__getSessionActiveRunForTest("cancel-preparation")!;
+      let acceptedAdjustment = phase.startsWith("build");
+      mocks.resetPendingAdjustByRun.mockImplementation(async () => {
+        expect(bridge.__getSessionActiveRunForTest("cancel-preparation")).toBeDefined();
+        if (phase === "build-cleanup-fails") throw new Error("ADJUST_PERSIST_FAILED");
+        acceptedAdjustment = false;
+        return { ok: true, reset: 1 };
+      });
+      await mocks.handlers.get(IPC.AGUI_CANCEL)!({}, { sessionId: "cancel-preparation", assistantTurnId: "answer" });
+      resume.mockClear();
+      const result = phase === "build-cleanup-fails"
+        ? expect(call).rejects.toThrow("ADJUST_PERSIST_FAILED")
+        : expect(call).resolves.toMatchObject({ status: "cancelled" });
+      release();
+      await result;
+      expect(resume).not.toHaveBeenCalled();
+      expect(mocks.resetPendingAdjustByRun).toHaveBeenCalledWith("cancel-preparation", runId);
+      if (phase !== "build-cleanup-fails") expect(acceptedAdjustment).toBe(false);
+      expect(mocks.runCyreneAgent).not.toHaveBeenCalled();
+      expect(publisher.publishTurnStarted).not.toHaveBeenCalled();
+      expect(turns.pendingCount()).toBe(0);
+      expect(sender.listenerCount("destroyed")).toBe(0);
+      expect(sender.listenerCount("did-start-navigation")).toBe(0);
+      expect(bridge.__getSessionActiveRunForTest("cancel-preparation")).toBeUndefined();
+    } finally { release(); await call.catch(() => {}); resume.mockRestore(); database.mockRestore(); read.mockRestore(); }
+  });
+
   async function start() {
     await mocks.handlers.get(IPC.AGUI_RUN)!({ sender: { isDestroyed: () => false, send: vi.fn() } },
       { sessionId: "original", assistantTurnId: "initial" });
@@ -1711,8 +1783,11 @@ describe("agui-bridge background shell smoke (mock sessions, isolated SQLite)", 
     const original = await start();
     await expect.poll(() => bridge.__getSessionActiveRunForTest("original")).toBeUndefined();
     mocks.skipDefaultRunFinished = true; mocks.neverComplete = true; mocks.completeOnAbort = true;
+    const continuationStarted = Promise.withResolvers<typeof original>();
+    mocks.runCyreneAgent.mockImplementationOnce(continuationStarted.resolve);
     original.onShellJobComplete!(snapshot("learn-active"));
-    await expect.poll(() => mocks.runCyreneAgent.mock.calls.length).toBe(2);
+    const continuation = await continuationStarted.promise;
+    expect(JSON.stringify(continuation.messages)).toContain("learn-active");
     await expect(mocks.handlers.get(IPC.AGUI_RUN)!({}, { sessionId: "other-vault", assistantTurnId: "other" })).rejects.toThrow("LEARN_RUN_ACTIVE");
     expect(mocks.runCyreneAgent).toHaveBeenCalledTimes(2);
     expect(bridge.__getSessionActiveRunForTest("other-vault")).toBeUndefined();
@@ -2018,17 +2093,30 @@ describe("agui-bridge background shell smoke (mock sessions, isolated SQLite)", 
     const original = await start();
     await expect.poll(() => bridge.__getSessionActiveRunForTest("original")).toBeUndefined();
     mocks.getSession.mockImplementation((id: string) => ({ id, mode, messages: [] }));
-    original.onShellJobComplete!(snapshot());
     const { getConversationTranscriptStore } = await import("./orchestrator/conversation-transcript-store");
-    await expect.poll(async () => (await getConversationTranscriptStore(mocks.userDataRoot).read("original")).entries.filter(entry => entry.kind === "background_event_pending").length).toBe(1);
-    // 等待超过重试间隔，确保没有继续读取会话或遗留待投递事件。
-    await new Promise(resolve => setTimeout(resolve, 100));
-    const reads = mocks.getSession.mock.calls.length;
-    await new Promise(resolve => setTimeout(resolve, 1200));
-    expect(mocks.getSession.mock.calls.length).toBe(reads);
-    expect(mocks.runCyreneAgent).toHaveBeenCalledTimes(1);
-    expect(await original.pollShellCompletions!()).toEqual([]);
-    expect((await getConversationTranscriptStore(mocks.userDataRoot).read("original")).entries[0].kind).toBe("background_event_pending");
+    const store = getConversationTranscriptStore(mocks.userDataRoot);
+    const retired = Promise.withResolvers<void>();
+    const append = store.append.bind(store);
+    const observe = vi.spyOn(store, "append").mockImplementation(async (...args) => {
+      const entry = await append(...args);
+      if (entry.kind === "background_event_retired") retired.resolve();
+      return entry;
+    });
+    try {
+      original.onShellJobComplete!(snapshot());
+      await retired.promise;
+      // 退役已写入，再经过工作线程屏障，让这次正常分发完成最后的会话检查。
+      await store.waitForIdle("original");
+      const reads = mocks.getSession.mock.calls.length;
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      expect(mocks.getSession.mock.calls.length).toBe(reads);
+      expect(mocks.runCyreneAgent).toHaveBeenCalledTimes(1);
+      expect(await original.pollShellCompletions!()).toEqual([]);
+      const events = (await store.readAuditEntries("original")).filter(entry => entry.kind.startsWith("background_event"));
+      expect(events.map(entry => entry.kind)).toEqual(["background_event_pending", "background_event_retired"]);
+    } finally {
+      observe.mockRestore();
+    }
   });
 
   it.each(["code", "work", "learn"])("keeps a %s completion durable without waking a rebound workspace", async mode => {
@@ -2390,7 +2478,10 @@ describe("agui-bridge background shell smoke (mock sessions, isolated SQLite)", 
     const { EventEmitter } = await import("node:events");
     const { PassThrough } = await import("node:stream");
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
-    const spawn = vi.fn(() => child);
+    const spawn = vi.fn(() => {
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    });
     vi.doMock("child_process", () => ({ spawn }));
     const manager = await import("./orchestrator/tools/builtin-tools/shell-job-manager");
     try {
@@ -2409,10 +2500,10 @@ describe("agui-bridge background shell smoke (mock sessions, isolated SQLite)", 
     } finally { await manager.disposeAllShellJobs(); }
   });
 
-  it("cancellation, deleted conversations and shutdown cannot restart the agent", async () => {
+  it.each([false, true])("cancellation (targeted=%s), deletion and shutdown cannot restart the agent", async (targeted) => {
     mocks.skipDefaultRunFinished = true; mocks.neverComplete = true; mocks.completeOnAbort = true;
     const original = await start();
-    mocks.handlers.get(IPC.AGUI_CANCEL)!({}, original.runId);
+    await mocks.handlers.get(IPC.AGUI_CANCEL)!({}, targeted ? { sessionId: "original", assistantTurnId: "initial" } : original.runId);
     await expect.poll(() => bridge.__getSessionActiveRunForTest("original")).toBeUndefined();
     original.onShellJobComplete!(snapshot());
     const { getConversationTranscriptStore } = await import("./orchestrator/conversation-transcript-store");

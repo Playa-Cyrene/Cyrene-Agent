@@ -307,24 +307,14 @@ export class ConversationJournalService {
     before: number | null,
     limit: number,
   ): Promise<ProjectionPage> {
-    const projection = await this.readProjection(conversationId);
-    const end = Math.max(0, Math.min(before ?? projection.messages.length, projection.messages.length));
-    const safeLimit = Math.max(1, Math.min(Math.floor(limit) || 1, 200));
-    const start = Math.max(0, end - safeLimit);
-    const hasMore = start > 0;
-    return {
-      messages: projection.messages.slice(start, end),
-      messageCount: projection.messages.length,
-      hasMore,
-      nextBefore: hasMore ? start : null,
-    };
+    return this.store.readProjectionPage(conversationId, before, limit);
   }
 
-  async buildModelContext(conversationId: string): Promise<MaterializedTranscript> {
+  async buildModelContext(conversationId: string, channelRun = false): Promise<MaterializedTranscript> {
     await this.runReader.refresh?.();
     await this.store.waitForIdle(conversationId);
-    const snapshot = await this.store.read(conversationId);
-    return buildModelContextFromCompactedView(snapshot.entries, this.runReader);
+    const snapshot = await this.store.read(conversationId, channelRun);
+    return buildModelContextFromCompactedView(snapshot.entries, this.runReader, channelRun);
   }
 
   /**

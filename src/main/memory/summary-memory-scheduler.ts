@@ -124,7 +124,7 @@ export class SummaryMemoryScheduler {
         .catch(() => path.resolve(paths.workspacePath!))
       : `session:${conversationId}`;
     await this.enqueue(this.workspaceQueues, workspaceKey, async () => {
-      if (!this.isCurrent(conversationId, generation)) return;
+      if (!(await this.isCurrent(conversationId, generation))) return;
       const sessionFile = await readSummaryFile(paths.sessionPath, 800, workspaceRoot);
       const workspaceFile = paths.workspacePath
         ? await readSummaryFile(paths.workspacePath, 1200, workspaceRoot)
@@ -172,7 +172,7 @@ export class SummaryMemoryScheduler {
     expectedSessionPath: string,
     expectedWorkspacePath?: string,
   ): Promise<boolean> {
-    if (!this.isCurrent(conversationId, generation)) return false;
+    if (!(await this.isCurrent(conversationId, generation))) return false;
     const session = (await this.options.sessions.getSessionRecord(conversationId));
     if (!session) return false;
     try {
@@ -191,11 +191,12 @@ export class SummaryMemoryScheduler {
   private enqueue<T>(queues: QueueMap, key: string, operation: () => Promise<T>): Promise<T> {
     const previous = queues.get(key) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(operation);
+    // 队列与调用方共用清理后的 Promise，避免 finally 派生的拒绝无人观察。
     const settled = next.finally(() => {
       if (queues.get(key) === settled) queues.delete(key);
     });
     queues.set(key, settled);
-    return next;
+    return settled;
   }
 
   private reportError(conversationId: string, error: unknown): void {
