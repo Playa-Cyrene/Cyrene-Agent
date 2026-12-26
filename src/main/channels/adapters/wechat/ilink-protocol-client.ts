@@ -345,10 +345,10 @@ export interface QrStatusResp {
 }
 
 /** 拿登录二维码 */
-export async function fetchQrCode(): Promise<QrCodeResp> {
+export async function fetchQrCode(signal?: AbortSignal): Promise<QrCodeResp> {
   const uin = randomWechatUin();
   const url = `${BASE_URL}/ilink/bot/get_bot_qrcode?bot_type=3`;
-  const res = await fetch(url, { headers: { "X-WECHAT-UIN": uin } });
+  const res = await fetch(url, { headers: { "X-WECHAT-UIN": uin }, signal });
   const text = await res.text();
   if (!res.ok) throw new Error(`qrcode fetch failed: ${res.status} ${text.slice(0, 200)}`);
   return JSON.parse(text) as QrCodeResp;

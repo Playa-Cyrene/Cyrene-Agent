@@ -20,7 +20,7 @@ const TYPE_LABEL: Record<LearnExamQuestionView["type"], string> = {
 
 function isAnswered(answer?: LearnExamAnswerValue): boolean {
   if (!answer) return false;
-  if (Array.isArray(answer.value)) return answer.value.some((value) => value.trim().length > 0);
+  if (Array.isArray(answer.value)) return answer.value.some((value) => typeof value === "string" && value.trim().length > 0);
   if (typeof answer.value === "string") return answer.value.trim().length > 0;
   return true;
 }
@@ -74,6 +74,14 @@ function ExamRichText({ text, className }: { text: string; className?: string })
   >{text}</Streamdown>;
 }
 
+interface PendingAnswer {
+  answer: LearnExamAnswerValue | null;
+  timer?: ReturnType<typeof setTimeout>;
+  previousSave?: Promise<void>;
+  saving?: Promise<void>;
+  failed?: boolean;
+}
+
 export function LearnExamPanel({
   exam,
   onAnswerChange,
@@ -84,7 +92,7 @@ export function LearnExamPanel({
   exam: LearnExamView;
   onAnswerChange: (questionId: string, answer: LearnExamAnswerValue | null) => boolean | Promise<boolean>;
   onNavigationChange: (activeQuestionId: string, flaggedQuestionIds: string[]) => void;
-  onSubmit: () => void;
+  onSubmit: () => void | Promise<void>;
   onRetry: () => void;
 }) {
   const [answers, setAnswers] = useState(exam.answers);
@@ -92,6 +100,8 @@ export function LearnExamPanel({
   const [flagged, setFlagged] = useState(exam.flaggedQuestionIds);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitting = useRef(false);
   const [saveError, setSaveError] = useState("");
   const [isDark, setIsDark] = useState(() => {
     const savedTheme = localStorage.getItem("learn-exam-preview-theme");
@@ -99,12 +109,21 @@ export function LearnExamPanel({
     document.documentElement.dataset.uiTheme = theme;
     return theme === "charcoal-pink";
   });
-  const answerTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const pendingAnswers = useRef(new Map<string, LearnExamAnswerValue | null>());
+  const pendingAnswers = useRef(new Map<string, PendingAnswer>());
   const onAnswerChangeRef = useRef(onAnswerChange);
   useEffect(() => { onAnswerChangeRef.current = onAnswerChange; }, [onAnswerChange]);
 
-  useEffect(() => setAnswers(exam.answers), [exam.examId, exam.updatedAt, exam.answers]);
+  useEffect(() => {
+    // 切题和保存都会返回整份试卷，保留比快照更新的本地编辑（包括清空答案）。
+    const next = { ...exam.answers };
+    if (exam.status === "draft") {
+      for (const [id, { answer }] of pendingAnswers.current) {
+        if (answer === null) delete next[id];
+        else next[id] = answer;
+      }
+    }
+    setAnswers(next);
+  }, [exam.examId, exam.updatedAt, exam.answers, exam.status]);
   useEffect(() => {
     setActiveId(exam.activeQuestionId || exam.questions[0]?.id || "");
     setFlagged(exam.flaggedQuestionIds);
@@ -133,26 +152,36 @@ export function LearnExamPanel({
     localStorage.setItem("learn-exam-preview-theme", theme);
   }
 
-  async function flushAnswer(questionId: string): Promise<boolean> {
-    const timer = answerTimers.current.get(questionId);
-    if (timer) clearTimeout(timer);
-    answerTimers.current.delete(questionId);
-    if (!pendingAnswers.current.has(questionId)) return true;
-    const answer = pendingAnswers.current.get(questionId) ?? null;
-    pendingAnswers.current.delete(questionId);
-    const saved = await onAnswerChangeRef.current(questionId, answer);
-    if (!saved) setSaveError("答案保存失败，请检查连接后重试。");
-    return saved;
+  function updateSaveError() {
+    const failed = [...pendingAnswers.current.values()].some((pending) => pending.failed);
+    setSaveError(failed ? "答案保存失败，请检查连接后重试。" : "");
+  }
+
+  function flushAnswer(questionId: string, pending: PendingAnswer): Promise<void> {
+    clearTimeout(pending.timer);
+    pending.timer = undefined;
+    if (pending.saving) return pending.saving;
+
+    // 同题串行写入。每次编辑都有独立的 pending，旧请求不能清除新答案或报告过期错误。
+    pending.saving = (pending.previousSave ?? Promise.resolve())
+      .then(() => pendingAnswers.current.get(questionId) === pending && onAnswerChangeRef.current(questionId, pending.answer))
+      .catch(() => false)
+      .then((saved) => {
+        if (pendingAnswers.current.get(questionId) !== pending) return;
+        if (saved) pendingAnswers.current.delete(questionId);
+        else {
+          pending.failed = true;
+          pending.saving = undefined;
+        }
+        updateSaveError();
+      });
+    return pending.saving;
   }
 
   useEffect(() => () => {
-    for (const timer of answerTimers.current.values()) clearTimeout(timer);
-    for (const questionId of pendingAnswers.current.keys()) {
-      const answer = pendingAnswers.current.get(questionId) ?? null;
-      void onAnswerChangeRef.current(questionId, answer);
+    for (const [id, pending] of pendingAnswers.current) {
+      if (pending.timer) void flushAnswer(id, pending);
     }
-    answerTimers.current.clear();
-    pendingAnswers.current.clear();
   }, []);
 
   function saveAnswer(questionId: string, answer: LearnExamAnswerValue | null) {
@@ -162,16 +191,27 @@ export function LearnExamPanel({
       else next[questionId] = answer;
       return next;
     });
-    setSaveError("");
-    pendingAnswers.current.set(questionId, answer);
-    const previousTimer = answerTimers.current.get(questionId);
-    if (previousTimer) clearTimeout(previousTimer);
-    answerTimers.current.set(questionId, setTimeout(() => { void flushAnswer(questionId); }, 450));
+    const previous = pendingAnswers.current.get(questionId);
+    clearTimeout(previous?.timer);
+    const pending: PendingAnswer = { answer, previousSave: previous?.saving ?? previous?.previousSave };
+    pending.timer = setTimeout(() => { void flushAnswer(questionId, pending); }, 450);
+    pendingAnswers.current.set(questionId, pending);
+    updateSaveError();
   }
 
-  async function flushPendingAnswers(): Promise<boolean> {
-    const results = await Promise.all([...pendingAnswers.current.keys()].map((questionId) => flushAnswer(questionId)));
-    return results.every(Boolean);
+  async function confirmSubmit() {
+    if (submitting.current || isLocked) return;
+    submitting.current = true;
+    setIsSubmitting(true);
+    try {
+      await Promise.all(Array.from(pendingAnswers.current, ([id, pending]) => flushAnswer(id, pending)));
+      if (pendingAnswers.current.size > 0) return;
+      setSubmitDialogOpen(false);
+      await onSubmit();
+    } finally {
+      submitting.current = false;
+      setIsSubmitting(false);
+    }
   }
 
   function navigate(id: string) {
@@ -237,12 +277,12 @@ export function LearnExamPanel({
             </div>
             <div className="learn-exam-panel__question-meta"><span>{TYPE_LABEL[question.type]}</span><b>{question.points} 分</b><i>·</i><span>第 {activeIndex + 1} 题 / 共 {exam.questions.length} 题</span></div>
             <div className="learn-exam-panel__prompt" role="heading" aria-level={2}><ExamRichText text={question.prompt} /></div>
-            <QuestionAnswer question={question} answer={answers[question.id]} disabled={isLocked} onChange={(answer) => saveAnswer(question.id, answer)} />
+            <QuestionAnswer question={question} answer={answers[question.id]} disabled={isLocked || isSubmitting} onChange={(answer) => saveAnswer(question.id, answer)} />
             <p className="learn-exam-panel__hint"><Circle size={14} />{question.type === "multiple_choice" ? "本题为多选题，请选择所有你认为正确的选项。" : question.type === "essay" ? "尽量写出完整思路，提交后 Cyrene 会结合评分标准批改。" : "可以通过左侧导航随时切换题目，已经填写的答案会保留。"}</p>
             {exam.status === "graded" && exam.gradingResult && <GradingResult exam={exam} question={question} />}
             {exam.status === "grading" && <p className="learn-exam-panel__notice">已交卷，正在批改…</p>}
             {exam.status === "grading_failed" && <p className="learn-exam-panel__notice is-error">批改没有完成，可以重试。</p>}
-            {saveError && <p className="learn-exam-panel__notice is-error">{saveError}</p>}
+            {saveError && !submitDialogOpen && <p className="learn-exam-panel__notice is-error">{saveError}</p>}
           </> : <p>这份试卷没有题目。</p>}
         </main>
       </div>
@@ -253,7 +293,7 @@ export function LearnExamPanel({
           <button onClick={() => navigate(exam.questions[Math.max(0, activeIndex - 1)]?.id ?? activeId)} disabled={activeIndex <= 0}><ChevronLeft size={15} /> 上一题</button>
           {activeIndex < exam.questions.length - 1
             ? <button className="is-primary" onClick={() => navigate(exam.questions[activeIndex + 1]?.id ?? activeId)}>下一题 <ChevronRight size={15} /></button>
-            : exam.status === "draft" ? <button className="is-primary" onClick={() => setSubmitDialogOpen(true)}><Send size={14} /> 交卷</button> : null}
+            : exam.status === "draft" ? <button className="is-primary" disabled={isSubmitting} onClick={() => setSubmitDialogOpen(true)}><Send size={14} /> 交卷</button> : null}
           {(exam.status === "grading_failed" || exam.status === "submitted") && <button className="is-primary" onClick={onRetry}>重试批改</button>}
         </div>
       </footer>
@@ -262,7 +302,11 @@ export function LearnExamPanel({
         <section className="learn-exam-panel__modal" role="dialog" aria-modal="true" aria-labelledby="learn-exam-submit-title">
           <h2 id="learn-exam-submit-title">确认交卷？</h2>
           <p>已作答 {answeredCount} 题，尚有 {exam.questions.length - answeredCount} 题未作答。交卷后不能再修改答案。</p>
-          <div><button onClick={() => setSubmitDialogOpen(false)}>继续检查</button><button className="is-primary" onClick={async () => { if (!await flushPendingAnswers()) return; setSubmitDialogOpen(false); await onSubmit(); }}>确认交卷</button></div>
+          {saveError && <p className="learn-exam-panel__notice is-error" role="alert">{saveError}</p>}
+          <div>
+            <button disabled={isSubmitting} onClick={() => setSubmitDialogOpen(false)}>继续检查</button>
+            <button className="is-primary" disabled={isSubmitting} onClick={confirmSubmit}>{isSubmitting ? "正在保存…" : "确认交卷"}</button>
+          </div>
         </section>
       </div>}
     </div>
@@ -296,8 +340,10 @@ function QuestionAnswer({ question, answer, disabled, onChange }: { question: Le
     })}</div>;
   }
   if (question.type === "fill_blank") {
-    const values = Array.isArray(answer?.value) ? answer.value : [];
-    return <div className="learn-exam-panel__blanks">{Array.from({ length: question.blankCount ?? 1 }, (_, index) => <label key={index}><span>填空 {index + 1}</span><input value={values[index] ?? ""} disabled={disabled} onChange={(event) => {
+    const saved = Array.isArray(answer?.value) ? answer.value : [];
+    // 主进程要求每个空都有对应字符串，旧版稀疏数组经 JSON 落盘后可能含 null。
+    const values = Array.from({ length: question.blankCount ?? 1 }, (_, index) => saved[index] ?? "");
+    return <div className="learn-exam-panel__blanks">{values.map((value, index) => <label key={index}><span>填空 {index + 1}</span><input value={value} disabled={disabled} onChange={(event) => {
       const next = [...values]; next[index] = event.target.value;
       onChange(next.every((value) => !value.trim()) ? null : { value: next });
     }} placeholder="填写答案" /></label>)}</div>;

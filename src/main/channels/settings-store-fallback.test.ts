@@ -88,4 +88,23 @@ describe("settings-store: safeStorage 不可用 fallback", () => {
     const loaded = loadChannelsSettings();
     expect(loaded.feishu.appSecret).toBe("preboot-secret");
   });
+
+  it("retains the existing fallback for an ordinary unrelated save of a legacy plaintext QQ token", () => {
+    const file = path.join(FALLBACK_TMP, "channels-settings.json");
+    fs.writeFileSync(file, JSON.stringify({ qq: { enabled: true, listenMode: "loopback", accessToken: "plain:synthetic-only" } }));
+    saveChannelsSettings({ inboundPort: 3200 });
+    const qq = JSON.parse(fs.readFileSync(file, "utf8")).qq;
+    expect(qq.accessToken).toMatch(/^obf:/);
+    expect(loadChannelsSettings().qq.accessToken).toBe("synthetic-only");
+    saveChannelsSettings({ mirrorToDesktop: false });
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).qq).toEqual(qq);
+  });
+
+  it("does not overwrite the original encrypted QQ envelope when secure storage is temporarily unavailable", () => {
+    const file = path.join(FALLBACK_TMP, "channels-settings.json");
+    const qq = { enabled: true, listenMode: "loopback", accessToken: "enc:c3ludGhldGljLWVudmVsb3Bl" };
+    fs.writeFileSync(file, JSON.stringify({ qq }));
+    saveChannelsSettings({ inboundPort: 3200 });
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).qq).toEqual(qq);
+  });
 });
