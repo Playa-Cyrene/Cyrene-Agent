@@ -76,22 +76,41 @@ function sourceExcerpt(text: string, query: string): { line?: number; excerpt: s
   return { excerpt: "" };
 }
 
-function lineWindow(text: string, startLine: number, maxLines: number): Pick<KnowledgeReadResult, "startLine" | "endLine" | "totalLines" | "content"> {
+function lineWindow(text: string, startLine: number, startOffset: number, maxLines: number) {
   const selected: string[] = [];
+  let remaining = 20_000;
   let line = 1;
   let lineStart = 0;
+  let next: KnowledgeReadResult["next"];
   for (let i = 0; i <= text.length; i++) {
     if (i < text.length && text.charCodeAt(i) !== 10) continue;
-    if (line >= startLine && selected.length < maxLines) {
-      selected.push(`${String(line).padStart(5, " ")} | ${text.slice(lineStart, i).replace(/\r$/, "")}`);
+    if (line >= startLine && !next) {
+      const value = text.slice(lineStart, i).replace(/\r$/, "");
+      let offset = line === startLine ? Math.min(startOffset, value.length) : 0;
+      // 手填偏移可能落在 UTF-16 代理对中间，回退到该字符的起点。
+      if (/[\uD800-\uDBFF]/.test(value.charAt(offset - 1)) && /[\uDC00-\uDFFF]/.test(value.charAt(offset))) offset--;
+      const prefix = `${String(line).padStart(5, " ")} | `;
+      const available = remaining - prefix.length - (selected.length ? 1 : 0);
+      if (selected.length >= maxLines || (selected.length && value.length - offset > available)) {
+        next = { startLine: line, startOffset: 0 };
+      } else {
+        let end = Math.min(value.length, offset + available);
+        if (end < value.length) {
+          // 不在 UTF-16 代理对中间截断超长行。
+          if (/[\uD800-\uDBFF]/.test(value.charAt(end - 1)) && /[\uDC00-\uDFFF]/.test(value.charAt(end))) end--;
+          next = { startLine: line, startOffset: end };
+        }
+        const rendered = prefix + value.slice(offset, end);
+        remaining -= rendered.length + (selected.length ? 1 : 0);
+        selected.push(rendered);
+      }
     }
     line++;
     lineStart = i + 1;
   }
-  return {
-    startLine, endLine: startLine + selected.length - 1, totalLines: line - 1,
-    content: selected.join("\n").slice(0, 20_000),
-  };
+  const totalLines = line - 1;
+  return { startLine, endLine: Math.min(totalLines, startLine + selected.length - 1), totalLines,
+    content: selected.join("\n"), ...(next ? { next } : {}) };
 }
 
 export class KnowledgeBaseService {
@@ -485,7 +504,7 @@ export class KnowledgeBaseService {
     return hits;
   }
 
-  async read(documentIdValue: string, options: { workspaceRoot?: string; forModel?: boolean; expectedHash?: string; startLine?: number; maxLines?: number } = {}): Promise<KnowledgeReadResult> {
+  async read(documentIdValue: string, options: { workspaceRoot?: string; forModel?: boolean; expectedHash?: string; startLine?: number; startOffset?: number; maxLines?: number } = {}): Promise<KnowledgeReadResult> {
     if (!this.enabled) throw new Error("知识库已关闭");
     const document = await this.request<KnowledgeDocument | null>("get", { id: documentIdValue });
     if (!document || document.status !== "ready") throw new Error("资料不存在或尚未建立索引");
@@ -501,10 +520,11 @@ export class KnowledgeBaseService {
       throw new Error("当前会话无权读取此资料");
     }
     const startLine = Number.isFinite(options.startLine) ? Math.max(1, Math.floor(options.startLine!)) : 1;
+    const startOffset = Number.isFinite(options.startOffset) ? Math.max(0, Math.floor(options.startOffset!)) : 0;
     const maxLines = Number.isFinite(options.maxLines)
       ? Math.min(100, Math.max(1, Math.floor(options.maxLines!))) : 60;
     return { documentId: document.id, path: document.path, contentHash: document.contentHash!,
-      ...lineWindow(text, startLine, maxLines) };
+      ...lineWindow(text, startLine, startOffset, maxLines) };
   }
 
   async sourcePath(documentIdValue: string): Promise<string> {

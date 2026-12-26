@@ -314,6 +314,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   // bootstrap 标志：只由 cold-start finally 写入；模式切换 effect 仅检查
   const [bootstrapCompleted, setBootstrapCompleted] = useState(false);
   const observedModeRef = useRef(mode);
+  const pendingExternalSelection = useRef<number | null>(null);
   // 长期持有的刷新操作 ref：供 IPC 回调读取当前实现
   const refreshSessionsRef = useRef<
     (targetMode: ConversationMode, selectCurrent: boolean) => Promise<void>
@@ -675,14 +676,18 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
 
     const unsubscribe = store.onReactSwitchSession((sessionId) => {
       if (!sessionId) return;
+      // 请求可能还在等待上一条通知；队列中的旧导航也应让位于用户的新选择。
+      const navigation = sidebarSelectionRequest.current;
       reactSessionSwitchChainRef.current = reactSessionSwitchChainRef.current
         .then(async () => {
+          if (disposed || navigation !== sidebarSelectionRequest.current) return;
           const opened = await openSessionById(sessionId);
-          if (!opened) {
+          if (!opened && !disposed && navigation === sidebarSelectionRequest.current) {
             await refreshSessionsRef.current(activeModeRef.current, true);
           }
         })
         .catch(async (error) => {
+          if (disposed || navigation !== sidebarSelectionRequest.current) return;
           console.error("[ChatPage] Failed to switch React session:", error);
           try {
             await refreshSessionsRef.current(activeModeRef.current, true);
@@ -694,7 +699,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
 
     void bootstrapReactSession({
       urlSessionId: new URLSearchParams(window.location.search).get("sessionId"),
-      currentMode: activeModeRef.current as ReactSessionMode,
+      getCurrentMode: () => activeModeRef.current,
       openSession: openSessionById,
       refreshSessions: async (targetMode, selectCurrent) => {
         await refreshSessions(targetMode as ConversationMode, selectCurrent);
@@ -857,6 +862,11 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     if (prepare && !loaded) throw new Error(t("chatPage.lastTurnRefreshFailed"));
     const session = loaded && prepare ? await prepare(loaded) : loaded;
     if (!session || generation !== sessionSelectionGeneration.current) return;
+    applySessionSelection(session, targetMode);
+  }
+
+  function applySessionSelection(session: ChatSession, targetMode: ConversationMode) {
+    const sessionId = session.id;
     // 同会话后台回读不应使正在打开的目录选择器失效。
     if (activeSessionIdsRef.current[targetMode] !== sessionId) {
       ++workspaceSelectionRequest.current;
@@ -908,7 +918,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     // 选中会话即离开该模式的欢迎页，不能让旧目录被下次新建继承。
     setPendingWorkspaceByMode((current) => current[targetMode] ? { ...current, [targetMode]: undefined } : current);
     setWorkspaceNames((current) => bindWorkspaceName(current, targetMode, session.workspaceBinding?.displayName));
-    if (targetMode === activeModeRef.current) void store.setActiveSession(sessionId, targetMode);
+    if (targetMode === activeModeRef.current) void chatStore()?.setActiveSession(sessionId, targetMode);
     // 切到会话即对账队列投影，并尝试消费队列/恢复残留认领
     // （页面刷新、进程重启后队列消费的恢复入口；会话忙或队列空时内部直接返回）
     void queueFlow.syncProjection(sessionId);
@@ -920,37 +930,37 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
    * 不触发页面重新加载。
    */
   async function openSessionById(sessionId: string): Promise<boolean> {
+    const store = chatStore();
+    if (!store) return false;
+    const generation = ++sessionSelectionGeneration.current;
+    pendingExternalSelection.current = generation;
     const opened = await openSessionByIdWithDeps({
       sessionId,
-      getSession: async (id) => {
-        const store = chatStore();
-        if (!store) return null;
-        const result = await store.get(id);
-        return (result ?? null) as { mode?: string } | null;
+      getSession: (id) => store.get(id),
+      selectSession: (_id, targetMode, session) => {
+        if (generation !== sessionSelectionGeneration.current) return;
+        activeModeRef.current = targetMode;
+        setMode(targetMode);
+        applySessionSelection(session, targetMode);
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set("sessionId", sessionId);
+          window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+        } catch {
+          // 忽略 URL 同步失败，不影响会话切换。
+        }
       },
-      selectSession: async (id, targetMode) => {
-        await selectSession(id, targetMode as ConversationMode);
-      },
+    }).finally(() => {
+      if (pendingExternalSelection.current === generation) pendingExternalSelection.current = null;
     });
-    if (opened && typeof window !== "undefined") {
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.set("sessionId", sessionId);
-        window.history.replaceState(
-          null,
-          "",
-          `${url.pathname}${url.search}${url.hash}`,
-        );
-      } catch {
-        // 忽略 URL 同步失败，不影响会话切换
-      }
-    }
-    return opened;
+    // 已有更新的选择时，过期请求无需再回退到列表首项。
+    return opened || generation !== sessionSelectionGeneration.current;
   }
 
   async function refreshSessions(targetMode: ConversationMode, selectCurrent: boolean) {
     const store = chatStore();
     if (!store) return;
+    const selectionGeneration = sessionSelectionGeneration.current;
     const listed = await store.list({ mode: targetMode });
     void refreshSidebarData();
     // 内容未变时返回原引用：React 对同引用 state 会 bailout，导航/侧栏 memo 不再被重复刷新穿透
@@ -965,6 +975,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     const preparing = creatingModels.current[targetMode];
     if (!currentId && preparing && submissionTails.current.get(`mode:${targetMode}`)?.models === preparing) return;
     const nextId = listed.some((session) => session.id === currentId) ? currentId : listed[0]?.id;
+    if (selectionGeneration !== sessionSelectionGeneration.current
+      || pendingExternalSelection.current === selectionGeneration
+      || targetMode !== activeModeRef.current) return;
     if (nextId) {
       await selectSession(nextId, targetMode);
       return;
@@ -2027,9 +2040,14 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
     pageRef.current?.classList.toggle("is-collapsed");
   }, []);
   const navModeChange = useCallback((nextMode: string) => {
-    if (isConversationMode(nextMode)) setMode(nextMode);
+    if (!isConversationMode(nextMode) || nextMode === activeModeRef.current) return;
+    ++sidebarSelectionRequest.current;
+    ++sessionSelectionGeneration.current;
+    setMode(nextMode);
   }, []);
   const navNewTask = useCallback(() => {
+    ++sidebarSelectionRequest.current;
+    ++sessionSelectionGeneration.current;
     void navActionsRef.current.createNewTask();
   }, []);
   const navTogglePanel = useCallback((panel: ChatPagePanel) => {
