@@ -108,6 +108,36 @@ describe("chat reasoning IPC", () => {
     });
   });
 
+  it("returns official Gemini alias capability without changing the saved model or relay settings", async () => {
+    const profile = mocks.settings.modelProfiles[0];
+    const original = { ...profile };
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 1));
+    try {
+      Object.assign(profile, {
+        provider: "Gemini（Google）",
+        model: "gemini-2.5-flash",
+        models: ["gemini-2.5-flash"],
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      });
+      mocks.sessions.set("session-gemini", { id: "session-gemini", modelProfileId: profile.id });
+      await register();
+      const handler = mocks.handlers.get(IPC.CHAT_GET_REASONING_STATE)!;
+      for (const payload of [{ sessionId: "session-gemini" }, { modelProfileId: profile.id }]) {
+        expect(await handler({}, payload)).toMatchObject({
+          model: "gemini-2.5-flash",
+          reasoningModel: "gemini-3.5-flash-lite",
+        });
+      }
+      profile.baseUrl = "https://relay.example/v1";
+      expect(await handler({}, { sessionId: "session-gemini" })).not.toHaveProperty("reasoningModel");
+      expect(mocks.saveModelProfile).not.toHaveBeenCalled();
+      expect(mocks.saveModelSettings).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(profile, original);
+      now.mockRestore();
+    }
+  });
+
   it("writes reasoning only to the model profile bound to the current session", async () => {
     mocks.sessions.set("session-openai", { id: "session-openai", modelProfileId: "openai-profile" });
     await register();
