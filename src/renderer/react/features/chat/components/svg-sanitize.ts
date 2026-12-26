@@ -47,6 +47,7 @@ export function sanitizeSvg(svg: string): string {
     FORBID_ATTR: ["src", "href", "xlink:href"],
     RETURN_DOM_FRAGMENT: true,
   });
+  if (!fragment) return "";
   const root = fragment.firstElementChild;
   if (root?.localName !== "svg" || root.namespaceURI !== SVG_NAMESPACE || fragment.childElementCount !== 1
     || Array.from(fragment.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) {
