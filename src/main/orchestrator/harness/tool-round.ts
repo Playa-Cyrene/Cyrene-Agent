@@ -314,18 +314,15 @@ async function executeToolCallWithRetry(run: HarnessRun, call: ToolCall): Promis
   const toolSideEffect = resolveToolDispatchSideEffect(call.name, parseToolCallArgs(call), run.currentTools);
 
   let result = await raceWithSignal(dispatchToolCall(call, run.toolDispatchContext), input.signal);
-  if (result.outcome === "failure") {
+  for (let attempt = 0; result.outcome === "failure"; attempt++) {
     const category = result.category ?? classifyToolResultError(
       result.rawResult ?? { toolId: call.name, args: {}, output: "", status: "failed" } as ToolCallResult,
     );
-    if (decideRetry(category, toolSideEffect) === "retry") {
-      const retryParams = getRetryParams(category);
-      for (let attempt = 0; attempt < retryParams.maxRetries; attempt++) {
-        await sleepWithJitter(retryParams.backoffMs[attempt] ?? 1000, input.signal);
-        result = await raceWithSignal(dispatchToolCall(call, run.toolDispatchContext), input.signal);
-        if (result.outcome !== "failure") break;
-      }
-    }
+    if (decideRetry(category, result.toolSideEffect ?? toolSideEffect) !== "retry") break;
+    const retryParams = getRetryParams(category);
+    if (attempt >= retryParams.maxRetries) break;
+    await sleepWithJitter(retryParams.backoffMs[attempt] ?? 1000, input.signal);
+    result = await raceWithSignal(dispatchToolCall(call, run.toolDispatchContext), input.signal);
   }
   return persistToolDispatchResult(call, result, run.toolDispatchContext);
 }

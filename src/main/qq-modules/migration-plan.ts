@@ -32,7 +32,6 @@ const ids = (v: unknown): boolean => Array.isArray(v) && v.length <= 1024 && v.e
 export function isQqLegacyIdentity(value: unknown): value is QqLegacyIdentity {
   return strictObject(value, { selfId: numericId, connectionEpoch: (n) => Number.isSafeInteger(n) && (n as number) >= 0 });
 }
-export function qqMigrationDigest(bytes: Uint8Array): string { return createHash("sha256").update(bytes).digest("hex"); }
 function readLegacyConfig(bytes: Uint8Array): LegacyConfig {
   if (bytes.byteLength > 256 * 1024) migrationFail("settings-too-large");
   let data: unknown;
@@ -49,6 +48,14 @@ function readLegacyConfig(bytes: Uint8Array): LegacyConfig {
   })) migrationFail("unsupported-legacy-settings");
   return qq as LegacyConfig;
 }
+/** Bind the exact validated QQ source, including the stored credential envelope.
+ * Property order and edits to other channel settings are not QQ configuration changes.
+ * No decryption or persisted plaintext is needed for comparison. */
+function digestLegacyQq(legacy: LegacyConfig): string {
+  const ordered = Object.fromEntries(Object.entries(legacy).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  return createHash("sha256").update("Cyrene QQ migration source v2\0").update(JSON.stringify(ordered)).digest("hex");
+}
+export function qqMigrationDigest(bytes: Uint8Array): string { return digestLegacyQq(readLegacyConfig(bytes)); }
 export function buildQqMigrationPlan(bytes: Uint8Array, identity: QqLegacyIdentity, interfaces?: Parameters<typeof resolveQqListenAuthRequirement>[1]): QqMigrationPlan {
   if (!isQqLegacyIdentity(identity)) migrationFail("confirmed-live-account-required");
   const legacy = readLegacyConfig(bytes);
@@ -60,8 +67,12 @@ export function buildQqMigrationPlan(bytes: Uint8Array, identity: QqLegacyIdenti
     allowedGroupIds: legacy.allowedGroupIds ?? [], groupRequireMention: true };
   if (!validateRuntimeConfig(config)) migrationFail("unsupported-legacy-settings");
   const token = legacy.accessToken ?? "";
-  return { schemaVersion: 1, channelId: "qq", config, sourceDigest: qqMigrationDigest(bytes), identity: { ...identity },
-    credentialKind: !token ? "none" : token.startsWith("enc:") ? "encrypted" : token.startsWith("obf:") ? "obfuscated" : "plaintext" };
+  // An absent, blank or explicit plaintext wrapper with no token is known
+  // unusable without decrypting anything. Opaque envelopes are still only
+  // opened and fully validated in the confirmation path.
+  const credentialKind = token.startsWith("enc:") ? "encrypted" : token.startsWith("obf:") ? "obfuscated"
+    : (token.startsWith("plain:") ? token.slice(6) : token).trim() ? "plaintext" : "none";
+  return { schemaVersion: 1, channelId: "qq", config, sourceDigest: digestLegacyQq(legacy), identity: { ...identity }, credentialKind };
 }
 /** Reads the original credential only after confirmation. Never returns a stored enc:/obf:
  * envelope as a token, never uses the legacy loader's empty-string error fallback. */

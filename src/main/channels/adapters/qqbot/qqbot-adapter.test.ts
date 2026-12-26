@@ -226,6 +226,28 @@ describe("QqBotAdapter", () => {
     });
   });
 
+  it("keeps explicit group replies and their sequence numbers tied to the incoming message", async () => {
+    const adapter = new QqBotAdapter();
+    adapters.push(adapter);
+    await adapter.start();
+    const targetId = mockedSettings.qqbot.allowedGroupOpenids[0];
+    const reply = (messageId?: string, target = targetId) => adapter.send({
+      channel: "qqbot", chatType: "group", targetId: target,
+      replyContext: messageId ? { messageId } : undefined,
+      parts: [{ kind: "text", text: "reply" }],
+    });
+    wsState.options.onDispatch("GROUP_AT_MESSAGE_CREATE", groupEvent({ id: "first" }));
+    wsState.options.onDispatch("GROUP_AT_MESSAGE_CREATE", groupEvent({ id: "second" }));
+    expect((await reply("first")).ok).toBe(true);
+    expect((await reply()).ok).toBe(true);
+    expect((await reply("first")).ok).toBe(true);
+    expect((await reply("missing")).ok).toBe(false);
+    expect((await reply("first", "other-group")).ok).toBe(false);
+    expect(apiState.sent.map(({ msgId, msgSeq }) => [msgId, msgSeq])).toEqual([
+      ["first", 1], ["second", 1], ["first", 2],
+    ]);
+  });
+
   it("increments msg_seq across sends and enforces the private reply limit", async () => {
     const adapter = new QqBotAdapter();
     adapters.push(adapter);
