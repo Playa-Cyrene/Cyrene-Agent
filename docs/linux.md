@@ -1,8 +1,8 @@
 # Linux / Hyprland 开发与验收
 
-更新于 **2026-12-01**。本文记录 Hyprland x64 Linux 适配的安装、验收和排障。
+更新于 **2026-12-27**。本文记录 Hyprland x64 Linux 适配的安装、验收和排障。
 
-实现基于 `master@70354583` 整理。Linux 包版本、更新元数据和发布来源跟随上游，不引入 fork 专用版本后缀。
+上游 PR 已同步到 `master@0e73a426`。PR 中的 Linux 包版本、更新元数据和发布来源跟随上游。
 
 ## 范围与现状
 
@@ -149,7 +149,7 @@ CYRENE_PET_DMABUF=1 pnpm start
 | 桌宠与缩放 | 历史透明区域穿透、点击/拖拽、2x 与 1.25、位置保存通过；1.5 未单独验 |
 | 跨屏 | 历史右侧 1x→2x→1x 输入迁移通过；后期多次失败与 QS/锁屏异常并存，当前包交互需复测 |
 | 普通窗口 | 主机实测位置/模式恢复、项目聊天最大化/还原、音乐透明像素/显式激活/重建，以及提醒 fallback 不抢焦点；左侧 2x 为历史结果，当前单输出跳过 |
-| 快捷键 | 真实 Hyprland 注册、占用保护、修改、暂停/恢复、禁用/保存/退出解绑通过；异常退出遗留的动态绑定带归属标记，重启时只清理自身副本；portal 拒绝路径有测试 |
+| 快捷键 | 在 Hyprland 实测注册、占用保护、暂停恢复、禁用和退出。截图键按本次注册的对象解绑。同一组合键改绑给其他程序后，退出会保留新绑定。 |
 | 截图与标注 | grim 全屏/区域/窗口与剪贴板有实测；矩形内部无对角线，同尺寸 PNG 与 0600、取消/撤销通过 |
 | Portal 截图 | `Screenshot` 交互请求经真实区域拖拽返回 response 0；输出 701×501 PNG，351,201 像素中 348,801 非黑 |
 | Toast | 历史右下角 440×100、点击激活；独立提醒窗口 Tab/Enter/Space/Escape 通过 |
@@ -220,21 +220,25 @@ pnpm run verify:linux-window-behavior
 
 Linux AppImage 使用项目更新事务；Windows/macOS 保留原安装路径。点击安装后先复制到 AppImage 所在文件系统的 `.<文件名>.cyrene-update/stage-*`，验证真实 sha512、保留旧字节并 fsync。准备成功才进入受控退出；独立 Python worker 等旧 PID/启动时间消失后原子替换固定 AppImage 路径，保留自定义文件名，并只重放白名单内的 profile、密码存储、Wayland、沙箱兼容和 autostart 启动参数。未知参数、调试端口和位置参数不会写入 journal；旧 journal 的非字符串或无界 `restartArgs` 同样会被拒绝。
 
-新应用进入 `ready` 后验证安装文件 sha512、包内两个宿主 SHA256SUMS 和 `--version`，再写健康标记。该标记证明启动与配套校验通过，完整桌面输入与设备验收另列。新旧宿主版本可以不同，新应用必须与自身包内版本一致。启动退出或 90 秒内没有健康确认时，worker 终止自己启动的进程组、原子恢复旧版并启动旧应用。worker 中断时，下次启动读取 journal 恢复；完整桌面仍被旧进程占用时应先关闭该进程再重启。健康安装后保留 `previous.AppImage`，状态与失败原因写入 `state.json/result.json/last-launch.log`。此事务只回滚 AppImage，不撤销 userData 迁移。
+更新重启时，核心服务和调度器启动成功后，应用核对安装文件的 SHA-512、宿主与 fd bridge 的 SHA-256，以及两个宿主的版本。校验通过才写入健康标记。重排模型和截图等可选预热随后进行，全部后台任务结束后应用才进入 `ready`。如果新版提前退出，或 90 秒内没有健康确认，更新进程会停止它启动的新版并恢复旧版。
+
+更新中断后，若 `state.json` 仍为 `armed` 或 `installed`，即使 `lock.json` 为空或只写了一半，下次启动也会先尝试取得原文件的独占锁。其他进程仍持锁时会跳过恢复。取得锁后，若当前文件仍是旧版，就清理未完成的安装。若已替换为新版，就验证备份并回滚。文件或备份摘要不符时保留现场。请勿手动删除锁文件。
+
+成功安装后保留 `previous.AppImage`。排障时查看更新目录中的 `state.json`、`result.json` 和 `last-launch.log`。回滚只恢复 AppImage，已迁移的 userData 会保留。
 
 Python 3.11+ 为更新 worker 的依赖，缺失、目录不可写、摘要/版本校验失败时安装准备报错，当前文件保留。工作目录必须属于当前用户且为 0700，目标、缓存和日志拒绝符号链接；flock 防止并发安装。安装 worker 纳入 Linux 包和产物源码摘要校验。
 
 若系统启用 AppImageLauncher，候选包首次启动可能被桌面集成层从固定路径移动到 `~/Applications`，使事务目录与健康确认失去目标。worker 启动新版和回滚版时显式设置 `APPIMAGELAUNCHER_DISABLE=1`，只跳过桌面集成，仍保留 AppImage 自身运行和 FUSE 路径。
 
 ```bash
-pnpm exec vitest run src/main/updater/appimage-transaction.test.ts
+pnpm exec vitest run src/main/updater/appimage-transaction.test.ts src/main/application/background.test.ts src/main/screenshot/hyprland-hotkey.test.ts
 pnpm run build:main
 pnpm run build:overlay-host
 pnpm run verify:linux-appimage-update
 pnpm run verify:linux-window-behavior
 ```
 
-13 项文件和进程测试覆盖成功、退出或超时、取消、并发、篡改、中断恢复、启动参数保持、配套版本变化和符号链接。`verify:linux-appimage-update` 用专用可执行载荷验证升级成功、启动退出、宿主不配套和 SHA-512 错误。
+事务测试使用真实子进程和文件锁，覆盖中断恢复、并发、取消、摘要不符和启动超时。后台启动测试用模拟时钟让重排模型预热 100 秒，验证健康确认先于预热。`verify:linux-appimage-update` 通过本地更新源验证正常升级、启动退出、宿主不配套和 SHA-512 错误。
 
 2026-11-28 在主机 Hyprland 上完成两版整包测试。Codex 进程直接挂载返回 `Operation not permitted`；改用登录用户的临时 systemd 服务后，两版均通过原生 FUSE 启动。测试进程使用独立的 XDG 目录和 `APPIMAGELAUNCHER_DISABLE=1`，沿用主机 Wayland 会话。
 
