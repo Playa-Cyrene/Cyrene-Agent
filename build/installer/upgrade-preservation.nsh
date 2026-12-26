@@ -15,6 +15,7 @@ Var CyreneComparePath
 Var CyreneOldRoot
 Var CyreneTargetRoot
 Var CyreneOldUninstallProtected
+Var CyreneDeferredUninstaller
 Var CyreneFullPathValue
 Var CyreneFullPathLength
 Var CyrenePathSuffix
@@ -167,6 +168,31 @@ Var CyrenePathError
     ${If} ${FileExists} "$INSTDIR\prompts"
     ${OrIf} ${FileExists} "$INSTDIR\skills"
     ${OrIf} ${FileExists} "$INSTDIR\models"
+      ; all 模式的第一次查找只查 HKLM。仅在没有任何机器安装记录，且下一次
+      ; HKCU 查找可核实同目录卸载器时，延后到真正调用该卸载器之前保护内容。
+      ${If} $installMode == "all"
+      ${AndIf} $rootKey == "SHELL_CONTEXT"
+      ${AndIf} $uninstallString == ""
+        !insertmacro CyreneReadOtherInstallation
+        ${If} $CyreneOtherDir != ""
+        ${AndIf} $CyreneOtherUninstallString != ""
+          !insertmacro GetInQuotes $CyreneOtherUninstaller "$CyreneOtherUninstallString"
+          ${If} $CyreneOtherUninstaller != ""
+          ${AndIf} ${FileExists} "$CyreneOtherUninstaller"
+          ${AndIfNot} ${FileExists} "$CyreneOtherUninstaller\*.*"
+            !insertmacro CyreneRequirePlainPath "$CyreneOtherUninstaller"
+            !insertmacro CyreneCanonicalInstallDir "$CyreneOtherDir" $CyreneOldDir $CyreneOldRoot
+            ${GetParent} "$CyreneOtherUninstaller" $CyreneOtherDir
+            !insertmacro CyreneCanonicalInstallDir "$CyreneOtherDir" $CyreneOtherDir $CyreneOldRoot
+            ${If} $CyreneOldDir == $CyreneTargetDir
+            ${AndIf} $CyreneOtherDir == $CyreneTargetDir
+              StrCpy $CyreneDeferredUninstaller $CyreneOtherUninstaller
+              ClearErrors
+              Return
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
       !insertmacro CyreneContentFailure "没有有效旧卸载信息，目标已有用户内容：$INSTDIR"
     ${EndIf}
   ${EndIf}
@@ -179,6 +205,16 @@ Var CyrenePathError
   SetOutPath "$TEMP"
   !insertmacro CyreneCanonicalInstallDir "$installationDir" $CyreneOldDir $CyreneOldRoot
   !insertmacro CyreneCanonicalInstallDir "$INSTDIR" $CyreneTargetDir $CyreneTargetRoot
+
+  ${If} $CyreneDeferredUninstaller != ""
+    ${If} $rootKey != "HKEY_CURRENT_USER"
+    ${OrIf} $CyreneOldDir != $CyreneTargetDir
+    ${OrIf} $CyreneDeferredUninstaller != $uninstallerFileName
+    ${OrIfNot} ${FileExists} "$uninstallerFileName"
+      !insertmacro CyreneContentFailure "当前用户的旧安装信息已变化：$INSTDIR"
+    ${EndIf}
+    !insertmacro CyreneRequirePlainPath "$uninstallerFileName"
+  ${EndIf}
 
   ; all-users 安装随后还会卸载 HKCU。必须在第一次卸载前排除多目录歧义，
   ; 包括第二个目录为目标祖先但没有 prompts/skills/models 的情况。

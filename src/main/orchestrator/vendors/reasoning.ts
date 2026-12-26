@@ -12,7 +12,7 @@
 //   - 可调模型的旧 auto 会解析为默认档并显式发送；不可调模型不增加字段
 //   - 不支持的 effort 已在 resolveEffectiveReasoning 退回 defaultEffort
 //     （applyReasoningPreference 信任传入的 preference）
-//   - supportsDisable=false 时，旧 off 偏好在共享解析层回退到默认档
+//   - supportsDisable=false 时，旧 off 偏好在共享解析层回退到 lowEffortFallback（若声明）或默认档
 //   - fixed-on 走 resolveEffectiveReasoning 后 effective.mode 永远 on，
 //     故 applyReasoningPreference 不再判 fixed-on/off → 直接按 on 处理
 //   - 互斥字段防御：每个 requestStyle 只用自己专属字段，路径互不交叉
@@ -137,6 +137,34 @@ export function applyReasoningPreference(
     return result;
   }
 
+  return result;
+}
+
+/** anthropic-adaptive 风格写在 output_config.effort 里的档位；没有时返回 undefined。 */
+export function readAdaptiveEffort(body: Record<string, unknown>): string | undefined {
+  const outputConfig = body.output_config;
+  if (!outputConfig || typeof outputConfig !== "object" || Array.isArray(outputConfig)) return undefined;
+  const effort = (outputConfig as Record<string, unknown>).effort;
+  return typeof effort === "string" ? effort : undefined;
+}
+
+/**
+ * Chat Completions 协议的档位字段是顶层 reasoning_effort，output_config 是 Anthropic Messages 专属字段。
+ * anthropic-adaptive 风格的模型（MiniMax M3.1-Flash / M4）在 OpenAI 兼容端点上若只收到
+ * output_config.effort，会按官方缺省 max 思考，所以这里把档位挪到 reasoning_effort。
+ * thinking 字段保持原样；其他 requestStyle 不受影响。
+ */
+export function toChatCompletionsReasoning(
+  body: Record<string, unknown>,
+  capability: ReasoningCapability,
+): Record<string, unknown> {
+  if (capability.requestStyle !== "anthropic-adaptive") return body;
+  const effort = readAdaptiveEffort(body);
+  if (effort === undefined) return body;
+  const { effort: _moved, ...restOutputConfig } = body.output_config as Record<string, unknown>;
+  const result: Record<string, unknown> = { ...body, reasoning_effort: body.reasoning_effort ?? effort };
+  if (Object.keys(restOutputConfig).length > 0) result.output_config = restOutputConfig;
+  else delete result.output_config;
   return result;
 }
 

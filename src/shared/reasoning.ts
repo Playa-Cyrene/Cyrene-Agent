@@ -35,9 +35,37 @@ import type {
 } from "./vendor-registry/types";
 import { MODEL_REASONING_RULES } from "./vendor-registry";
 import { UNKNOWN_REASONING_CAPABILITY } from "./vendor-registry/fallback";
+import { resolveApiEndpoint } from "./api-endpoint";
 
 export { MODEL_REASONING_RULES } from "./vendor-registry";
 export { UNKNOWN_REASONING_CAPABILITY } from "./vendor-registry/fallback";
+
+export const GEMINI_LEGACY_FLASH_CUTOVER_UTC = Date.UTC(2026, 11, 1);
+
+/**
+ * 仅为官方 Gemini OpenAI 兼容端点解析已公告的型号转发后的推理能力。
+ * 不改写请求 model 或保存的档案；中转站仍按原型号及手动配置工作。
+ * 官方仅公布日期，客户端以 UTC 日期边界切换，实际服务切换时间以 Google 为准。
+ */
+export function resolveReasoningModel(
+  model: string,
+  baseUrl: string,
+  transport: "openai" | "anthropic" | "responses",
+  now = Date.now(),
+): string {
+  if (transport !== "openai" || now < GEMINI_LEGACY_FLASH_CUTOVER_UTC || model !== "gemini-2.5-flash") return model;
+  try {
+    const endpoint = new URL(resolveApiEndpoint(baseUrl, transport).url);
+    if (endpoint.origin === "https://generativelanguage.googleapis.com"
+        && endpoint.pathname === "/v1beta/openai/chat/completions"
+        && !endpoint.username && !endpoint.password) {
+      return "gemini-3.5-flash-lite";
+    }
+  } catch {
+    // 无效或自定义端点保持原型号能力。
+  }
+  return model;
+}
 
 /**
  * 按 (providerId, model) 解析推理 capability。
@@ -78,8 +106,9 @@ export function resolveReasoningCapability(
  * 2. control = none / dynamic，或手动禁用 → 强制 auto
  * 3. control ∈ {toggle, effort, toggle-effort}：
  *    - 旧 auto / 缺省偏好 → 显式 on，使用模型支持的默认档位
- *    - off → 支持关闭时保持 off；否则回退到模型默认档位
- *    - on：effort 不在 supportedEfforts → 退回默认档位；
+ *    - off → 支持关闭时保持 off；否则回退到 lowEffortFallback（若声明），再到模型默认档位
+ *    - on：effort 为不支持的 minimal 且声明了 lowEffortFallback → 用该档；
+ *      其余不在 supportedEfforts 的 effort → 退回默认档位；
  *      effort 缺省时填默认档位，规则未声明默认值时取首个支持档位
  *
  * 注意：saved 永远不动（用户修订 #5），effective 仅用于运行时请求与 UI 当前显示。
@@ -114,6 +143,16 @@ export function resolveEffectiveReasoning(
   const defaultEffort = [capability.defaultEffort, capability.autoEffort, supportedEfforts?.[0]]
     .find((candidate) => candidate && (!supportedEfforts || supportedEfforts.includes(candidate)));
   let effort = pref.mode === "on" ? pref.effort : undefined;
+
+  // 想少用推理的用户（显式 off 或 minimal 但模型都不支持）→ 按规则声明的低档执行，不直接升到默认档。
+  const lowEffortFallback = capability.lowEffortFallback;
+  if (lowEffortFallback && (!supportedEfforts || supportedEfforts.includes(lowEffortFallback))) {
+    const wantsOff = pref.mode === "off" && !capability.supportsDisable;
+    const wantsUnsupportedMinimal = effort === "minimal" && supportedEfforts !== undefined && !supportedEfforts.includes("minimal");
+    if (wantsOff || wantsUnsupportedMinimal) {
+      effort = lowEffortFallback;
+    }
+  }
 
   // effort 不在 supportedEfforts → 退回默认档位
   if (effort !== undefined && supportedEfforts && !supportedEfforts.includes(effort)) {

@@ -284,6 +284,7 @@ export async function addL2MemoryVector(
   text: string,
   l2Id: string,
   metadata?: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (!isMemoryEnabled()) throw new Error("记忆模式已关闭");
   if (!store || !provider) throw new Error("RAG not initialized");
@@ -291,7 +292,7 @@ export async function addL2MemoryVector(
   const currentStore = store;
   const currentProvider = provider;
   return trackVectorOperation(async () => {
-    const entry = await currentStore.addUnique(text, "user_memory", currentProvider, { ...metadata, l2Id });
+    const entry = await currentStore.addUnique(text, "user_memory", currentProvider, { ...metadata, l2Id }, signal);
     return entry.id;
   });
 }
@@ -378,12 +379,13 @@ async function recordUserMemoryRecalls(results: Array<{ entry: MemoryEntry }>): 
 // 让召回工具能按时间排序、展示时间戳。
 export async function searchHistoryEntries(
   query: string,
-  topK = 5
+  topK = 5,
+  createdAtFrom?: number,
 ): Promise<Array<{ text: string; createdAt: number; score: number; metadata?: Record<string, unknown> }>> {
   if (!isMemoryEnabled()) return [];
   return trackVectorOperation(async () => {
     if (!retriever) return [];
-    const results = await retriever.retrieve(query, "chat_history", topK);
+    const results = await retriever.retrieve(query, "chat_history", topK, { createdAtFrom });
     return results.map((r) => ({
       text: r.entry.text,
       createdAt: r.entry.createdAt,
