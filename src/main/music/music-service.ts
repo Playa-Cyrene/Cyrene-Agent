@@ -67,7 +67,8 @@ export class MusicService {
   private currentPlayback: PlaybackState["track"] | null = null;
   private readonly playbackSession = new PlaybackSession();
   private lastHandledEofTrackId: string | null = null;
-  private sessionAdvance: Promise<void> = Promise.resolve();
+  private playbackRequest = new AbortController();
+  private playbackPending = false;
 
   private backendListeners = new Set<StateListener<MusicBackendState>>();
   private accountListeners = new Set<StateListener<MusicAccountState>>();
@@ -175,7 +176,9 @@ export class MusicService {
         if (!this.mpv) {
           return { state: "client_unavailable", resourceType: resource.kind, resourceId: "", errorCode: "E_MPV_NOT_STARTED" };
         }
-        await this.mpv.load(resource.playUrl, "replace");
+        resource.signal?.throwIfAborted();
+        await this.mpv.load(resource.playUrl, "replace", resource.signal);
+        resource.signal?.throwIfAborted();
         const track = resource.kind === "song" ? resource.track : resource.selectedTrack;
         if (track) {
           this.currentPlayback = {
@@ -234,6 +237,7 @@ export class MusicService {
       };
     }
     this.shuttingDown = true;
+    this.playbackRequest.abort(new MusicInputError("E_PLAYBACK_SUPERSEDED"));
     try {
       await this.orchestrator.shutdown();
     } catch { /* ignore */ }
@@ -502,14 +506,34 @@ export class MusicService {
     return this.playbackSession.snapshot();
   }
 
+  private async runPlaybackRequest<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    this.playbackRequest.abort(new MusicInputError("E_PLAYBACK_SUPERSEDED"));
+    const request = new AbortController();
+    this.playbackRequest = request;
+    this.playbackPending = true;
+    try {
+      const result = await operation(request.signal);
+      request.signal.throwIfAborted();
+      return result;
+    } catch (error) {
+      request.signal.throwIfAborted();
+      throw error;
+    } finally {
+      if (this.playbackRequest === request) this.playbackPending = false;
+    }
+  }
+
   async playSessionTrack(input: unknown): Promise<PlaybackDispatchResult> {
     const session = this.validatePlaybackSession(input);
     const track = session.queue[session.queueIndex];
     if (!track) throw new MusicInputError("E_PLAYBACK_QUEUE_INDEX_INVALID");
-    await this.ensureTrackPlaybackReady(track.id);
-    this.playbackSession.replace(session);
-    this.emitPlaybackSessionChange();
-    return this.dispatchFromCacheOrProvider(track.id);
+    return this.runPlaybackRequest(async (signal) => {
+      await this.ensureTrackPlaybackReady(track.id);
+      signal.throwIfAborted();
+      this.playbackSession.replace(session);
+      this.emitPlaybackSessionChange();
+      return this.dispatchFromCacheOrProvider(track.id, signal);
+    });
   }
 
   syncPlaybackSession(input: unknown): MusicPlaybackSessionSnapshot {
@@ -545,11 +569,14 @@ export class MusicService {
   }
 
   async playbackStop(): Promise<void> {
-    this.requireMpv();
-    await this.mpv!.stop();
-    this.currentPlayback = null;
-    this.playerState = "unknown";
-    this.emitPlayerChange("unknown");
+    await this.runPlaybackRequest(async (signal) => {
+      this.requireMpv();
+      await this.mpv!.stop(signal);
+      signal.throwIfAborted();
+      this.currentPlayback = null;
+      this.playerState = "unknown";
+      this.emitPlayerChange("unknown");
+    });
   }
 
   async playbackNext(): Promise<void> {
@@ -574,20 +601,22 @@ export class MusicService {
       return;
     }
     const trackId = state.track?.encryptedId;
-    if (!trackId || trackId === this.lastHandledEofTrackId) return;
+    if (this.playbackPending || !trackId || trackId !== this.currentPlayback?.encryptedId || trackId === this.lastHandledEofTrackId) return;
     this.lastHandledEofTrackId = trackId;
-    this.sessionAdvance = this.sessionAdvance.then(async () => {
-      const snapshot = this.playbackSession.snapshot();
-      const current = snapshot?.queue[snapshot.queueIndex];
-      if (!snapshot || current?.id !== trackId) return;
-      const target = this.playbackSession.nextForEof();
-      if (!target) return;
-      await this.dispatchFromCacheOrProvider(target.track.id);
-      this.emitPlaybackSessionChange();
-    }).catch((err: unknown) => {
+    const snapshot = this.playbackSession.snapshot();
+    if (snapshot?.queue[snapshot.queueIndex]?.id !== trackId) return;
+    const target = this.playbackSession.nextForEof();
+    if (!target) return;
+    try {
+      await this.runPlaybackRequest(async (signal) => {
+        await this.dispatchFromCacheOrProvider(target.track.id, signal);
+        signal.throwIfAborted();
+        this.emitPlaybackSessionChange();
+      });
+    } catch (err) {
+      if (err instanceof MusicInputError && err.code === "E_PLAYBACK_SUPERSEDED") return;
       console.warn("[music] background session advance failed:", err instanceof Error ? err.message : err);
-    });
-    await this.sessionAdvance;
+    }
   }
 
   private emitPlaybackSessionChange(): void {
@@ -705,27 +734,30 @@ export class MusicService {
    *   3. 都没有 → 在线链路（getSongDetail → dispatch），dispatch 成功后并行下载
    * 缓存判断在 assertEncryptedId 之前，`local-` 开头的导入曲目 ID 也能走通。
    */
-  private async dispatchFromCacheOrProvider(trackId: string): Promise<PlaybackDispatchResult> {
+  private async dispatchFromCacheOrProvider(trackId: string, signal: AbortSignal): Promise<PlaybackDispatchResult> {
+    signal.throwIfAborted();
     const cachedPath = this.cacheDownloader.getFilePath(trackId);
     if (cachedPath) {
-      return this.dispatchLocalTrack(trackId, cachedPath);
+      return this.dispatchLocalTrack(trackId, cachedPath, signal);
     }
     const pending = this.cacheDownloader.getDownloadPromise(trackId);
     if (pending) {
       const result = await pending;
+      signal.throwIfAborted();
       if (result.ok && result.filePath) {
-        return this.dispatchLocalTrack(trackId, result.filePath);
+        return this.dispatchLocalTrack(trackId, result.filePath, signal);
       }
       // 下载失败 → 落回在线链路
     }
-    return this.provider.playTrack(trackId);
+    return this.provider.playTrack(trackId, signal);
   }
 
   /** 直接播本地缓存文件（零延迟、零流量、零 API 调用）。 */
-  private async dispatchLocalTrack(trackId: string, filePath: string): Promise<PlaybackDispatchResult> {
+  private async dispatchLocalTrack(trackId: string, filePath: string, signal: AbortSignal): Promise<PlaybackDispatchResult> {
     this.requireMpv();
     const rec = this.cacheDownloader.getTrack(trackId);
-    await this.mpv!.load(filePath, "replace");
+    await this.mpv!.load(filePath, "replace", signal);
+    signal.throwIfAborted();
     this.currentPlayback = {
       encryptedId: trackId,
       name: rec?.name ?? trackId,
@@ -742,14 +774,19 @@ export class MusicService {
   /** Trusted renderer path: IDs originate from MusicService search results. */
   async playTrackFromUi(trackId: string): Promise<PlaybackDispatchResult> {
     if (!trackId) throw new MusicInputError("E_INVALID_ID_FORMAT");
-    await this.ensureTrackPlaybackReady(trackId);
-    return this.dispatchFromCacheOrProvider(trackId);
+    return this.runPlaybackRequest(async (signal) => {
+      await this.ensureTrackPlaybackReady(trackId);
+      return this.dispatchFromCacheOrProvider(trackId, signal);
+    });
   }
 
   async playPlaylist(playlistId: string): Promise<PlaybackDispatchResult> {
     if (!playlistId) throw new MusicInputError("E_INVALID_ID_FORMAT");
-    await this.ensureReady();
-    return this.provider.playPlaylist(playlistId);
+    return this.runPlaybackRequest(async (signal) => {
+      await this.ensureReady();
+      signal.throwIfAborted();
+      return this.provider.playPlaylist(playlistId, signal);
+    });
   }
 
   // ── Helpers ────────────────────────────────────────────────

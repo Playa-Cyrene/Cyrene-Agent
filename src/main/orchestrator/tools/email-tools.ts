@@ -77,7 +77,7 @@ export async function sendSmtpMail(input: {
   const port = smtpPortGetter?.() ?? 465;
   const secure = smtpSecureGetter?.() ?? port === 465;
   const fromName = fromNameGetter?.() ?? "";
-  let transport: nodemailer.Transporter | undefined;
+  let transport: ReturnType<typeof nodemailer.createTransport> | undefined;
   try {
     const html = input.html ?? (input.bodyIsMarkdown ? await markdownToEmailHtml(input.body) : undefined);
     const text = input.bodyIsMarkdown && html ? htmlToPlainText(html) || input.body : input.body;
