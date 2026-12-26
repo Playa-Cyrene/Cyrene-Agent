@@ -30,6 +30,13 @@ it("preserves live fields and refs while excluding values from the tree, element
   dom.window.getComputedStyle = (element) => getComputedStyle(element);
   const rect = new dom.window.DOMRect(0, 0, 120, 20);
   dom.window.Element.prototype.getBoundingClientRect = () => rect;
+  // JSDOM has no layout engine. Playwright now checks visibility before reading the rect.
+  dom.window.Element.prototype.checkVisibility ??= function () {
+    for (let node: Element | null = this; node; node = node.parentElement) {
+      if (getComputedStyle(node).display === "none") return false;
+    }
+    return getComputedStyle(this).visibility === "visible";
+  };
   const otp = document.querySelector<HTMLInputElement>("#otp")!;
   const notes = document.querySelector<HTMLTextAreaElement>("#notes")!;
   const payment = document.querySelector<HTMLSelectElement>("#payment")!;
