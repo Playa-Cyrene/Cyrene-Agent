@@ -139,6 +139,16 @@ export function entryToConfig(name: string, entry: Record<string, unknown>, exis
   return config;
 }
 
+/** 按实际提交内容识别重试，忽略自动分配的 ID 和环境变量、请求头的书写顺序。 */
+function submittedConfigKey(config: McpServerConfigView): string {
+  const sortedEntries = (record: Record<string, string> = {}) =>
+    Object.keys(record).sort().map((key) => [key, record[key]]);
+  return JSON.stringify([
+    config.name, config.transport, config.command, config.args ?? [], config.cwd,
+    sortedEntries(config.env), config.url, sortedEntries(config.headers),
+  ]);
+}
+
 /** 解析 JSON 粘贴文本，兼容 {"mcpServers": {...}} 和 {"server-name": {...}} 两种格式。 */
 export function parseJsonServers(text: string): Array<{ name: string; entry: Record<string, unknown> }> {
   const parsed: unknown = JSON.parse(text);
@@ -204,6 +214,7 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
   const [adding, setAdding] = useState(false);
   const [addedIds, setAddedIds] = useState<string[]>([]);
   const draftRevision = useRef(0);
+  const savedConfigs = useRef(new Set<string>());
 
   // 每次打开时重置（关闭再开不残留上次的输入），支持推荐模板预填
   useEffect(() => {
@@ -215,7 +226,11 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
       setError("");
       setMode("form");
     }
-    return () => { draftRevision.current++; };
+    return () => {
+      draftRevision.current++;
+      // 替换集合，旧批次的迟到结果不能影响重开后的同名配置。
+      savedConfigs.current = new Set();
+    };
     // initialForm 由调用方以字面量传入，仅需在开合时机应用
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -289,10 +304,13 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
     // 本地校验 + 组装配置（多服务器时 id 依次去重）
     const configs: McpServerConfigView[] = [];
     const sourceEntries = new Map<string, Record<string, unknown>>();
+    const saved = savedConfigs.current;
     const addConfig = (name: string, entry: Record<string, unknown>) => {
       const taken = [...existingIds, ...addedIds, ...configs.map((c) => c.id)];
-      configs.push(entryToConfig(name, entry, taken));
+      const config = entryToConfig(name, entry, taken);
       sourceEntries.set(name, entry);
+      // 用户可能仍在编辑不完整的 JSON，在下次确认时再过滤已成功且未改动的条目。
+      if (!saved.has(submittedConfigKey(config))) configs.push(config);
     };
     try {
       if (submitMode === "form") {
@@ -361,6 +379,7 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
         try {
           const result = await api.addMcpServer(config);
           if (result.ok) {
+            saved.add(submittedConfigKey(config));
             added.push(config);
             toolCount = result.toolIds?.length ?? 0;
           } else {
@@ -382,7 +401,7 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
       if (failures.size === 0) {
         onClose();
       } else {
-        if (added.length > 0) {
+        if (sourceEntries.size > failures.size) {
           const remaining = Object.fromEntries([...sourceEntries].filter(([name]) => failures.has(name)));
           setJsonText(JSON.stringify({ mcpServers: remaining }, (_key, value) => normalizeDraftValue(value), 2));
           setMode("json");

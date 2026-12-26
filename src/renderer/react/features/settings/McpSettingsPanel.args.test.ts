@@ -338,6 +338,76 @@ describe("MCP 参数在模式切换和提交时保留边界", () => {
     expect(addMcpServer.mock.calls.map(([config]) => config.name)).toEqual(["one", "two", "three"]);
   });
 
+  it.each([false, true])("只改动第二台服务器后重试不会重复提交第一台，第二台原请求成功=%s", async (ok) => {
+    await openJson([]);
+    const one = { command: "node", args: [42], env: { B: "2", A: "1" } };
+    const two = { command: "old" };
+    await setText("cy-mcp-json", JSON.stringify({ mcpServers: { one, two } }));
+    const gate = Promise.withResolvers<{ ok: boolean }>();
+    addMcpServer.mockResolvedValueOnce({ ok: true }).mockReturnValueOnce(gate.promise);
+    await clickControl("confirm");
+    expect(addMcpServer).toHaveBeenCalledTimes(2);
+
+    const draft = JSON.stringify({ mcpServers: {
+      one: ok ? { env: { A: "1", B: "2" }, args: ["42"], command: "node" } : one,
+      two: { command: "updated" },
+    } });
+    await setText("cy-mcp-json", draft);
+    await act(async () => gate.resolve({ ok }));
+    expect(document.querySelector<HTMLTextAreaElement>("#cy-mcp-json")?.value).toBe(draft);
+    await clickControl("confirm");
+    expect(addMcpServer.mock.calls.map(([config]) => [config.id, config.command])).toEqual([
+      ["one", "node"], ["two", "old"], [ok ? "two-2" : "two", "updated"],
+    ]);
+  });
+
+  it("编辑中的 JSON 不完整时保留原文，修正后连续重试仅处理失败项", async () => {
+    await openJson([]);
+    const one = { url: "https://example.com", headers: { Accept: "text/plain" } };
+    const draft = JSON.stringify({ one, two: { command: "old" } });
+    await setText("cy-mcp-json", draft);
+    const gate = Promise.withResolvers<{ ok: boolean }>();
+    addMcpServer.mockResolvedValueOnce({ ok: true }).mockReturnValueOnce(gate.promise);
+    await clickControl("confirm");
+
+    const partial = draft.slice(0, -3);
+    await setText("cy-mcp-json", partial);
+    await act(async () => gate.resolve({ ok: false }));
+    expect(document.querySelector<HTMLTextAreaElement>("#cy-mcp-json")?.value).toBe(partial);
+    await clickControl("confirm");
+    expect(addMcpServer).toHaveBeenCalledTimes(2);
+
+    const two = { command: "new" };
+    await setText("cy-mcp-json", JSON.stringify({ one, two }));
+    addMcpServer.mockResolvedValueOnce({ ok: false, error: "unavailable" });
+    await clickControl("confirm");
+    const remaining = JSON.parse(document.querySelector<HTMLTextAreaElement>("#cy-mcp-json")!.value);
+    expect(remaining).toEqual({ mcpServers: { two } });
+    await clickControl("confirm");
+    expect(addMcpServer.mock.calls.map(([config]) => config.name)).toEqual(["one", "two", "two", "two"]);
+  });
+
+  it.each(["保留", "修改", "重开"])("切换到表单后仅跳过同一弹窗已经成功的配置：%s", async (action) => {
+    await openJson([]);
+    const gate = Promise.withResolvers<{ ok: boolean }>();
+    addMcpServer.mockReturnValueOnce(gate.promise);
+    await clickControl("confirm");
+    if (action === "重开") {
+      await clickControl("cancel");
+      await clickControl("addServer");
+      await clickControl("jsonMode");
+      await setText("cy-mcp-json", JSON.stringify({
+        demo: { command: "node", args: [], env: { EXAMPLE_ONLY: "unchanged" } },
+      }));
+    }
+    await clickControl("formMode");
+    if (action === "修改") await setText("cy-mcp-args", "--new");
+    await act(async () => gate.resolve({ ok: true }));
+    await clickControl("confirm");
+    expect(addMcpServer).toHaveBeenCalledTimes(action === "保留" ? 1 : 2);
+    if (action === "修改") expect(addMcpServer.mock.calls[1][0].args).toEqual(["--new"]);
+  });
+
   it("部分失败后重试时保留超大数值参数和环境变量", async () => {
     await openJson([]);
     await setText("cy-mcp-json", '{"mcpServers":{"first":{"command":"first"},"retry":{"command":"second","args":[1e400,-1e400,42,false],"env":{"LIMIT":1e400}}}}');
