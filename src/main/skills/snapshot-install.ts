@@ -24,6 +24,7 @@ export interface SnapshotInstallOptions {
   /** 解压目标目录（user 区，即 userData/skills）。 */
   userSkillsDir: string;
   existsSync?: (p: string) => boolean;
+  lstatSync?: (p: string) => Pick<fs.Stats, "isSymbolicLink"> | undefined;
   mkdirSync?: (p: string, opts?: { recursive?: boolean }) => void;
   writeFileSync?: (p: string, content: string) => void;
   readdirSync?: (p: string) => string[];
@@ -55,6 +56,7 @@ export async function installSkillsSnapshot(options: SnapshotInstallOptions): Pr
     archivePath,
     userSkillsDir,
     existsSync = (p) => fs.existsSync(p),
+    lstatSync = (p) => fs.lstatSync(p, { throwIfNoEntry: false }),
     mkdirSync = (p, opts) => fs.mkdirSync(p, opts),
     writeFileSync = (p, c) => fs.writeFileSync(p, c, "utf8"),
     readdirSync = (p) => fs.readdirSync(p),
@@ -70,6 +72,13 @@ export async function installSkillsSnapshot(options: SnapshotInstallOptions): Pr
 
   if (!archivePath || !existsSync(archivePath)) return "no_archive";
 
+  // Windows 目录联接即使指向非空目录也可被 rmdir 删除。用户指定的链接不写哨兵、不替换。
+  try {
+    if (lstatSync(userSkillsDir)?.isSymbolicLink()) return "skipped_existing";
+  } catch (error) {
+    logger.warn(LogTag.Skills, "无法检查用户技能目录，跳过本次安装", error);
+    return "failed";
+  }
   const sentinel = snapshotSentinelPath(userSkillsDir);
   if (existsSync(sentinel)) return "skipped_sentinel";
 
@@ -97,7 +106,9 @@ export async function installSkillsSnapshot(options: SnapshotInstallOptions): Pr
     // 哨兵随完整目录一起提交；异常或崩溃残留不会被下一次启动误认作用户内容。
     writeFileSync(snapshotSentinelPath(staging), new Date().toISOString());
     // 只允许删除空目标；解压期间出现的用户文件必须令提交失败，不能递归清理。
-    if (existsSync(userSkillsDir)) rmdirSync(userSkillsDir);
+    const target = lstatSync(userSkillsDir);
+    if (target?.isSymbolicLink()) return "skipped_existing";
+    if (target) rmdirSync(userSkillsDir);
     renameSync(staging, userSkillsDir);
     staging = undefined;
     logger.info(LogTag.Skills, `已安装第三方 skills 快照 -> ${userSkillsDir} (${path.basename(archivePath)})`);

@@ -10,6 +10,7 @@ function makeFs(initial: Record<string, string> = {}) {
   return {
     files,
     existsSync: (p: string) => files.has(path.normalize(p)),
+    lstatSync: () => undefined,
     mkdirSync: vi.fn((_p: string) => undefined),
     mkdtempSync: (prefix: string) => `${prefix}fixture`,
     rmdirSync: vi.fn((_p: string) => undefined),
@@ -52,6 +53,7 @@ describe("installSkillsSnapshot", () => {
       archivePath: null,
       userSkillsDir: userDir,
       existsSync: fsMock.existsSync,
+      lstatSync: fsMock.lstatSync,
       mkdirSync: fsMock.mkdirSync,
       writeFileSync: fsMock.writeFileSync,
       readdirSync: fsMock.readdirSync,
@@ -88,6 +90,7 @@ describe("installSkillsSnapshot", () => {
       archivePath: archive,
       userSkillsDir: userDir,
       existsSync: fsMock.existsSync,
+      lstatSync: fsMock.lstatSync,
       mkdirSync: fsMock.mkdirSync,
       writeFileSync: fsMock.writeFileSync,
       readdirSync: fsMock.readdirSync,
@@ -108,6 +111,7 @@ describe("installSkillsSnapshot", () => {
       archivePath: archive,
       userSkillsDir: userDir,
       existsSync: fsMock.existsSync,
+      lstatSync: fsMock.lstatSync,
       mkdirSync: fsMock.mkdirSync,
       writeFileSync: fsMock.writeFileSync,
       readdirSync: fsMock.readdirSync,
@@ -129,6 +133,7 @@ describe("installSkillsSnapshot", () => {
       archivePath: archive,
       userSkillsDir: userDir,
       existsSync: fsMock.existsSync,
+      lstatSync: fsMock.lstatSync,
       mkdirSync: fsMock.mkdirSync,
       writeFileSync: fsMock.writeFileSync,
       readdirSync: fsMock.readdirSync,
@@ -153,6 +158,7 @@ describe("installSkillsSnapshot", () => {
       archivePath: archive,
       userSkillsDir: userDir,
       existsSync: fsMock.existsSync,
+      lstatSync: fsMock.lstatSync,
       mkdirSync: fsMock.mkdirSync,
       writeFileSync: fsMock.writeFileSync,
       readdirSync: fsMock.readdirSync,
@@ -229,6 +235,25 @@ describe("快照安装失败后的真实文件系统恢复", () => {
     expect(fs.existsSync(path.join(abandoned, "partial", "SKILL.md"))).toBe(true);
     expect(await installSkillsSnapshot({ ...input, extract: async (_, { dir }) => writeSkill(dir, "complete") })).toBe("installed");
     expect(fs.readdirSync(input.userSkillsDir).sort()).toEqual([SNAPSHOT_SENTINEL, "complete"]);
+  });
+
+  it.each(["before", "during"])("保留用户技能目录的联接，不向目标写哨兵（%s）", async (when) => {
+    const input = fixture();
+    const target = path.join(input.root, "actual");
+    fs.mkdirSync(target);
+    const link = () => fs.symlinkSync(target, input.userSkillsDir, process.platform === "win32" ? "junction" : "dir");
+    if (when === "before") link();
+    const extract = vi.fn(async (_: string, { dir }: { dir: string }) => {
+      writeSkill(dir, "archive");
+      if (when === "during") {
+        link();
+        writeSkill(target, "custom");
+      }
+    });
+    expect(await installSkillsSnapshot({ ...input, extract })).toBe("skipped_existing");
+    expect(extract).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+    expect(fs.lstatSync(input.userSkillsDir).isSymbolicLink()).toBe(true);
+    expect(fs.readdirSync(input.userSkillsDir)).toEqual(when === "before" ? [] : ["custom"]);
   });
 
   it("启动阶段已创建的空用户目录可以原子替换为完整快照", async () => {

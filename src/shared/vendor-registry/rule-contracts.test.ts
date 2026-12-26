@@ -21,6 +21,8 @@ const claude = (efforts: ReasoningEffort[] = five) => effort(efforts, {
 const CASES: readonly [string, readonly string[], ReasoningCapability][] = [
   ["chatgpt", ["gpt-6.1-terra"], effort(five)],
   ["chatgpt", ["gpt-6-sol", "gpt-6-luna", "gpt-5.6", "gpt-5.6-terra"], effort(five, { supportsProMode: true })],
+  ["chatgpt", ["gpt-6.3-astra"], effort(five, { supportsDisable: false, lowEffortFallback: "low" })],
+  ["chatgpt", ["gpt-6.2-astra", "gpt-6.2-sol"], effort(five, { supportsDisable: false, supportsProMode: true, lowEffortFallback: "low" })],
   ["chatgpt", ["gpt-6.1-sol", "gpt-6-astra"], effort(five, { supportsDisable: false, supportsProMode: true })],
   ["chatgpt", ["gpt-5", "gpt-5-mini"], effort(["minimal", "low", "medium", "high"])],
   ["chatgpt", ["o1-preview", "o3-mini"], effort(three)],
@@ -29,7 +31,7 @@ const CASES: readonly [string, readonly string[], ReasoningCapability][] = [
   // Opus 5.5 默认 medium；Opus 4.6 / Sonnet 4.6 没有 xhigh，最高为 max。
   ["claude", ["claude-opus-5", "claude-sonnet-5", "claude-opus-4-8", "claude-opus-4-7"], claude()],
   ["claude", ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-sonnet-5-5"], { ...claude(), supportsDisable: false }],
-  ["claude", ["claude-opus-5-5"], { ...claude(), supportsDisable: false, defaultEffort: "medium" }],
+  ["claude", ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"], { ...claude(), supportsDisable: false, defaultEffort: "medium" }],
   ["claude", ["claude-opus-4-6", "claude-sonnet-4-6"], claude(["low", "medium", "high", "max"])],
   ["deepseek", ["deepseek-flash", "deepseek-v4-pro", "deepseek-v4-flash-vision-exp"], effort(["low", "high", "max"], {
     control: "toggle-effort", requestStyle: "thinking-type", defaultEffort: "high", autoEffort: "high",
@@ -45,7 +47,7 @@ const CASES: readonly [string, readonly string[], ReasoningCapability][] = [
   ["kimi", ["kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k2-thinking"], fixed],
   ["kimi", ["kimi-k2.6"], toggle({ keepOnTools: true })],
   ["kimi", ["kimi-k2.5"], toggle({ keepOnTools: false })],
-  ["minimax", ["MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview"], effort(five, {
+  ["minimax", ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview"], effort(five, {
     control: "toggle-effort", requestStyle: "anthropic-adaptive", supportsDisable: false, defaultEffort: "high", autoEffort: "high",
   })],
   ["minimax", ["MiniMax-M3"], toggle({ requestStyle: "anthropic-adaptive", defaultMode: "off" })],
@@ -55,6 +57,7 @@ const CASES: readonly [string, readonly string[], ReasoningCapability][] = [
   ["grok", ["grok-4.20-multi-agent"], fixed],
   ["grok", ["grok-4.7", "grok-4.6"], effort(["low", "medium", "high", "xhigh"], { supportsDisable: false, defaultEffort: "high" })],
   ["grok", ["grok-4.5", "grok-4.20"], effort(three, { supportsDisable: false, defaultEffort: "high" })],
+  ["gemini", ["gemini-helium"], effort(["minimal", "low", "medium", "high", "xhigh"], { supportsDisable: false, defaultEffort: "high", lowEffortFallback: "minimal" })],
   ["gemini", ["gemini-3.8-flash", "gemini-3.1-pro", "gemini-2.5-pro"], effort(three, { supportsDisable: false })],
   ["gemini", ["gemini-2.5-flash", "gemini-2.5-flash-lite"], effort(three, { control: "toggle-effort" })],
 ];
@@ -68,6 +71,7 @@ describe("历史型号的完整推理行为契约", () => {
   test.each([
     ["deepseek", "deepseek-chat"], ["deepseek", "deepseek-reasoner"],
     ["kimi", "kimi-k2.7-code-other"], ["grok", "grok-build-0.1"],
+    ["claude", "claude-opus-5-6-preview"], ["claude", "claude-sonnet-5-6-preview"], ["gemini", "gemini-helium-preview"],
     ["other", "other-thinking"], ["gemini", "gemini-unlisted"],
   ])("%s / %s 保留未知单例，邻近后缀不自动扩充精确规则", (provider, model) => {
     expect(resolveReasoningCapability(provider, model)).toBe(UNKNOWN_REASONING_CAPABILITY);

@@ -1,3 +1,4 @@
+import { readConversationPage } from "./conversation-projection-pages";
 import { runShellJobCommand } from "./shell-job-repository";
 import { parentPort, workerData } from "node:worker_threads";
 import { importRuns, runCommand } from "./conversation-run-repository";
@@ -266,7 +267,7 @@ async function execute(method: string, args: any[]): Promise<unknown> {
           if (pending) {
             chats.completePendingDispatch(id, pending.messageId);
           }
-          const result = chats.claimPendingMessage(id);
+          const result = chats.claimPendingMessage(id, args[1]);
           if (result.ok && result.claimed && result.userMessage) {
             reconcilePending(id);
             const request = database.db.prepare('SELECT run_id,status FROM conversation_requests WHERE conversation_id=? AND request_id=?').get(id, result.userMessage.id);
@@ -339,6 +340,8 @@ async function execute(method: string, args: any[]): Promise<unknown> {
       return database.entries(id, true, args[1]
         ? ['background_event_pending', 'background_event', 'background_event_retired', 'user', 'assistant', 'turn_rewind', 'turn_tombstone']
         : ['background_event_pending', 'background_event', 'background_event_retired']);
+    if (name === 'page')
+      return readConversationPage(database, id, args[1], args[2]);
     if (name === 'audit')
       return database.entries(id, true);
     if (name === 'append')
