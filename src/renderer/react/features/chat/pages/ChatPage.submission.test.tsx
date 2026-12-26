@@ -15,9 +15,10 @@ vi.mock("../../../components/feedback/FeedbackProvider", () => ({
   useFeedback: () => ({ alert, confirm, notice }),
 }));
 vi.mock("../components/ChatPageNavigation", () => ({
-  ChatPageNavigation: ({ onNewTask, onSelectSession }: ChatPageNavigationProps) => (
+  ChatPageNavigation: ({ onNewTask, onSelectSession, onModeChange }: ChatPageNavigationProps) => (
     <>
       <button onClick={onNewTask}>New task</button>
+      <button onClick={() => onModeChange("code")}>Code</button>
       <button onClick={() => onSelectSession("B")}>Select B</button>
     </>
   ),
@@ -73,19 +74,25 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   localStorage.clear();
+  window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
 
-async function render(activeSession: ChatSession | null) {
+async function render(activeSession: ChatSession | null, otherSessions: ChatSession[] = [], listGate?: Promise<void>) {
   const unsubscribe = () => () => {};
+  const sessions = [...(activeSession ? [activeSession] : []), ...otherSessions];
   const store = {
-    list: vi.fn(async () => activeSession ? [{ ...activeSession, messageCount: 0 }] : []),
-    get: vi.fn<ChatStoreApi["get"]>(async () => activeSession),
+    list: vi.fn(async (options?: { mode?: string }) => {
+      if (listGate) await listGate;
+      return sessions.filter((entry) => !options?.mode || entry.mode === options.mode)
+        .map((entry) => ({ ...entry, messageCount: 0 }));
+    }),
+    get: vi.fn<ChatStoreApi["get"]>(async (id: string) => sessions.find((entry) => entry.id === id) ?? null),
     create: vi.fn<ChatStoreApi["create"]>(),
     getSidebarOrganization: vi.fn(async () => null),
-    onChanged: vi.fn<ChatStoreApi["onChanged"]>(unsubscribe),
+    onChanged: vi.fn<NonNullable<ChatStoreApi["onChanged"]>>(unsubscribe),
     onSidebarOrganizationChanged: unsubscribe,
-    onReactSwitchSession: unsubscribe,
+    onReactSwitchSession: vi.fn<ChatStoreApi["onReactSwitchSession"]>(() => () => {}),
     setActiveSession: vi.fn(),
     pendingList: vi.fn(async () => []),
     pendingClaim: vi.fn<ChatStoreApi["pendingClaim"]>().mockResolvedValue({ ok: true, claimed: false }),
@@ -626,4 +633,92 @@ it.each([false, true])("草稿去重并按序入队，首条失败时可继续�
   } finally {
     await act(async () => claim.resolve({ ok: true, claimed: false }));
   }
+});
+
+it.each(["通知", "冷启动链接"])("%s 打开另一模式的会话后，输入框发送到指定会话", async (entry) => {
+  const newest = { ...session, id: "newer-code", mode: "code" as const };
+  const target = { ...newest, id: "requested-code" };
+  if (entry === "冷启动链接") window.history.replaceState(null, "", `/?sessionId=${target.id}`);
+  const store = await render(session, [newest, target]);
+  if (entry === "通知") {
+    const [open] = store.onReactSwitchSession.mock.calls[0];
+    await act(async () => open(target.id));
+  }
+  expect(new URL(location.href).searchParams.get("sessionId")).toBe(target.id);
+  await click("Send A");
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(target.id, expect.objectContaining({ rawContent: "A" }));
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(target.id, target.mode);
+});
+
+it("冷启动跨模式链接加载目标列表，迟到的列表响应保留指定会话", async () => {
+  const newest = { ...session, id: "newest-learn", mode: "learn" as const };
+  const target = { ...newest, id: "requested-learn" };
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "chat");
+  window.history.replaceState(null, "", `/?sessionId=${target.id}`);
+  const gate = Promise.withResolvers<void>();
+  const store = await render(session, [newest, target], gate.promise);
+  await act(async () => gate.resolve());
+  expect(store.list).toHaveBeenCalledWith({ mode: "learn" });
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(target.id, target.mode);
+  expect(store.get).not.toHaveBeenCalledWith(newest.id);
+});
+
+it.each(["Code", "New task"])("手动选择 %s 后，已开始和排队中的旧通知不再切换发送目标", async (action) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  const first = { ...session, mode: "work" as const };
+  const delayed = { ...first, id: "delayed" };
+  const queued = { ...first, id: "queued" };
+  const code = { ...session, id: "code", mode: "code" as const };
+  const created = { ...first, id: "created" };
+  const store = await render(first, [delayed, queued, code]);
+  const history = Promise.withResolvers<ChatSession>();
+  store.get.mockReturnValueOnce(history.promise);
+  const [open] = store.onReactSwitchSession.mock.calls[0];
+  await act(async () => { open(delayed.id); open(queued.id); });
+  expect(store.get).toHaveBeenLastCalledWith(delayed.id);
+  await click(action);
+  await act(async () => history.resolve(delayed));
+  expect(store.get).not.toHaveBeenCalledWith(queued.id);
+  expect(new URL(location.href).searchParams.has("sessionId")).toBe(false);
+  store.create.mockResolvedValue(created);
+  if (action === "New task") store.get.mockResolvedValueOnce(created);
+  await click("Send A");
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(
+    action === "Code" ? code.id : created.id, expect.objectContaining({ rawContent: "A" }),
+  );
+});
+
+it.each([false, true])("列表返回时保留仍在加载的新外部会话（同时收到会话列表变更=%s）", async (notifyChange) => {
+  const first = { ...session, id: "first-learn", mode: "learn" as const };
+  const second = { ...first, id: "second-learn" };
+  const store = await render(session, [first, second]);
+  const [open] = store.onReactSwitchSession.mock.calls[0];
+  const listGate = Promise.withResolvers<void>();
+  const listSessions = store.list.getMockImplementation()!;
+  store.list.mockImplementation(async (options) => {
+    if (options?.mode === first.mode) await listGate.promise;
+    return listSessions(options);
+  });
+  const secondSessionGate = Promise.withResolvers<void>();
+  const getSession = store.get.getMockImplementation()!;
+  store.get.mockImplementation(async (id) => {
+    if (id === second.id) await secondSessionGate.promise;
+    return getSession(id);
+  });
+
+  await act(async () => open(first.id));
+  expect(store.list).toHaveBeenCalledWith({ mode: first.mode });
+  await act(async () => open(second.id));
+  expect(store.get).toHaveBeenCalledWith(second.id);
+  if (notifyChange) {
+    const [onChanged] = store.onChanged.mock.calls[0];
+    await act(async () => onChanged());
+  }
+  await act(async () => listGate.resolve());
+  await act(async () => secondSessionGate.resolve());
+
+  expect(new URL(location.href).searchParams.get("sessionId")).toBe(second.id);
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(second.id, second.mode);
+  await click("Send A");
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(second.id, expect.objectContaining({ rawContent: "A" }));
 });
