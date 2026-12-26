@@ -136,8 +136,17 @@ def run():
     lock = directory / "lock.json"
     fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     lock_stream = os.fdopen(fd, "r+")
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(json.dumps({"phase": "busy"}), flush=True)
+        return
     regular_owned(lock)
+    if args.mode == "rollback":
+        # 取得锁之前，另一个 worker 可能已经提交健康状态或换了一笔事务。
+        if load_state(state_file)[0] != state or state["phase"] not in ("armed", "installed"):
+            print(json.dumps({"phase": "busy"}), flush=True)
+            return
     lock_stream.seek(0)
     lock_stream.truncate()
     json.dump({"pid": os.getpid(), "start": process_start(os.getpid()), "token": state["token"]}, lock_stream)
@@ -163,6 +172,9 @@ def run():
     try:
         print(json.dumps({"phase": "ready"}), flush=True)
         if sys.stdin.readline().strip() != "install":
+            if args.mode == "rollback":
+                # 恢复方可能已在锁内清理旧版本，或校验失败并保留了恢复材料。
+                return
             raise RuntimeError("preparation cancelled")
         committed = True
         if args.mode == "install":
@@ -228,6 +240,9 @@ def run():
                 time.sleep(0.1)
         raise RuntimeError("interrupted installation recovered on next start")
     except Exception as error:
+        if args.mode == "rollback" and not committed:
+            # 握手期间发生断管或中止时，下一次启动仍需根据原日志恢复。
+            raise
         kill_launch(child)
         # Never overwrite a file that the user replaced independently.
         current = digest(target)

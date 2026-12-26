@@ -76,11 +76,15 @@ export async function readAppImageJournal(target: string): Promise<AppImageJourn
 }
 
 async function workerAlive(directory: string): Promise<boolean> {
+  // PID 只用于快速排除活跃进程。截断和写入之间读到的内容不能代替 flock。
   try {
     await ownedFile(path.join(directory, "lock.json"));
     const lock = JSON.parse(await readFile(path.join(directory, "lock.json"), "utf8"));
-    return Number.isInteger(lock.pid) && lock.start != null && await processStart(lock.pid) === lock.start;
-  } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+    return Number.isInteger(lock?.pid) && lock.start != null && await processStart(lock.pid) === lock.start;
+  } catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 export interface AppImageTransactionOptions {
@@ -142,7 +146,9 @@ export class AppImageTransaction {
     const pid = this.options.parentPid ?? process.pid;
     const start = await processStart(pid);
     if (!start) throw new Error("APPIMAGE_UPDATE_PARENT_MISSING");
-    const worker = spawn("python3", [path.join(directory, "worker.py"), "--state", candidate,
+    // 恢复时用随包脚本抢锁，不改写可能仍由上一笔更新使用的 worker.py。
+    const script = mode === "rollback" ? this.options.workerScript : path.join(directory, "worker.py");
+    const worker = spawn("python3", [script, "--state", candidate,
       "--mode", mode, "--parent", String(pid), "--parent-start", start], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
     this.workerClosed = new Promise<void>((resolve) => worker.once("close", resolve));
     this.worker = worker; this.input = worker.stdin;
@@ -164,9 +170,13 @@ export class AppImageTransaction {
       const worker = this.worker!;
       const failed = () => { finish(); reject(new Error("APPIMAGE_UPDATE_WORKER_FAILED")); };
       const timer = setTimeout(failed, 5000);
-      const finish = () => { clearTimeout(timer); this.waitPhase = null; worker.off("error", failed); worker.off("exit", failed); };
-      this.waitPhase = (phase) => { if (phase === expected) { finish(); resolve(); } };
-      worker.once("error", failed); worker.once("exit", failed);
+      const finish = () => { clearTimeout(timer); this.waitPhase = null; worker.off("error", failed); worker.off("close", failed); };
+      this.waitPhase = (phase) => {
+        if (phase === expected) { finish(); resolve(); }
+        else if (phase === "busy") { finish(); reject(new Error("APPIMAGE_UPDATE_BUSY")); }
+      };
+      // 等 stdout 读完再判失败，抢锁失败的 worker 会在报告 busy 后立即退出。
+      worker.once("error", failed); worker.once("close", failed);
       send?.();
     });
   }
@@ -203,18 +213,29 @@ export class AppImageTransaction {
     if (!state || !["armed", "installed"].includes(state.phase)) return false;
     const directory = appImageUpdateDirectory(state.target);
     if (await workerAlive(directory)) return false;
-    const current = await hashFile(state.target);
-    if (current === state.oldSha512) {
-      await atomicJson(path.join(directory, "state.json"), { ...state, phase: "failed" });
-      await unlink(state.stage).catch(() => {}); await unlink(state.backup).catch(() => {});
-      return false;
+    // ready 表示 worker 已独占原锁文件，校验、清理和回滚都在它释放锁之前完成。
+    try {
+      await this.startWorker(directory, "rollback");
+      const pending = await readAppImageJournal(state.target);
+      if (pending?.token !== state.token || pending.phase !== state.phase) return false;
+      await ownedFile(state.target);
+      const current = await hashFile(state.target);
+      if (current === state.oldSha512) {
+        await atomicJson(path.join(directory, "state.json"), { ...state, phase: "failed" });
+        await unlink(state.stage).catch(() => {}); await unlink(state.backup).catch(() => {});
+        return false;
+      }
+      if (current !== state.newSha512) throw new Error("APPIMAGE_UPDATE_CURRENT_CHANGED");
+      await ownedFile(state.backup);
+      if (await hashFile(state.backup) !== state.oldSha512) throw new Error("APPIMAGE_UPDATE_BACKUP_CHANGED");
+      await this.arm();
+      return true;
+    } catch (error) {
+      if (error instanceof Error && error.message === "APPIMAGE_UPDATE_BUSY") return false;
+      throw error;
+    } finally {
+      if (!this.armed) await this.cancel();
     }
-    if (current !== state.newSha512) throw new Error("APPIMAGE_UPDATE_CURRENT_CHANGED");
-    await ownedFile(state.backup);
-    if (await hashFile(state.backup) !== state.oldSha512) throw new Error("APPIMAGE_UPDATE_BACKUP_CHANGED");
-    await copyWorker(this.options.workerScript, directory);
-    await this.startWorker(directory, "rollback"); await this.arm();
-    return true;
   }
 
   async relaunchCurrent(): Promise<void> {

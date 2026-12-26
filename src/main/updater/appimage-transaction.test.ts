@@ -122,7 +122,7 @@ describe.skipIf(process.platform !== "linux")("AppImage 文件与进程事务", 
     expect((await readAppImageJournal(c.target))?.phase).toBe("failed");
     expect(await readFile(c.target,"utf8")).toBe(oldImage());
   },15000);
-  it("worker 被杀且新版本未确认时，下次启动恢复上一版", async () => {
+  it.each([false, true])("worker 被杀且新版本未确认时，下次启动恢复上一版（空锁文件：%s）", async (emptyLock) => {
     const c=await setup("hang");await install(c);
     await wait(async()=> (await readAppImageJournal(c.target))?.phase==="installed");
     await wait(async()=>{try{return await readFile(path.join(directory,"new.pid"),"utf8");}catch{return false;}});
@@ -132,18 +132,75 @@ describe.skipIf(process.platform !== "linux")("AppImage 文件与进程事务", 
     process.kill(-Number(await readFile(path.join(directory,"new.pid"),"utf8")),"SIGKILL");
     const owner=await parent();const recovery=new AppImageTransaction({target:c.target,currentVersion:"1.0.1",hostVersion:"0.1.5",workerScript,parentPid:owner.pid});transactions.push(recovery);
     const journal=(await readAppImageJournal(c.target))!;
+    if (emptyLock) await writeFile(path.join(appImageUpdateDirectory(c.target), "lock.json"), "");
     await writeFile(path.join(appImageUpdateDirectory(c.target),`restore-${journal.token}.AppImage`),"interrupted partial restore");
     expect(await recovery.recoverInterrupted()).toBe(true);owner.kill();
     await waitForOldLaunch(c.target);
     expect((await readAppImageJournal(c.target))?.phase).toBe("rolled_back");
     expect(await readFile(c.target,"utf8")).toBe(oldImage());
   },15000);
+  it("armed 阶段锁内容损坏时，持锁期间不清理，进程退出后再恢复", async () => {
+    const c = await setup();
+    await c.transaction.prepare(c.installer, hash(c.body), "1.0.1");
+    await c.transaction.arm();
+    const state = (await readAppImageJournal(c.target))!;
+    const lock = await readWorkerLock(c.target);
+    const lockFile = path.join(appImageUpdateDirectory(c.target), "lock.json");
+    const recovery = new AppImageTransaction({
+      target: c.target, currentVersion: "1.0.0", hostVersion: "0.1.5", workerScript,
+    });
+    transactions.push(recovery);
+    // 只截断内容，保留原 inode 上真实 worker 持有的 flock。
+    await writeFile(lockFile, "");
+    expect(await recovery.recoverInterrupted()).toBe(false);
+    expect(await readAppImageJournal(c.target)).toEqual(state);
+    expect(await readFile(state.stage, "utf8")).toBe(c.body);
+    expect(await readFile(state.backup, "utf8")).toBe(oldImage());
+    expect(await readFile(lockFile, "utf8")).toBe("");
+
+    process.kill(lock.pid, "SIGKILL");
+    await wait(() => !c.transaction.canInstall());
+    await writeFile(lockFile, '{"pid":');
+    expect(await recovery.recoverInterrupted()).toBe(false);
+    expect((await readAppImageJournal(c.target))?.phase).toBe("failed");
+    expect(await readFile(c.target, "utf8")).toBe(oldImage());
+    for (const file of [state.stage, state.backup]) {
+      await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await recovery.recoverInterrupted()).toBe(false);
+  }, 15000);
   it("符号链接目标被拒绝，外部文件不被覆盖", async () => {
     const c=await setup();const link=path.join(directory,"linked.AppImage");await symlink(c.target,link);
     const transaction=new AppImageTransaction({target:link,currentVersion:"1.0.0",hostVersion:"0.1.5",workerScript});
     await expect(transaction.prepare(c.installer,hash(c.body),"1.0.1")).rejects.toThrow("UNSAFE_FILE");
     expect(await readFile(c.target,"utf8")).toBe(oldImage());
   });
+  it("锁损坏且备份校验失败时保留事务并释放锁，修复备份后仍可恢复", async () => {
+    const c = await setup();
+    await c.transaction.prepare(c.installer, hash(c.body), "1.0.1");
+    await c.transaction.arm();
+    const lock = await readWorkerLock(c.target);
+    process.kill(lock.pid, "SIGKILL");
+    await wait(() => !c.transaction.canInstall());
+    const journal = (await readAppImageJournal(c.target))!;
+    // 模拟替换文件后、把 armed 改写成 installed 前断电。
+    await writeFile(c.target, c.body);
+    await writeFile(journal.backup, "damaged");
+    await writeFile(path.join(appImageUpdateDirectory(c.target), "lock.json"), "null");
+    const recovery = new AppImageTransaction({
+      target: c.target, currentVersion: "1.0.1", hostVersion: "0.1.5", workerScript, parentPid: c.owner.pid,
+    });
+    transactions.push(recovery);
+    await expect(recovery.recoverInterrupted()).rejects.toThrow("BACKUP_CHANGED");
+    expect(await readAppImageJournal(c.target)).toEqual(journal);
+    expect(await readFile(c.target, "utf8")).toBe(c.body);
+    expect(await readFile(journal.backup, "utf8")).toBe("damaged");
+    await writeFile(journal.backup, oldImage());
+    expect(await recovery.recoverInterrupted()).toBe(true);
+    c.owner.kill();
+    await waitForOldLaunch(c.target);
+    expect(await readFile(c.target, "utf8")).toBe(oldImage());
+  }, 15000);
   it("更新目录里的 worker 符号链接不会覆盖外部文件", async () => {
     const c=await setup();const external=path.join(directory,"external.txt");await writeFile(external,"keep");
     await import("node:fs/promises").then(fs=>fs.mkdir(appImageUpdateDirectory(c.target),{mode:0o700}));
