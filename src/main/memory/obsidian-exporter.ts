@@ -471,8 +471,9 @@ function commitVaultExport(root: string, notes: Map<string, string>): void {
       fs.copyFileSync(source, file, fs.constants.COPYFILE_EXCL);
       created.set(file, source);
     }
+    const confirmSnapshot = snapshot?.capture();
     fs.renameSync(stagedManifest, manifestPath);
-    snapshot?.commit();
+    confirmSnapshot?.();
   } catch (error) {
     for (const [file, source] of created) {
       try {
@@ -486,7 +487,7 @@ function commitVaultExport(root: string, notes: Map<string, string>): void {
     for (const [file, backup] of backups) {
       try {
         fs.copyFileSync(backup, file, fs.constants.COPYFILE_EXCL);
-        snapshot?.restored(file);
+        snapshot?.restored(file, backup);
       } catch { keepBackup = true; }
     }
     if (keepBackup) throw new Error(`导出失败，未能完全恢复。请保留并检查备份目录：${stage}`, { cause: error });

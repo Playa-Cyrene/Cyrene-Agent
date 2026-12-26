@@ -26,6 +26,13 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+// 用新文件替换，避免依赖文件系统的时间戳精度。
+function replaceWithSameContent(file: string): void {
+  const temp = file + ".tmp"
+  fs.copyFileSync(file, temp)
+  fs.renameSync(temp, file)
+}
+
 describe("vault watcher", () => {
   let vaultDir: string
 
@@ -153,15 +160,148 @@ describe("vault watcher", () => {
     await expect.poll(() => content(item.id), { timeout: 8000 }).toBe("用户后续编辑")
   }, 24000)
 
+  it("同一记忆的副本回流后，原件在防抖期内撤销并重新保存仍以原件为准", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { saveObsidianVaultConfig } = await import("./obsidian-vault-config")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    const { startVaultWatcher } = await import("./obsidian-importer")
+    const item = await memoryStore.addL2Memory({ content: "初稿", triggerText: "t", sourceConversationId: "c", isPinned: false })
+    saveObsidianVaultConfig({ vaultPath: vaultDir, autoSync: false })
+    expect((await exportMemoryToObsidianVault(vaultDir)).ok).toBe(true)
+    const dir = path.join(vaultDir, "记忆")
+    const file = path.join(dir, `${item.id}.md`)
+    const original = fs.readFileSync(file, "utf8").replaceAll("初稿", "原件正文")
+    const current = async () => (await memoryStore.getAllL2()).find((m) => m.id === item.id)?.content
+
+    startVaultWatcher(vaultDir)
+    fs.writeFileSync(file, original)
+    await expect.poll(current, { timeout: 8000 }).toBe("原件正文")
+    fs.writeFileSync(path.join(dir, "副本.md"), original.replaceAll("原件正文", "副本正文"))
+    await expect.poll(current, { timeout: 8000 }).toBe("副本正文")
+
+    fs.writeFileSync(file, original.replaceAll("原件正文", "临时编辑"))
+    fs.writeFileSync(file, original)
+    await expect.poll(current, { timeout: 8000 }).toBe("原件正文")
+    const saved = JSON.parse(fs.readFileSync(path.join(electronMock.userDataDir, "memory.json"), "utf8"))
+    expect(saved.l2).toContainEqual(expect.objectContaining({ id: item.id, content: "原件正文" }))
+  }, 30000)
+
+  it("读取后文件被同内容替换，迟到确认只去重当时读取的版本", async () => {
+    const { watchVaultFiles, prepareVaultImport } = await import("./obsidian-vault-snapshot")
+    const file = path.join(vaultDir, "原件.md")
+    fs.writeFileSync(file, "A")
+    watchVaultFiles(vaultDir)
+    const accept = prepareVaultImport("原件.md", "A")!
+    replaceWithSameContent(file)
+    accept()
+
+    const next = prepareVaultImport("原件.md", "A")
+    expect(next).toBeDefined()
+    next!()
+    expect(prepareVaultImport("原件.md", "A")).toBeUndefined()
+  })
+
+  it.each(["未修改", "用户已重存", "恢复后版本暂不可读"])("恢复已确认的备份时区分程序回滚和用户重存（%s）", async (scenario) => {
+    const { watchVaultFiles, prepareVaultImport, prepareVaultSnapshot } = await import("./obsidian-vault-snapshot")
+    const dir = path.join(vaultDir, "记忆")
+    fs.mkdirSync(dir)
+    const file = path.join(dir, "原件.md")
+    fs.writeFileSync(file, "A")
+    watchVaultFiles(dir)
+    prepareVaultImport("原件.md", "A")!()
+    if (scenario === "用户已重存") replaceWithSameContent(file)
+
+    const snapshot = prepareVaultSnapshot(dir, new Map([["记忆/原件.md", "B"]]))!
+    const backup = path.join(vaultDir, "备份")
+    snapshot.beforeReplace(file)
+    fs.renameSync(file, backup)
+    fs.copyFileSync(backup, file)
+    const stub = scenario === "恢复后版本暂不可读"
+      ? vi.spyOn(fs, "lstatSync").mockImplementation(() => { throw new Error("文件被占用") })
+      : undefined
+    try {
+      snapshot.restored(file, backup)
+    } finally {
+      stub?.mockRestore()
+    }
+    expect(!!prepareVaultImport("原件.md", "A")).toBe(scenario === "用户已重存")
+    replaceWithSameContent(file)
+    expect(prepareVaultImport("原件.md", "A")).toBeDefined()
+  })
+
+  it("已读到用户修改的正文时，版本暂不可读不阻止回流", async () => {
+    const { watchVaultFiles, prepareVaultImport } = await import("./obsidian-vault-snapshot")
+    const file = path.join(vaultDir, "原件.md")
+    fs.writeFileSync(file, "A")
+    watchVaultFiles(vaultDir)
+    prepareVaultImport("原件.md", "A")!()
+    const stub = vi.spyOn(fs, "lstatSync").mockImplementation(() => { throw new Error("文件被占用") })
+    try {
+      expect(prepareVaultImport("原件.md", "A")).toBeUndefined()
+      fs.writeFileSync(file, "B")
+      expect(prepareVaultImport("原件.md", "B")).toBeDefined()
+    } finally {
+      stub.mockRestore()
+    }
+  })
+
+  it("仅文件权限等元数据变化时不重新导入已确认的正文", async () => {
+    const { watchVaultFiles, prepareVaultImport } = await import("./obsidian-vault-snapshot")
+    const file = path.join(vaultDir, "原件.md")
+    fs.writeFileSync(file, "A")
+    watchVaultFiles(vaultDir)
+    prepareVaultImport("原件.md", "A")!()
+    // 模拟 POSIX chmod，只有 ctime 发生变化，正文和 mtime 不变。
+    const stat = fs.lstatSync(file, { bigint: true })
+    stat.ctimeNs += 1n
+    const stub = vi.spyOn(fs, "lstatSync").mockReturnValueOnce(stat)
+    try {
+      expect(prepareVaultImport("原件.md", "A")).toBeUndefined()
+    } finally {
+      stub.mockRestore()
+    }
+  })
+
+  it("清单提交后版本暂不可读，仍能过滤程序的延迟事件并接收同内容重存", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    const { watchVaultFiles, prepareVaultImport, MANIFEST_FILE } = await import("./obsidian-vault-snapshot")
+    const item = await memoryStore.addL2Memory({ content: "原件正文", triggerText: "t", sourceConversationId: "c", isPinned: false })
+    const dir = path.join(vaultDir, "记忆")
+    const name = `${item.id}.md`
+    const file = path.join(dir, name)
+    fs.mkdirSync(dir)
+    watchVaultFiles(dir)
+    const stat = fs.lstatSync
+    const stub = vi.spyOn(fs, "lstatSync").mockImplementation((target, options) => {
+      if (target === file && fs.existsSync(path.join(vaultDir, MANIFEST_FILE))) throw new Error("文件被占用")
+      return stat(target, options)
+    })
+    try {
+      expect((await exportMemoryToObsidianVault(vaultDir)).ok).toBe(true)
+    } finally {
+      stub.mockRestore()
+    }
+    const text = fs.readFileSync(file, "utf8")
+    expect(prepareVaultImport(name, text)).toBeUndefined()
+    replaceWithSameContent(file)
+    expect(prepareVaultImport(name, text)).toBeDefined()
+  })
+
   it("失败的回流可重试，迟到确认不覆盖新的导出基准", async () => {
     const { watchVaultFiles, prepareVaultSnapshot, prepareVaultImport, forgetVaultFile } = await import("./obsidian-vault-snapshot")
     const dir = path.join(vaultDir, "记忆")
     fs.mkdirSync(dir)
     watchVaultFiles(dir)
+    const file = path.join(dir, "React.md")
+    fs.writeFileSync(file, "第一次编辑")
     const late = prepareVaultImport("React.md", "第一次编辑")
     expect(late).toBeDefined()
     expect(prepareVaultImport("React.md", "第一次编辑")).toBeDefined()
-    prepareVaultSnapshot(dir, new Map([["记忆/React.md", "新导出"]]))!.commit()
+    const snapshot = prepareVaultSnapshot(dir, new Map([["记忆/React.md", "新导出"]]))!
+    fs.writeFileSync(file, "新导出")
+    const confirm = snapshot.capture()
+    confirm()
     late!()
     expect(prepareVaultImport("React.md", "新导出")).toBeUndefined()
     if (process.platform === "win32" || process.platform === "darwin") {

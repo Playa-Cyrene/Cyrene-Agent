@@ -51,14 +51,30 @@ function fileKey(name: string): string {
 function fileVersion(file: string): string | undefined {
   const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!stat?.isFile()) return;
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  // chmod 等元数据操作也会更新 ctime，不能据此认定正文被重新保存。
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
 }
+
+// 监听和回滚时文件可能正被编辑器占用。短暂失败重试一次，不能因此丢掉已读到的正文。
+function tryFileVersion(file: string): string | undefined {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return fileVersion(file);
+    } catch {
+      // 仍无法读取时保留内容校验。
+    }
+  }
+  return;
+}
+
+// 初始版本可能包含离线编辑，仅用于识别我们恢复的备份。已确认的正文同时核对文件版本和内容。
+type VaultFile =
+  | { source: "initial"; version: string }
+  | { source: "confirmed"; version: string | undefined; hash: string };
 
 interface VaultSnapshot {
   dir: string;
-  hashes: Map<string, string>;
-  // 启动时的磁盘内容可能来自离线编辑，仅用于辨认本进程实际恢复过的备份。
-  initial: Map<string, { version: string; restored: boolean }>;
+  files: Map<string, VaultFile>;
 }
 
 let active: VaultSnapshot | undefined;
@@ -67,8 +83,8 @@ const prefix = L2_DIR + "/";
 export function watchVaultFiles(dir: string | null): void {
   active = undefined;
   if (!dir) return;
-  const initial: VaultSnapshot["initial"] = new Map();
-  active = { dir, initial, hashes: new Map() };
+  const files = new Map<string, VaultFile>();
+  active = { dir, files };
   // 仅读取清单内的普通文件，不扫描用户的其他笔记。
   let owned: Set<string>;
   try {
@@ -79,67 +95,73 @@ export function watchVaultFiles(dir: string | null): void {
   for (const name of owned) {
     if (!name.startsWith(prefix)) continue;
     const file = path.join(dir, name.slice(prefix.length));
-    try {
-      const version = fileVersion(file);
-      if (version) initial.set(fileKey(path.basename(file)), { version, restored: false });
-    } catch {
-      // 暂时不能读取的文件，收到编辑事件时仍按正常流程处理。
-    }
+    const version = tryFileVersion(file);
+    if (version) files.set(fileKey(path.basename(file)), { source: "initial", version });
   }
 }
 
 /** 监听启动后的首次外部保存即使字节相同也要回流，不能被后续回滚合并掉。 */
 export function noteVaultEvent(name: string): void {
   const key = fileKey(name);
-  if (active?.initial.get(key)?.restored === false) active.initial.delete(key);
+  if (active?.files.get(key)?.source === "initial") active.files.delete(key);
 }
 
 /** 清单提交后才登记写入版本。回滚保留原基准，避免吞掉备份中尚在防抖的用户编辑。 */
 export function prepareVaultSnapshot(dir: string, notes: ReadonlyMap<string, string>) {
   const target = active;
   if (!target || target.dir !== fs.realpathSync.native(dir)) return;
-  const hashes = new Map<string, string>();
-  for (const [name, content] of notes) {
-    if (name.startsWith(prefix)) hashes.set(fileKey(name.slice(prefix.length)), digest(content));
-  }
   return {
-    commit() {
-      target.initial.clear();
-      target.hashes = hashes;
+    // 先采集已落地笔记的版本，清单提交后只切换内存记录，避免再访问文件系统。
+    capture() {
+      const files = new Map<string, VaultFile>();
+      for (const [name, content] of notes) {
+        if (!name.startsWith(prefix)) continue;
+        const file = name.slice(prefix.length);
+        const version = fileVersion(path.join(dir, file));
+        if (version) files.set(fileKey(file), { source: "confirmed", version, hash: digest(content) });
+      }
+      return () => { target.files = files; };
     },
     beforeReplace(file: string) {
       if (path.dirname(file) !== dir) return;
       const key = fileKey(path.basename(file));
-      const entry = target.initial.get(key);
+      const entry = target.files.get(key);
       // 文件可能已保存而 fs.watch 仍未投递。此时备份含用户编辑，恢复后仍须回流。
-      if (entry && fileVersion(file) !== entry.version) target.initial.delete(key);
+      if (entry && fileVersion(file) !== entry.version) target.files.delete(key);
     },
-    restored(file: string) {
+    restored(file: string, backup: string) {
       if (path.dirname(file) !== dir) return;
       const key = fileKey(path.basename(file));
-      if (!target.initial.has(key)) return;
-      const version = fileVersion(file);
-      if (version) target.initial.set(key, { version, restored: true });
+      const entry = target.files.get(key);
+      if (!entry) return;
+      // 复制备份会产生新版本，只迁移替换前仍有效的记录。
+      const hash = entry.source === "confirmed" ? entry.hash : digest(fs.readFileSync(backup, "utf8"));
+      target.files.set(key, { source: "confirmed", version: tryFileVersion(file), hash });
     },
   };
 }
 
 export function forgetVaultFile(name: string): void {
-  active?.hashes.delete(fileKey(name));
-  active?.initial.delete(fileKey(name));
+  active?.files.delete(fileKey(name));
 }
 
 /** 导入失败仍允许重试；异步回流结束时不可覆盖中途提交的导出版本。 */
 export function prepareVaultImport(name: string, text: string): (() => void) | undefined {
   if (!active) return;
-  const { dir, initial, hashes } = active;
+  const { dir, files } = active;
   const key = fileKey(name);
   const hash = digest(text);
-  if (hashes.get(key) === hash) return;
-  const entry = initial.get(key);
-  if (entry?.restored && fileVersion(path.join(dir, name)) === entry.version) return;
+  // 在等待入库之前采集版本，避免把等待期间的同内容重存误记成已处理。
+  const version = tryFileVersion(path.join(dir, name));
+  const entry = files.get(key);
+  if (entry?.source === "confirmed" && entry.hash === hash) {
+    // 回滚复制后若暂时不能取版本，用首个匹配的延迟通知补齐，不长期按内容去重。
+    if (!version) return;
+    entry.version ??= version;
+    if (entry.version === version) return;
+  }
   return () => {
-    initial.delete(key);
-    hashes.set(key, hash);
+    if (version) files.set(key, { source: "confirmed", version, hash });
+    else files.delete(key);
   };
 }
