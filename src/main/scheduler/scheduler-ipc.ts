@@ -98,7 +98,7 @@ export function registerSchedulerIpc(
   ipc.handle(IPC.SCHEDULER_FIRE_NOW, async (_event, id: string) => {
     try {
       const result = await engine.fireNow(id);
-      return result.ok ? ok(true) : { ok: false, reason: result.reason };
+      return result.ok ? ok(true) : { ok: false, error: result.reason, reason: result.reason };
     } catch (err) {
       return fail(err);
     }

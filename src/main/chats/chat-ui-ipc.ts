@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { IPC } from "../../shared/ipc-channels";
 import { createIpcScope, type IpcScope } from "../application/ipc-scope";
 import { getCapabilityOrOpenAI } from "../orchestrator/vendors";
-import { normalizeReasoningPreference } from "../../shared/reasoning";
+import { normalizeReasoningPreference, resolveReasoningModel } from "../../shared/reasoning";
 import {
   listSavedModelProfiles,
   getDefaultModelProfile,
@@ -79,19 +79,22 @@ export function registerChatUiIpc(deps: ChatUiIpcDependencies): void {
     if (sessionRecord) {
       const settings = resolveSessionModelSettings(baseSettings, sessionRecord);
       const cap = getCapabilityOrOpenAI(settings.provider);
+      const transport = resolveTransport({
+        baseUrl: settings.baseUrl,
+        explicitTransport: settings.explicitTransport,
+        provider: settings.provider,
+      });
+      const reasoningModel = resolveReasoningModel(settings.model, settings.baseUrl, transport);
       return {
         providerKey: settings.provider,
         providerId: cap.id,
         model: settings.model,
+        ...(reasoningModel !== settings.model ? { reasoningModel } : {}),
         preference: settings.reasoning,
         manualReasoning: settings.manualReasoning,
         thinkingOverride: resolveVendorRuntimeSettings(settings).thinkingOverride,
         // PRO 档（reasoning.mode="pro"）仅 Responses 协议存在，UI 据此决定是否显示
-        transport: resolveTransport({
-          baseUrl: settings.baseUrl,
-          explicitTransport: settings.explicitTransport,
-          provider: settings.provider,
-        }),
+        transport,
         modelProfileId: resolveSessionProfileBinding(baseSettings, sessionRecord).resolvedProfileId ?? null,
       };
     }
@@ -101,18 +104,21 @@ export function registerChatUiIpc(deps: ChatUiIpcDependencies): void {
     const profile = profiles.find((item) => item.id === requestedId) ?? getDefaultModelProfile(baseSettings);
     const settings = profile ? resolveModelSettingsProfile(baseSettings, profile.id) : baseSettings;
     const cap = getCapabilityOrOpenAI(settings.provider);
+    const transport = resolveTransport({
+      baseUrl: settings.baseUrl,
+      explicitTransport: settings.explicitTransport,
+      provider: settings.provider,
+    });
+    const reasoningModel = resolveReasoningModel(settings.model, settings.baseUrl, transport);
     return {
       providerKey: settings.provider,
       providerId: cap.id,
       model: settings.model,
+      ...(reasoningModel !== settings.model ? { reasoningModel } : {}),
       preference: settings.reasoning,
       manualReasoning: settings.manualReasoning,
       thinkingOverride: resolveVendorRuntimeSettings(settings).thinkingOverride,
-      transport: resolveTransport({
-        baseUrl: settings.baseUrl,
-        explicitTransport: settings.explicitTransport,
-        provider: settings.provider,
-      }),
+      transport,
       modelProfileId: profile?.id ?? null,
     };
   });
