@@ -396,8 +396,12 @@ export class KnowledgeBaseService {
       } finally {
         this.scanning.delete(id);
         const queuedVerification = this.pendingRefresh.get(id);
-        if (this.pendingRefresh.delete(id) && this.enabled && this.manifest.collections.some((item) => item.id === id && item.enabled)) {
-          void this.refreshCollection(id, { verifyContent: queuedVerification });
+        // 增删路径会中断当前遍历。尚未轮到的文件也必须完成用户要求的哈希校验。
+        const interruptedVerification = verifyContent && generation === this.generation
+          && revision !== (this.collectionRevisions.get(id) ?? 0);
+        if ((this.pendingRefresh.delete(id) || interruptedVerification) && this.enabled
+          && this.manifest.collections.some((item) => item.id === id && item.enabled)) {
+          void this.refreshCollection(id, { verifyContent: interruptedVerification || queuedVerification });
         }
       }
     })();
