@@ -102,6 +102,44 @@ describe("schedule calculator", () => {
     }
   });
 
+  it("matches the configured weekday before a gap shifts Saturday's run into Sunday", () => {
+    vi.stubEnv("TZ", "America/Nuuk");
+    try {
+      const saturday: ScheduleConfig = { kind: "weekly", dayOfWeek: 6, timeOfDay: "23:30" };
+      const previous = new Date(2026, 2, 21, 23, 30);
+      const shifted = computeNextFireAtAfter(saturday, previous)!;
+      expect(iso(shifted)).toBe("2026-03-29T01:30:00.000Z");
+      expect(iso(computeNextFireAtAfter(saturday, shifted))).toBe("2026-04-05T00:30:00.000Z");
+      expect(iso(normalizeOverdueNextFireAt(saturday, previous, new Date(2026, 2, 28, 22, 55))))
+        .toBe("2026-03-29T01:30:00.000Z");
+      const sunday: ScheduleConfig = { ...saturday, dayOfWeek: 0 };
+      expect(iso(computeInitialNextFireAt(sunday, new Date(2026, 2, 28, 22, 55))))
+        .toBe("2026-03-30T00:30:00.000Z");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps a valid annual date when a gap shifts the configured time past midnight", () => {
+    vi.stubEnv("TZ", "America/Nuuk");
+    try {
+      const yearly: ScheduleConfig = { kind: "yearly", month: 3, dayOfMonth: 28, timeOfDay: "23:30" };
+      const shifted = computeNextFireAtAfter(yearly, new Date(2025, 2, 28, 23, 30))!;
+      expect(iso(shifted)).toBe("2026-03-29T01:30:00.000Z");
+      expect(iso(computeNextFireAtAfter(yearly, shifted))).toBe("2027-03-29T00:30:00.000Z");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("skips invalid calendar dates before assigning the configured time", () => {
+    const now = new Date(2026, 0, 31, 10);
+    const monthly: ScheduleConfig = { kind: "monthly", dayOfMonth: 31, timeOfDay: "09:00" };
+    const leapDay: ScheduleConfig = { kind: "yearly", month: 2, dayOfMonth: 29, timeOfDay: "09:00" };
+    expect(computeInitialNextFireAt(monthly, now)).toEqual(new Date(2026, 2, 31, 9));
+    expect(computeInitialNextFireAt(leapDay, now)).toEqual(new Date(2028, 1, 29, 9));
+  });
+
   it("keeps the normal evening run after the previous run shifted past midnight", () => {
     vi.stubEnv("TZ", "America/Nuuk");
     try {

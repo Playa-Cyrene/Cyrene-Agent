@@ -10,6 +10,11 @@ function parseTimeOfDay(timeOfDay: string): { hours: number; minutes: number } |
   return { hours, minutes };
 }
 
+function hasDayOfMonth(year: number, monthIndex: number, day: number): boolean {
+  // 只校验日历日期，避免本地跳时跨过午夜后误判为无效日期。
+  return Number.isInteger(day) && day >= 1 && day <= new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+}
+
 function intervalMs(schedule: Extract<ScheduleConfig, { kind: "interval" }>): number {
   const unitMs = schedule.unit === "minutes" ? 60_000 : 3_600_000;
   return schedule.every * unitMs;
@@ -39,9 +44,11 @@ export function computeInitialNextFireAt(schedule: ScheduleConfig, now: Date): D
       const time = parseTimeOfDay(schedule.timeOfDay);
       if (!time) return null;
       for (let offset = 0; offset <= 7; offset++) {
+        // 按配置日期匹配星期，跳时后的实际触发时刻可能已经是次日。
+        const weekday = (now.getDay() + offset) % 7;
+        if (schedule.kind === "weekdays" && (weekday === 0 || weekday === 6)) continue;
+        if (schedule.kind === "weekly" && weekday !== schedule.dayOfWeek) continue;
         const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, time.hours, time.minutes);
-        if (schedule.kind === "weekdays" && (next.getDay() === 0 || next.getDay() === 6)) continue;
-        if (schedule.kind === "weekly" && next.getDay() !== schedule.dayOfWeek) continue;
         if (next.getTime() > now.getTime()) return next;
       }
       return null;
@@ -50,19 +57,20 @@ export function computeInitialNextFireAt(schedule: ScheduleConfig, now: Date): D
       const time = parseTimeOfDay(schedule.timeOfDay);
       if (!time) return null;
       for (let offset = 0; offset <= 1200; offset += 1) {
-        const next = new Date(now.getFullYear(), now.getMonth() + offset, schedule.dayOfMonth, time.hours, time.minutes);
-        if (next.getMonth() !== (now.getMonth() + offset) % 12) continue;
+        const monthIndex = now.getMonth() + offset;
+        if (!hasDayOfMonth(now.getFullYear(), monthIndex, schedule.dayOfMonth)) continue;
+        const next = new Date(now.getFullYear(), monthIndex, schedule.dayOfMonth, time.hours, time.minutes);
         if (next.getTime() > now.getTime()) return next;
       }
       return null;
     }
     case "yearly": {
       const time = parseTimeOfDay(schedule.timeOfDay);
-      if (!time) return null;
+      if (!time || !Number.isInteger(schedule.month) || schedule.month < 1 || schedule.month > 12) return null;
       for (let offset = 0; offset <= 400; offset += 1) {
         const year = now.getFullYear() + offset;
+        if (!hasDayOfMonth(year, schedule.month - 1, schedule.dayOfMonth)) continue;
         const next = new Date(year, schedule.month - 1, schedule.dayOfMonth, time.hours, time.minutes);
-        if (next.getFullYear() !== year || next.getMonth() !== schedule.month - 1 || next.getDate() !== schedule.dayOfMonth) continue;
         if (next.getTime() > now.getTime()) return next;
       }
       return null;
