@@ -11,12 +11,12 @@
 import * as fs from "fs";
 import * as path from "path";
 import { memoryStore } from "./memory-store";
+import { forgetVaultFile, L2_DIR, noteVaultEvent, prepareVaultImport, watchVaultFiles } from "./obsidian-vault-snapshot";
 import { setImportingMemory } from "./obsidian-sync-flag";
 import { addL2MemoryVector, deleteUserMemoryVectors } from "../rag/index";
 import { logger, LogTag } from "../logger";
 import type { L2Memory } from "./memory-types";
 
-const L2_DIR = "记忆";
 const RELATIONS_HEADING = "## 关联";
 const IMPORT_DEBOUNCE_MS = 2000;
 
@@ -140,7 +140,7 @@ export interface ImportResult {
  * 避免期间其他对话产生的记忆写入被误判为回流而跳过 vault 自动导出。
  * @param md 文件全文
  */
-export async function importL2Markdown(md: string): Promise<ImportResult> {
+export async function importL2Markdown(md: string, onStored?: () => void): Promise<ImportResult> {
   const { id, content } = parseL2Markdown(md);
   if (!id) return { id: null, ok: false, reason: "no-frontmatter-id", changed: false };
   if (content === null) return { id, ok: false, reason: "no-content", changed: false };
@@ -154,20 +154,31 @@ export async function importL2Markdown(md: string): Promise<ImportResult> {
       return { id, ok: false, reason: "not-found", changed: false };
     }
     if (existing.content === content) {
+      onStored?.();
       return { id, ok: true, changed: false }; // 内容未变，不写
     }
     // 正文落库并置 pending_sync：向量重建完成前旧向量不可被语义召回
-    await memoryStore.updateL2Content(id, content);
+    if (!await memoryStore.updateL2Content(id, content)) {
+      return { id, ok: false, reason: "not-found", changed: false };
+    }
+    // 防抖期间可能再次编辑或撤销，正文落库即确认，不能等向量服务返回。
+    onStored?.();
   } finally {
     setImportingMemory(false);
   }
 
   // 向量重建（标志外）：成功后切换 ragId 并标记 synced
   const oldRagId = existing.ragId;
+  // memoryStore 在同一对象上更新正文和向量，较晚完成的旧请求不能改变新版本的同步状态。
+  const stillCurrent = () => existing.content === content && existing.ragId === oldRagId;
   try {
     const newRagId = await addL2MemoryVector(content, id, {
       triggerText: existing.triggerText,
     });
+    if (!stillCurrent()) {
+      if (newRagId !== existing.ragId) deleteUserMemoryVectors([newRagId]);
+      return { id, ok: true, changed: true };
+    }
     await memoryStore.markL2SyncStatus(id, "synced", newRagId);
     // 尽力清理旧向量：失败不影响回流结果，残留旧向量已被 ragId 过滤屏蔽，
     // 启动一致性检查还会兜底清理
@@ -184,7 +195,7 @@ export async function importL2Markdown(md: string): Promise<ImportResult> {
   } catch (err) {
     // 向量重建失败：标记 sync_failed 让该记忆暂时不可召回（与 writeL2 失败路径一致），
     // 启动一致性检查会发现"映射正确但正文不同"并重试重建
-    await memoryStore.markL2SyncStatus(id, "sync_failed", undefined, err);
+    if (stillCurrent()) await memoryStore.markL2SyncStatus(id, "sync_failed", undefined, err);
     logger.warn(
       LogTag.Cyrene,
       `[obsidian-import] vector rebuild failed for ${id}: ${err instanceof Error ? err.message : String(err)}`,
@@ -230,12 +241,22 @@ async function processPending(): Promise<void> {
   pendingFiles.clear();
   if (files.length === 0) return;
 
+  const currentWatcher = watcher;
   const l2Dir = path.join(watchedVaultPath, L2_DIR);
   let changedCount = 0;
   // 标志由 importL2Markdown 单点管理（每个文件回写期间 set true，结束后 set false）
   for (const fname of files) {
-    const result = await importL2File(path.join(l2Dir, fname));
-    if (result.changed) changedCount++;
+    if (!currentWatcher || currentWatcher !== watcher) return;
+    try {
+      const text = fs.readFileSync(path.join(l2Dir, fname), "utf8");
+      const accept = prepareVaultImport(fname, text);
+      if (!accept) continue;
+      const result = await importL2Markdown(text, accept);
+      if (result.changed) changedCount++;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") forgetVaultFile(fname);
+      else logger.warn(LogTag.Cyrene, `[obsidian-import] import failed: ${String(error)}`);
+    }
   }
   if (changedCount > 0) {
     logger.info(LogTag.Cyrene, `[obsidian-import] imported ${changedCount} changed memory(ies) from vault`);
@@ -262,8 +283,10 @@ export function startVaultWatcher(vaultPath: string): void {
   // 两者前缀不一致会触发 libuv 断言。使用 realpath 获取规范化长路径。
   const resolvedL2Dir = fs.realpathSync.native(l2Dir);
   try {
+    watchVaultFiles(resolvedL2Dir);
     watcher = fs.watch(resolvedL2Dir, { recursive: false, persistent: false }, (_eventType, filename) => {
       if (!filename || !filename.endsWith(".md")) return;
+      noteVaultEvent(filename);
       pendingFiles.add(filename);
       scheduleProcess();
     });
@@ -279,6 +302,7 @@ export function startVaultWatcher(vaultPath: string): void {
       LogTag.Cyrene,
       `[obsidian-import] fs.watch failed: ${err instanceof Error ? err.message : String(err)}`,
     );
+    watchVaultFiles(null);
     watcher = null;
     watchedVaultPath = null;
   }
@@ -286,6 +310,7 @@ export function startVaultWatcher(vaultPath: string): void {
 
 /** 停止监听（解绑时调用）。 */
 export function stopVaultWatcher(): void {
+  watchVaultFiles(null);
   if (debounceTimer) {
     clearTimeout(debounceTimer);
     debounceTimer = null;

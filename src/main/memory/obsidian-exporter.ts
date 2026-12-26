@@ -5,13 +5,11 @@ import { entityGraph } from "./entity-graph";
 import type { L2Memory, ReflectionLog, ConflictLog } from "./memory-types";
 import { logger, LogTag } from "../logger";
 import { loadObsidianVaultConfig, saveObsidianVaultConfig, isVaultBound } from "./obsidian-vault-config";
+import {
+  CONFLICT_DIR, ENTITY_DIR, L2_DIR, MANIFEST_FILE, NOTE_DIRS, REFLECTION_DIR,
+  prepareVaultSnapshot, readManifest, type ExportManifest,
+} from "./obsidian-vault-snapshot";
 import { isImportingMemory } from "./obsidian-sync-flag";
-
-const MANIFEST_FILE = ".cyrene-export-manifest.json";
-const L2_DIR = "记忆";
-const ENTITY_DIR = "实体";
-const REFLECTION_DIR = "回顾";
-const CONFLICT_DIR = "冲突";
 
 const L2_STATUS_LABEL: Record<L2Memory["status"], string> = {
   active: "活跃",
@@ -26,11 +24,6 @@ export interface ExportResult {
   outputPath?: string;
   fileCount?: number;
   error?: string;
-}
-
-interface ExportManifest {
-  exportedAt: number;
-  files: string[];
 }
 
 // ── 工具函数 ──
@@ -78,6 +71,14 @@ function buildRagIdToL2IdMap(l2List: L2Memory[]): Map<string, string> {
   return map;
 }
 
+function uniqueLinkName(base: string, used: Set<string>): string {
+  const key = (name: string) => process.platform === "win32" || process.platform === "darwin" ? name.toLowerCase() : name;
+  let name = base;
+  for (let suffix = 2; used.has(key(name)); suffix++) name = `${base}-${suffix}`;
+  used.add(key(name));
+  return name;
+}
+
 /**
  * 建立 L2 id → slug 的索引，用于文件名/wikilink 反查。
  *
@@ -98,14 +99,7 @@ function buildIdToSlugMap(l2List: L2Memory[]): Map<string, string> {
     const baseLinkName = sanitizeFileName(mem.slug);
     if (baseLinkName === "_unnamed_") continue; // sanitize 兜底，不值得占用 link name
 
-    let linkName = baseLinkName;
-    let suffix = 2;
-    while (usedLinkNames.has(linkName)) {
-      linkName = `${baseLinkName}-${suffix}`;
-      suffix++;
-    }
-    usedLinkNames.add(linkName);
-    map.set(mem.id, linkName);
+    map.set(mem.id, uniqueLinkName(baseLinkName, usedLinkNames));
   }
 
   return map;
@@ -417,6 +411,96 @@ function buildConflictMarkdown(log: ConflictLog, idToSlug: Map<string, string>):
   return lines.join("\n");
 }
 
+/** 同步提交，避免两次自动/手动导出在检查归属与写入清单之间交错。 */
+function commitVaultExport(root: string, notes: Map<string, string>): void {
+  const manifestPath = path.join(root, MANIFEST_FILE);
+  const owned = readManifest(manifestPath);
+  for (const dir of NOTE_DIRS) {
+    const stat = fs.lstatSync(path.join(root, dir), { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) throw new Error(`导出目录不可用：${dir}`);
+  }
+
+  // 旧版清单可能同时列出 React.md 与 react.md，按实际路径只处理一次。
+  const previous = new Map<string, string>();
+  for (const name of new Set([...owned, ...notes.keys()])) {
+    const file = path.join(root, name);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) continue;
+    const actual = fs.realpathSync.native(file);
+    if (!stat.isFile() || (!owned.has(name) && !previous.has(actual))) {
+      throw new Error(`为保留已有文件，已停止导出。请移走同名文件或选择其他文件夹：${name}`);
+    }
+    if (owned.has(name)) previous.set(actual, name);
+  }
+  const pending = new Map(notes);
+  const replace: string[] = [];
+  for (const [file, name] of previous) {
+    if (notes.has(name) && fs.readFileSync(file, "utf8") === notes.get(name)) pending.delete(name);
+    else replace.push(name);
+  }
+
+  for (const dir of NOTE_DIRS) fs.mkdirSync(path.join(root, dir), { recursive: true });
+  // 暂存目录不在“记忆”监听范围内。原目录保持不动，回流仍监听同一目录。
+  const snapshot = prepareVaultSnapshot(path.join(root, L2_DIR), notes);
+  const stage = fs.mkdtempSync(path.join(root, ".cyrene-export-"));
+  const backups = new Map<string, string>();
+  const created = new Map<string, string>();
+  let keepBackup = false;
+  try {
+    const manifest: ExportManifest = { exportedAt: Date.now(), files: [...notes.keys()] };
+    const stagedManifest = path.join(stage, MANIFEST_FILE);
+    fs.writeFileSync(stagedManifest, JSON.stringify(manifest, null, 2), "utf8");
+    const staged = new Map<string, string>();
+    for (const [name, content] of pending) {
+      const file = path.join(stage, `new-${staged.size}`);
+      fs.writeFileSync(file, content, "utf8");
+      staged.set(name, file);
+    }
+
+    for (const name of replace) {
+      const file = path.join(root, name);
+      const backup = path.join(stage, "previous", name);
+      fs.mkdirSync(path.dirname(backup), { recursive: true });
+      snapshot?.beforeReplace(file);
+      fs.renameSync(file, backup);
+      backups.set(file, backup);
+    }
+    for (const [name, source] of staged) {
+      const file = path.join(root, name);
+      // 预检后才出现的用户文件也不能覆盖。
+      fs.copyFileSync(source, file, fs.constants.COPYFILE_EXCL);
+      created.set(file, source);
+    }
+    const confirmSnapshot = snapshot?.capture();
+    fs.renameSync(stagedManifest, manifestPath);
+    confirmSnapshot?.();
+  } catch (error) {
+    for (const [file, source] of created) {
+      try {
+        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (!stat) continue;
+        // 只撤销本次落地且未被编辑的笔记，保留同步盘或编辑器刚写入的内容。
+        if (stat.isFile() && fs.readFileSync(file).equals(fs.readFileSync(source))) fs.unlinkSync(file);
+        else keepBackup = true;
+      } catch { keepBackup = true; }
+    }
+    for (const [file, backup] of backups) {
+      try {
+        fs.copyFileSync(backup, file, fs.constants.COPYFILE_EXCL);
+        snapshot?.restored(file, backup);
+      } catch { keepBackup = true; }
+    }
+    if (keepBackup) throw new Error(`导出失败，未能完全恢复。请保留并检查备份目录：${stage}`, { cause: error });
+    throw error;
+  } finally {
+    if (!keepBackup) {
+      try { fs.rmSync(stage, { recursive: true, force: true }); } catch (err) {
+        logger.warn(LogTag.Cyrene, `[obsidian-export] 清理暂存目录失败：${String(err)}`);
+      }
+    }
+  }
+}
+
 // ── 主导出函数 ──
 
 /**
@@ -427,42 +511,12 @@ function buildConflictMarkdown(log: ConflictLog, idToSlug: Map<string, string>):
  */
 export async function exportMemoryToObsidianVault(outputDir: string): Promise<ExportResult> {
   try {
-    // 1. 准备目录
-    if (!fs.existsSync(outputDir)) {
-      fs.mkdirSync(outputDir, { recursive: true });
+    // 收齐数据并生成全部笔记后才触碰上次导出。
+    const notes = new Map<string, string>();
+    function addNote(name: string, content: string) {
+      if (notes.has(name)) throw new Error(`多条导出记录使用了相同文件名：${name}`);
+      notes.set(name, content);
     }
-    const l2Dir = path.join(outputDir, L2_DIR);
-    const entityDir = path.join(outputDir, ENTITY_DIR);
-    const reflectionDir = path.join(outputDir, REFLECTION_DIR);
-    const conflictDir = path.join(outputDir, CONFLICT_DIR);
-
-    // 2. 读旧 manifest，删除上次导出的文件（用户自己加的 md 不动）
-    const manifestPath = path.join(outputDir, MANIFEST_FILE);
-    const writtenFiles: string[] = [];
-    if (fs.existsSync(manifestPath)) {
-      try {
-        const oldManifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as ExportManifest;
-        for (const relPath of oldManifest.files ?? []) {
-          const absPath = path.join(outputDir, relPath);
-          if (fs.existsSync(absPath)) {
-            try {
-              fs.unlinkSync(absPath);
-            } catch {
-              // 忽略单个文件删除失败
-            }
-          }
-        }
-      } catch {
-        // manifest 损坏，跳过清理
-      }
-    }
-
-    // 3. 建子目录
-    for (const dir of [l2Dir, entityDir, reflectionDir, conflictDir]) {
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    }
-
-    // 4. 加载数据
     const [l0, l1, l2List, reflectionLogs, conflictLogs] = await Promise.all([
       memoryStore.getL0(),
       memoryStore.getL1(),
@@ -474,17 +528,10 @@ export async function exportMemoryToObsidianVault(outputDir: string): Promise<Ex
     const ragIdToL2Id = buildRagIdToL2IdMap(l2List);
     const idToSlug = buildIdToSlugMap(l2List);
 
-    // 5. 写 L0
-    const l0Path = path.join(outputDir, "画像.md");
-    fs.writeFileSync(l0Path, buildL0Markdown(l0), "utf8");
-    writtenFiles.push("画像.md");
+    addNote("画像.md", buildL0Markdown(l0));
+    addNote("近况.md", buildL1Markdown(l1));
 
-    // 6. 写 L1
-    const l1Path = path.join(outputDir, "近况.md");
-    fs.writeFileSync(l1Path, buildL1Markdown(l1), "utf8");
-    writtenFiles.push("近况.md");
-
-    // 7. 准备实体名索引（含别名）
+    // 准备实体名索引（含别名）
     let entityData: { entities: Array<{ id: string; name: string; type: string; aliases: string[]; mentionCount: number; firstMentionedAt: number; lastMentionedAt: number }>; relations: unknown[] } = { entities: [], relations: [] };
     try {
       entityData = entityGraph.load();
@@ -493,16 +540,20 @@ export async function exportMemoryToObsidianVault(outputDir: string): Promise<Ex
     }
 
     const entityNames: Array<{ name: string; linkName: string }> = [];
-    for (const e of entityData.entities) {
-      entityNames.push({ name: e.name, linkName: entityLinkName(e.name) });
+    const usedEntityNames = new Set<string>();
+    const entities = entityData.entities.map((e) => ({
+      ...e, linkName: uniqueLinkName(entityLinkName(e.name), usedEntityNames),
+    }));
+    for (const e of entities) {
+      entityNames.push({ name: e.name, linkName: e.linkName });
       for (const alias of e.aliases) {
-        entityNames.push({ name: alias, linkName: entityLinkName(e.name) }); // 别名也指向主实体文件
+        entityNames.push({ name: alias, linkName: e.linkName }); // 别名也指向主实体文件
       }
     }
     // 按名称长度倒序，避免短名先匹配
     entityNames.sort((a, b) => b.name.length - a.name.length);
 
-    // 8. 写 L2 条目
+    // 写 L2 条目
     for (const mem of l2List) {
       const entityHits = findEntitiesInContent(mem.content, entityNames);
       // 去重：同一个实体可能多次出现，且别名和主名都匹配
@@ -515,12 +566,10 @@ export async function exportMemoryToObsidianVault(outputDir: string): Promise<Ex
 
       const md = buildL2Markdown(mem, ragIdToL2Id, idToSlug, uniqueHits);
       const fileName = `${l2LinkName(mem.id, idToSlug)}.md`;
-      const filePath = path.join(l2Dir, fileName);
-      fs.writeFileSync(filePath, md, "utf8");
-      writtenFiles.push(`${L2_DIR}/${fileName}`);
+      addNote(`${L2_DIR}/${fileName}`, md);
     }
 
-    // 9. 写实体条目（反向建立 实体 → L2 的链接）
+    // 写实体条目（反向建立 实体 → L2 的链接）
     // 遍历每条 L2，扫 content 找实体，建立 实体名 → L2 id 列表 的映射
     const entityToL2Ids = new Map<string, string[]>();
     for (const mem of l2List) {
@@ -532,8 +581,8 @@ export async function exportMemoryToObsidianVault(outputDir: string): Promise<Ex
       }
     }
 
-    for (const e of entityData.entities) {
-      const linkName = entityLinkName(e.name);
+    for (const e of entities) {
+      const linkName = e.linkName;
       const linkedL2Ids = entityToL2Ids.get(linkName) ?? [];
       const md = buildEntityMarkdown(
         e.name,
@@ -545,42 +594,31 @@ export async function exportMemoryToObsidianVault(outputDir: string): Promise<Ex
         idToSlug,
       );
       const fileName = `${linkName}.md`;
-      const filePath = path.join(entityDir, fileName);
-      fs.writeFileSync(filePath, md, "utf8");
-      writtenFiles.push(`${ENTITY_DIR}/${fileName}`);
+      addNote(`${ENTITY_DIR}/${fileName}`, md);
     }
 
-    // 10. 写回顾日志
+    // 写回顾日志
     for (const log of reflectionLogs) {
       const md = buildReflectionMarkdown(log);
       const fileName = `${sanitizeFileName(log.id)}.md`;
-      const filePath = path.join(reflectionDir, fileName);
-      fs.writeFileSync(filePath, md, "utf8");
-      writtenFiles.push(`${REFLECTION_DIR}/${fileName}`);
+      addNote(`${REFLECTION_DIR}/${fileName}`, md);
     }
 
-    // 11. 写冲突日志
+    // 写冲突日志
     for (const log of conflictLogs) {
       const md = buildConflictMarkdown(log, idToSlug);
       const fileName = `${sanitizeFileName(log.id)}.md`;
-      const filePath = path.join(conflictDir, fileName);
-      fs.writeFileSync(filePath, md, "utf8");
-      writtenFiles.push(`${CONFLICT_DIR}/${fileName}`);
+      addNote(`${CONFLICT_DIR}/${fileName}`, md);
     }
 
-    // 12. 写 manifest（记录本次导出的所有文件，下次导出前清理）
-    const manifest: ExportManifest = {
-      exportedAt: Date.now(),
-      files: writtenFiles,
-    };
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+    commitVaultExport(outputDir, notes);
 
-    logger.info(LogTag.Cyrene, `[obsidian-export] exported ${writtenFiles.length} files to ${outputDir}`);
+    logger.info(LogTag.Cyrene, `[obsidian-export] exported ${notes.size} files to ${outputDir}`);
 
     return {
       ok: true,
       outputPath: outputDir,
-      fileCount: writtenFiles.length,
+      fileCount: notes.size,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
