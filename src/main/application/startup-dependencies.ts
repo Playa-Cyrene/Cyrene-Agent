@@ -20,7 +20,10 @@ import { flush as flushTokenUsage } from "../token-usage-store";
 import { getAppIconPath } from "../app-icon";
 import { installSingleInstanceGuard } from "../single-instance";
 import { migrateLegacyUserData } from "../user-data-migration";
-import { createWindowManager } from "../windows/window-manager";
+import { createTermsService } from "../terms/terms-service";
+import { broadcastTermsSnapshot, registerTermsIpc } from "../terms/terms-ipc";
+import { configureTermsExecutionGate } from "../terms/terms-runtime";
+import { createWindowManager, type WindowManager } from "../windows/window-manager";
 import { createTray } from "../tray";
 import { createSplashWindow } from "../startup/create-splash-window";
 import { revealStartupWindows } from "../startup/startup-window-reveal";
@@ -40,6 +43,53 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   const readiness = createStartupReadiness();
   const activation = createWindowActivationBroker();
   const shutdown = createShutdownCoordinator({ readiness, timeoutMs: 10_000 });
+  let terms: ReturnType<typeof createTermsService> | undefined;
+  let termsWindowManager: WindowManager | null = null;
+  let lastTermsAccepted: boolean | undefined;
+  let termsRevealTimer: ReturnType<typeof setTimeout> | undefined;
+  const hasTermsConsent = () => terms?.hasCurrentConsent() ?? false;
+  // 在服务完成迁移后的同步加载之前一律禁止新执行，不能把未初始化当作已接受。
+  const releaseTermsGate = configureTermsExecutionGate(() => !shutdown.isStopping() && hasTermsConsent());
+  function getTermsService(): ReturnType<typeof createTermsService> {
+    if (terms) return terms;
+    terms = createTermsService({
+      cachePath: path.join(app.getPath("userData"), "terms-cache.json"),
+      consentPath: path.join(app.getPath("userData"), "terms-consent.json"),
+      readLegacyConsent: () => loadGeneralSettings().disclaimerAcceptedVersion,
+      broadcast: (snapshot) => {
+        broadcastTermsSnapshot(snapshot);
+        const becameAccepted = lastTermsAccepted === false && snapshot.accepted;
+        lastTermsAccepted = snapshot.accepted;
+        if (!snapshot.accepted) {
+          if (termsRevealTimer) clearTimeout(termsRevealTimer);
+          termsRevealTimer = undefined;
+          termsWindowManager?.hidePetWindow();
+        }
+        if (becameAccepted) {
+          // 留出 IPC 回复时间；读取期间再次换版时，旧接受不能把工作区重新放行。
+          if (termsRevealTimer) clearTimeout(termsRevealTimer);
+          termsRevealTimer = setTimeout(() => {
+            termsRevealTimer = undefined;
+            if (shutdown.isStopping() || !hasTermsConsent()) return;
+            termsWindowManager?.closeOnboardingWindow?.();
+            if (loadGeneralSettings().petVisible) termsWindowManager?.showPetWindow();
+            void termsWindowManager?.openReactChatWindow().catch((error) => {
+              console.error("[Terms] failed to restore workspace:", error);
+            });
+          }, 0);
+        }
+      },
+    });
+    lastTermsAccepted = terms.hasCurrentConsent();
+    return terms;
+  }
+  shutdown.register({ id: "terms-sync", phase: "quiesce", dispose: () => {
+    terms?.dispose();
+    if (termsRevealTimer) clearTimeout(termsRevealTimer);
+    termsRevealTimer = undefined;
+    // 退出期间仍禁止新执行；释放仅在所有在飞单元完成后进行。
+  } });
+  shutdown.register({ id: "terms-gate", phase: "closePersistence", dispose: releaseTermsGate });
   shutdown.register({ id: "conversation-database", phase: "closePersistence", dispose: closeConversationDatabases });
 
   // 注入应用图标路径 getter（窗口工厂统一读取，避免循环依赖）。
@@ -87,18 +137,26 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       },
       createIpcScope: () => createIpcScope(),
       createSplashWindow: (options) => createSplashWindow({ isDev, onShown: options.onShown }),
-      createWindowManager: () => createWindowManager({
-        getCurrentAppIconPath,
-        isDev,
-        loadPetWindowSettingsSlice: loadGeneralSettings,
-        persistPetWindowPosition: ({ x, y }) => saveGeneralSettings({ petWindowX: x, petWindowY: y }),
-      }),
+      createWindowManager: () => {
+        // prepare 阶段已完成旧用户目录迁移，此时才读取条款缓存与接受记录。
+        getTermsService();
+        termsWindowManager = createWindowManager({
+          getCurrentAppIconPath,
+          isDev,
+          hasCurrentDisclaimerConsent: hasTermsConsent,
+          loadPetWindowSettingsSlice: loadGeneralSettings,
+          persistPetWindowPosition: ({ x, y }) => saveGeneralSettings({ petWindowX: x, petWindowY: y }),
+        });
+        return termsWindowManager;
+      },
       createChatShell: (windowManager) => windowManager.createReactChatWindowShell(),
       registerProtocolHandlers,
       registerShellIpc: ({ ipc, windowManager }) => {
         // quit 由组合根注入：窗口系统 IPC 不直接依赖 electron app，且退出仍走受控链路。
         registerWindowSystemIpc({ ipc, windowManager, quit: () => app.quit() });
         registerChatWindowIpc(ipc, chatHydrated);
+        registerTermsIpc({ ipc, service: getTermsService() });
+        getTermsService().start();
       },
       createTray: (input) => createTray({
         togglePetWindow: input.togglePetWindow,
@@ -119,7 +177,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       } });
       try {
         await Promise.all([surface.initialized, showInitialSurface({
-          shell, shutdown, loadGeneralSettings, revealStartupWindows, minimumSplashMs: 0,
+          shell, shutdown, loadGeneralSettings, hasCurrentDisclaimerConsent: hasTermsConsent, revealStartupWindows, minimumSplashMs: 0,
           initialWindowShown: async (showingChat) => {
             if (!showingChat || shell.chat.window.isDestroyed()) return;
             const contents = shell.chat.window.webContents;

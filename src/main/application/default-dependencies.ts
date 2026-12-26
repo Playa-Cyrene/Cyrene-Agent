@@ -660,6 +660,7 @@ export async function createRuntimeDependencies(
         // 设置变更反应：窗口/托盘/截图热键/主动服务联动
         onGeneralSettingsChanged((before, after) =>
           handleGeneralSettingsChanged(before, after, {
+            hasCurrentDisclaimerConsent: shell.windowManager.hasCurrentDisclaimerConsent,
             windowManager: shell.windowManager,
             tray: shell.tray,
             screenshotService: services.screenshot,
@@ -818,7 +819,9 @@ export async function createRuntimeDependencies(
       },
 
       loadGeneralSettings,
+      hasCurrentDisclaimerConsent: shell.windowManager.hasCurrentDisclaimerConsent,
       applyGeneralSettings: (settings, services) => applyGeneralSettings(settings, {
+        hasCurrentDisclaimerConsent: shell.windowManager.hasCurrentDisclaimerConsent,
         windowManager: shell.windowManager,
         tray: shell.tray,
         screenshotService: services.screenshot,
