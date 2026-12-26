@@ -89,6 +89,31 @@ describe("schedule calculator", () => {
     }
   });
 
+  it.each(["00:00", "00:30"])("does not skip %s after a jump from 23:00 to midnight", (timeOfDay) => {
+    vi.stubEnv("TZ", "America/Nuuk");
+    try {
+      const daily: ScheduleConfig = { kind: "daily", timeOfDay };
+      const prev = new Date(`2026-03-28T${timeOfDay}:00-02:00`);
+      const expected = `2026-03-29T01:${timeOfDay.slice(-2)}:00.000Z`;
+      expect(iso(computeNextFireAtAfter(daily, prev))).toBe(expected);
+      expect(iso(normalizeOverdueNextFireAt(daily, prev, new Date(2026, 2, 28, 22, 55)))).toBe(expected);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps the normal evening run after the previous run shifted past midnight", () => {
+    vi.stubEnv("TZ", "America/Nuuk");
+    try {
+      const daily: ScheduleConfig = { kind: "daily", timeOfDay: "23:30" };
+      const shifted = computeNextFireAtAfter(daily, new Date(2026, 2, 27, 23, 30))!;
+      expect(iso(shifted)).toBe("2026-03-29T01:30:00.000Z");
+      expect(iso(computeNextFireAtAfter(daily, shifted))).toBe("2026-03-30T00:30:00.000Z");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("uses scheduledFireAt as interval baseline to avoid drift", () => {
     const scheduledFireAt = new Date("2026-06-22T08:00:00.000Z");
     const schedule: ScheduleConfig = { kind: "interval", every: 1, unit: "hours" };

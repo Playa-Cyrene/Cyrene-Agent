@@ -214,6 +214,30 @@ describe("G1 OpenAI chatgpt + reasoning 透传", () => {
     expect(JSON.parse(http.body).reasoning).toEqual({ effort: "low" });
   });
 
+  // GPT-6.3 Astra 只支持 low~max：已保存的「关闭 / 最低」降到 low，不发送 none。
+  test.each([
+    [{ mode: "off" }, "low"],
+    [{ mode: "on", effort: "minimal" }, "low"],
+    [{ mode: "on", effort: "max" }, "max"],
+    [undefined, "medium"],
+  ] as const)("gpt-6.3-astra + %j → reasoning_effort=%s", (reasoning, expected) => {
+    const http = adapter.buildRequest(
+      { model: "gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] },
+      cfgOf(chatgptCap, { model: "gpt-6.3-astra", ...(reasoning ? { reasoning } : {}) }),
+    );
+    expect(JSON.parse(http.body).reasoning_effort).toBe(expected);
+  });
+
+  // 从 GPT-6.2 切过来的档案可能还存着 proMode:true；6.3 不支持 pro mode，请求里不能带 mode:"pro"。
+  test("gpt-6.3-astra 经 Responses + 已保存的 pro mode → 只发送 effort", () => {
+    const responses = new ResponsesAdapter("chatgpt", chatgptCap);
+    const http = responses.buildRequest(
+      { model: "gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] },
+      cfgOf(chatgptCap, { model: "gpt-6.3-astra", reasoning: { mode: "on", effort: "high", proMode: true } }),
+    );
+    expect(JSON.parse(http.body).reasoning).toEqual({ effort: "high" });
+  });
+
   test("邻近反例：未声明低档回退的 gpt-6.1-sol 收到 minimal 仍回到默认 medium", () => {
     const http = adapter.buildRequest(
       { model: "gpt-6.1-sol", messages: [{ role: "user", content: "hi" }] },
@@ -294,15 +318,15 @@ describe("G2 Claude + reasoning 透传", () => {
     expect(body.thinking).toEqual({ type: "adaptive" });
   });
 
-  // Fable 5.2 对所有账户校验思考块前缀，自适应思考还要带上 drop_block，见 anthropic-adapter。
-  test("claude-fable-5-2 + off → 仍发送自适应思考，并让服务端丢弃失效的思考块", () => {
-    const body = claudeBody("claude-fable-5-2", { mode: "off" });
+  // Fable 5.2、Opus 5.6 和 Sonnet 5.6 对所有账户校验思考块前缀，自适应思考还要带上 drop_block，见 anthropic-adapter。
+  test.each(["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"])("%s + off → 仍发送自适应思考，并让服务端丢弃失效的思考块", (model) => {
+    const body = claudeBody(model, { mode: "off" });
     expect(body.thinking).toEqual({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
   });
 
-  test("claude-opus-5-5 未设置档位 → 默认 medium；所选 xhigh 照常发送", () => {
-    expect((claudeBody("claude-opus-5-5").output_config as Record<string, unknown>).effort).toBe("medium");
-    expect((claudeBody("claude-opus-5-5", { mode: "on", effort: "xhigh" }).output_config as Record<string, unknown>).effort).toBe("xhigh");
+  test.each(["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"])("%s 未设置档位 → 默认 medium；所选 xhigh 照常发送", (model) => {
+    expect((claudeBody(model).output_config as Record<string, unknown>).effort).toBe("medium");
+    expect((claudeBody(model, { mode: "on", effort: "xhigh" }).output_config as Record<string, unknown>).effort).toBe("xhigh");
   });
 
   test.each(["claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"])("%s 未设置档位 → 默认 high", (model) => {
@@ -382,6 +406,7 @@ describe.each(["gemini-4-argon", "gemini-4-carbon"])("%s 请求体", (model) => 
 
   test("未设置档位 → reasoning_effort=medium，且不发 temperature", () => {
     const body = argonBody();
+    expect(body.model).toBe(model);
     expect(body.reasoning_effort).toBe("medium");
     expect("temperature" in body).toBe(false);
   });
@@ -395,10 +420,13 @@ describe.each(["gemini-4-argon", "gemini-4-carbon"])("%s 请求体", (model) => 
   });
 });
 
-describe.each(["gemini-4-neon", "gemini-4-hydrogen"])("%s 请求体", (model) => {
+describe.each([
+  ["gemini-4-neon", "high"],
+  ["gemini-4-hydrogen", "high"],
+  ["gemini-helium", "minimal"],
+] as const)("%s 请求体", (model, offFallback) => {
   const adapter = new OpenAICompatAdapter("gemini", geminiCap);
-  // 官方：thinking_level 为 low/medium/high/xhigh，默认 high；兼容层 reasoning_effort 的 xhigh 只映射到 Neon 与 Hydrogen，
-  // Gemini 4 的思考不能关闭。验证实际请求体按这些档位发送，且不发采样参数。
+  // 三者均不可关闭思考，只有 Helium 支持 minimal。
   const requestBody = (reasoning?: ReasoningPreference) => {
     const http = adapter.buildRequest(
       { model, messages: [{ role: "user", content: "hi" }] },
@@ -417,8 +445,12 @@ describe.each(["gemini-4-neon", "gemini-4-hydrogen"])("%s 请求体", (model) =>
     expect(requestBody({ mode: "on", effort: "xhigh" }).reasoning_effort).toBe("xhigh");
   });
 
-  test("+ off → 不发送 none，回到默认 high", () => {
-    expect(requestBody({ mode: "off" }).reasoning_effort).toBe("high");
+  test("+ off → 使用该型号的回退档位，不发送 none", () => {
+    expect(requestBody({ mode: "off" }).reasoning_effort).toBe(offFallback);
+  });
+
+  test("仅 Helium 直接发送 minimal", () => {
+    expect(requestBody({ mode: "on", effort: "minimal" }).reasoning_effort).toBe(offFallback);
   });
 
   test("+ 不支持的 max → 收敛到默认 high", () => {
@@ -531,7 +563,7 @@ describe("G4 cfg.reasoning 改动 → JSON body 改动（契约：adapter 必须
     expect((bodyOff.thinking as Record<string, unknown>).type).toBe("disabled");
   });
 
-  test("MiniMax-M3.1-Flash 思考不可关闭：off 也不发 disabled，档位按选择发送", () => {
+  test.each(["MiniMax-M4", "MiniMax-M3.1-Flash"])("%s 思考不可关闭：off 也不发 disabled，档位按选择发送", (model) => {
     const miniMaxCap: ProviderCapability = {
       id: "minimax",
       displayName: "MiniMax（稀宇科技）",
@@ -547,7 +579,6 @@ describe("G4 cfg.reasoning 改动 → JSON body 改动（契约：adapter 必须
       visionBaseUrl: "https://api.minimaxi.com/v1",
     };
     const adapter = new AnthropicAdapter("minimax", miniMaxCap);
-    const model = "MiniMax-M3.1-Flash";
     // 官方：发送 thinking disabled 或 effort none 返回 400
     const bodyOf = (reasoning: ReasoningPreference) => JSON.parse(adapter.buildRequest(
       { model, messages: [{ role: "user" as const, content: "hi" }], maxTokens: 100 },
@@ -558,6 +589,53 @@ describe("G4 cfg.reasoning 改动 → JSON body 改动（契约：adapter 必须
     expect((bodyOff.thinking as Record<string, unknown> | undefined)?.type).not.toBe("disabled");
     expect(JSON.stringify(bodyOff)).not.toContain("\"none\"");
     expect(JSON.stringify(bodyOf({ mode: "on", effort: "xhigh" }))).toContain("\"xhigh\"");
+  });
+
+  describe.each(["MiniMax-M4", "MiniMax-M3.1-Flash"])("%s 走 OpenAI 兼容协议时所选档位进入该协议的字段", (model) => {
+    const miniMaxOpenAICap: ProviderCapability = {
+      id: "minimax",
+      displayName: "MiniMax（稀宇科技）",
+      transport: "openai",
+      baseUrl: "https://api.minimaxi.com/v1",
+      authStyle: "bearer",
+      defaultModel: "MiniMax-M3",
+      supportsTools: true,
+      supportsThinking: true,
+      thinkingField: "thinking",
+      cacheStrategy: "cache_control",
+      testStrategy: "text",
+    };
+    const request = { model, messages: [{ role: "user" as const, content: "hi" }], maxTokens: 100 };
+
+    // 官方：Chat Completions 的档位字段是顶层 reasoning_effort，省略时按 max 思考
+    test.each(["low", "xhigh"] as const)("Chat Completions：%s → 顶层 reasoning_effort", (effort) => {
+      const adapter = new OpenAICompatAdapter("minimax", miniMaxOpenAICap);
+      const body = JSON.parse(adapter.buildRequest(
+        request, cfgOf(miniMaxOpenAICap, { model, reasoning: { mode: "on", effort } }),
+      ).body) as Record<string, unknown>;
+      expect(body.reasoning_effort).toBe(effort);
+      expect(body.output_config).toBeUndefined();
+      expect((body.thinking as Record<string, unknown> | undefined)?.type).not.toBe("disabled");
+    });
+
+    test("Chat Completions：没有保存档位时发送产品默认 high，而不是让接口按 max 思考", () => {
+      const adapter = new OpenAICompatAdapter("minimax", miniMaxOpenAICap);
+      const body = JSON.parse(adapter.buildRequest(
+        request, cfgOf(miniMaxOpenAICap, { model, reasoning: { mode: "auto" } }),
+      ).body) as Record<string, unknown>;
+      expect(body.reasoning_effort).toBe("high");
+    });
+
+    // Responses 的档位字段是 reasoning.effort；不能退化成 adaptive → minimal
+    test.each(["low", "xhigh", "max"] as const)("Responses：%s → reasoning.effort", (effort) => {
+      const adapter = new ResponsesAdapter("minimax", { ...miniMaxOpenAICap, transport: "responses" });
+      const body = JSON.parse(adapter.buildRequest(
+        request, cfgOf(miniMaxOpenAICap, { model, reasoning: { mode: "on", effort } }),
+      ).body) as Record<string, unknown>;
+      expect(body.reasoning).toEqual({ effort });
+      expect(body.output_config).toBeUndefined();
+      expect(body.thinking).toBeUndefined();
+    });
   });
 
   test("DeepSeek v4 toggle + on vs off → body.thinking.type 不同", () => {

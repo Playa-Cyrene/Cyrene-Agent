@@ -83,10 +83,8 @@ export function computeNextFireAtAfter(schedule: ScheduleConfig, scheduledFireAt
     case "weekly":
     case "monthly":
     case "yearly": {
-      // 从这次触发所在日期之后重新按配置排程，不继承夏令时跳时产生的偏移。
-      const endOfDay = new Date(scheduledFireAt);
-      endOfDay.setHours(23, 59, 59, 999);
-      return computeInitialNextFireAt(schedule, endOfDay);
+      // 按本地配置寻找严格晚于本次触发的候选。跳时可能让前一天的任务落到次日凌晨。
+      return computeInitialNextFireAt(schedule, scheduledFireAt);
     }
     case "interval": {
       if (!Number.isInteger(schedule.every) || schedule.every <= 0) return null;
