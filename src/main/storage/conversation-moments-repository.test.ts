@@ -70,6 +70,37 @@ describe("旧动态迁移恢复", () => {
     expect(marker()).toBeUndefined();
   });
 
+  it("冲突后删除动态，重启重试时不恢复该动态及评论、点赞，其他记录仍能导入", () => {
+    const other = { ...post, id: "p2" };
+    fs.writeFileSync(file, JSON.stringify({ ...legacy, posts: [post, other] }));
+    runMomentsCommand(db, "moments.insertPost", [{ ...post, text: "当前内容" }, 1]);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    importMoments(db);
+    expect(marker()).toBeUndefined();
+    runMomentsCommand(db, "moments.deletePost", [post.id]);
+    db.db.close();
+    db = new ConversationDatabase(root);
+    importMoments(db);
+    expect(feed()).toEqual({ posts: [other], comments: [], reactions: [] });
+    expect(marker()).toBeDefined();
+    expect(db.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='legacy_moment_deletes'").get()).toBeUndefined();
+  });
+
+  it("读取失败期间取消的点赞在重启补迁后仍然取消", () => {
+    runMomentsCommand(db, "moments.insertPost", [post, 1]);
+    runMomentsCommand(db, "moments.insertReaction", [reaction]);
+    fs.writeFileSync(file, "{");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    importMoments(db);
+    runMomentsCommand(db, "moments.deleteReaction", [post.id, reaction.actor, "like"]);
+    db.db.close();
+    db = new ConversationDatabase(root);
+    fs.writeFileSync(file, JSON.stringify(legacy));
+    importMoments(db);
+    expect(feed()).toEqual({ ...legacy, reactions: [] });
+    expect(marker()).toBeDefined();
+  });
+
   it("旧文件暂时无法读取时保留重试机会，期间新增的动态可以共存", () => {
     fs.unlinkSync(file);
     fs.mkdirSync(file);

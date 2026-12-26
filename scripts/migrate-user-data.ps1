@@ -33,6 +33,7 @@ if (-not (Test-Path -LiteralPath $target)) {
 }
 
 # 两者并存：逐项搬入，旧数据优先
+$backupRoot = Join-Path (Join-Path $target '.legacy-migration-overwritten') ([guid]::NewGuid().ToString())
 foreach ($entry in Get-ChildItem -LiteralPath $legacy -Force) {
     if ($runtimeFiles -contains $entry.Name) {
         # 陈旧的运行时文件直接丢弃，保住新目录里已有的版本
@@ -41,7 +42,9 @@ foreach ($entry in Get-ChildItem -LiteralPath $legacy -Force) {
     }
     $dest = Join-Path $target $entry.Name
     if (Test-Path -LiteralPath $dest) {
-        Remove-Item -LiteralPath $dest -Recurse -Force
+        # 备份失败时由 Stop 中止，原目录与当前用户的数据都可在下次重试。
+        [IO.Directory]::CreateDirectory($backupRoot) | Out-Null
+        Move-Item -LiteralPath $dest -Destination (Join-Path $backupRoot $entry.Name)
     }
     Move-Item -LiteralPath $entry.FullName -Destination $dest
 }
