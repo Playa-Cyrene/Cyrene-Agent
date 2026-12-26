@@ -1,4 +1,4 @@
-import { JsonVectorStore, SearchResult } from "./vectorstore";
+import { entryFilter, JsonVectorStore, type SearchResult, type VectorSearchOptions } from "./vectorstore";
 import { EmbeddingProvider, getEmbeddingProvider } from "./embedding";
 import { getReranker } from "./reranker";
 import { getSearchJiebaGeneration, tokenizeSearchBatch } from "../search-jieba";
@@ -6,9 +6,7 @@ import { getSearchJiebaGeneration, tokenizeSearchBatch } from "../search-jieba";
 export { registerJiebaCustomWord, registerJiebaCustomWords } from "./text-ranking";
 import { getJiebaCustomWordsVersion, rankTokenizedCandidates, tokenizeText, type SearchToken } from "./text-ranking";
 
-export interface RetrieveOptions {
-  allowedEntryIds?: string[];
-}
+export type RetrieveOptions = VectorSearchOptions;
 
 const docTokenCache = new WeakMap<object, { version: number; generation: number; tokens: SearchToken[] }>();
 
@@ -148,9 +146,8 @@ export class HybridRetriever {
       id: string; text: string; embedding: number[]; source: string;
       weight: number; createdAt: number; lastRecalledAt: number; metadata?: Record<string, unknown>;
     }>;
-    const allowedEntryIds = options.allowedEntryIds ? new Set(options.allowedEntryIds) : null;
-    const docs = (source ? entries.filter((entry) => entry.source === source) : entries)
-      .filter((entry) => !allowedEntryIds || allowedEntryIds.has(entry.id));
+    const shouldKeep = entryFilter(options);
+    const docs = entries.filter((entry) => (!source || entry.source === source) && shouldKeep(entry));
     const { queryTokens, documents } = tokenizeSearchBatch(
       () => tokenizeText(query),
       () => docs.map((item) => ({ item, tokens: getDocTokens(item) })),

@@ -16,6 +16,7 @@ import type {
   SegmentedOutputMode,
 } from "../../../shared/preferences";
 import type { QqListenAuthRequirement } from "../../../shared/qq-listen";
+import type { ChannelRestartResult, ChannelRestartTarget } from "../../../shared/channel-restart";
 import type { CustomStyleConfig } from "../../../shared/style-sampling";
 import type { BuiltinProviderId } from "../../../shared/vendor-registry";
 import type { CustomEndpointMode } from "../custom-endpoint-state";
@@ -335,7 +336,8 @@ export interface SettingsApi {
   onSwitchSection?: (callback: (section: string) => void) => (() => void) | void;
   channelsGetConfig: () => Promise<any>;
   channelsSaveConfig: (patch: unknown) => Promise<any>;
-  channelsRestart: () => Promise<{ ok: boolean }>;
+  channelsRestart: (requiredTarget?: ChannelRestartTarget) => Promise<ChannelRestartResult>;
+  channelsQqModuleAction?: (input: import("../../../shared/qq-module-actions").QqModuleActionCommand) => Promise<import("../../../shared/qq-module-actions").QqModuleActionResult>;
   channelsQqModuleInstallationStatus: (input: import("../../../shared/qq-module-installation").QqModuleListenInput) => Promise<import("../../../shared/qq-module-installation").QqModuleInstallationStatus>;
   channelsQqTestConnection: () => Promise<{ ok: boolean; error?: string; detail?: Record<string, unknown> }>;
   /**
@@ -361,9 +363,10 @@ export interface SettingsApi {
   channelsContextBind: (payload: { sessionId: string; conversationId: string }) => Promise<{ ok: boolean; error?: string }>;
   channelsContextUnbind: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;
   onChannelsInstallProgress: (callback: (progress: { channel: string; phase: string; pct: number }) => void) => (() => void) | void;
-  onChannelsWechatQrcode: (callback: (dataUrl: string) => void) => (() => void) | void;
-  onChannelsWechatLoginDone: (callback: (payload: { ok: boolean; botId?: string; error?: string }) => void) => (() => void) | void;
-  channelsWechatLoginStart: () => Promise<{ ok: boolean; error?: string }>;
+  onChannelsWechatQrcode: (callback: (dataUrl: string, attemptId?: string) => void) => (() => void) | void;
+  onChannelsWechatLoginDone: (callback: (payload: { ok: boolean; botId?: string; error?: string; attemptId?: string }) => void) => (() => void) | void;
+  channelsWechatLoginCancel: (attemptId?: string) => Promise<{ ok: boolean; connected?: boolean; botId?: string; error?: string }>;
+  channelsWechatLoginStart: (attemptId?: string) => Promise<{ ok: boolean; error?: string }>;
   channelsGetStatus: () => Promise<Record<string, { phase?: string; message?: string }>>;
   onChannelsStatusChanged: (callback: (status: unknown) => void) => (() => void) | void;
   beginScreenshotHotkeyCapture: () => Promise<boolean>;

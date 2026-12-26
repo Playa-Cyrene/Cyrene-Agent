@@ -86,7 +86,9 @@ function lineWindow(text: string, startLine: number, startOffset: number, maxLin
     if (i < text.length && text.charCodeAt(i) !== 10) continue;
     if (line >= startLine && !next) {
       const value = text.slice(lineStart, i).replace(/\r$/, "");
-      const offset = line === startLine ? Math.min(startOffset, value.length) : 0;
+      let offset = line === startLine ? Math.min(startOffset, value.length) : 0;
+      // 手填偏移可能落在 UTF-16 代理对中间，回退到该字符的起点。
+      if (/[\uD800-\uDBFF]/.test(value.charAt(offset - 1)) && /[\uDC00-\uDFFF]/.test(value.charAt(offset))) offset--;
       const prefix = `${String(line).padStart(5, " ")} | `;
       const available = remaining - prefix.length - (selected.length ? 1 : 0);
       if (selected.length >= maxLines || (selected.length && value.length - offset > available)) {

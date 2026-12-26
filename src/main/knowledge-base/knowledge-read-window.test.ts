@@ -37,6 +37,15 @@ it("returns only complete lines that fit and resumes at the first omitted line",
   });
 });
 
+it("rounds an offset inside a surrogate pair back to the character boundary", async () => {
+  await readFixture("🌸alpha", async (store) => {
+    const read = async (startOffset: number) => (await store.read("doc", { startLine: 1, startOffset })).content.slice(8);
+    expect(await read(0)).toBe("🌸alpha");
+    expect(await read(1)).toBe("🌸alpha");
+    expect(await read(2)).toBe("alpha");
+  });
+});
+
 it("resumes inside a long line without splitting a surrogate pair and retains the last empty line", async () => {
   const source = "x".repeat(19_991) + "🌸" + "字".repeat(21_000);
   await readFixture(source + "\n", async (store) => {
