@@ -463,6 +463,7 @@ export async function createRuntimeDependencies(
 
         // 内置工具配置 getter
         bootstrapConfigGetters({
+          userDataPath: app.getPath("userData"),
           waitForCallContext: (signal) => waitForStartupTask(Promise.all([
             skillsReady(), loadModelSettings().memoryMode === "vector" ? vectorReady() : memoryReady(),
           ]), signal),

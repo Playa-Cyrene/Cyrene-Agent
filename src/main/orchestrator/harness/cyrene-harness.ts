@@ -584,6 +584,7 @@ async function runCompaction(run: HarnessRun, roundSystemPrompt: string, budget:
           idleTimeoutMs: config.modelRequestIdleTimeoutMs,
           onStatus: (status) => input.onEvent?.({ type: "model_retry", status }),
         },
+        input.toolContext?.conversationId,
       ),
     });
   if (compactedMessages !== run.messages) {
@@ -625,6 +626,7 @@ async function callRoundLLM(run: HarnessRun, promptLayers: PromptLayers, roundId
         if (visibleDelta) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: visibleDelta });
       },
       (status) => run.input.onEvent?.({ type: "model_retry", status }),
+      run.input.toolContext?.conversationId,
     );
   } finally {
     const tail = candidateFilter.finish();

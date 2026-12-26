@@ -96,9 +96,31 @@ describe("MODEL_REASONING_RULES — 规则匹配优先级", () => {
   });
 });
 
-// ── B. 9 家全部存在性 ──────────────────────────────────────
+describe("OpenCode Go 推理目录", () => {
+  test("kimi-k3 只开放 max，并保持强制思考", () => {
+    const cap = resolveReasoningCapability("opencode-go", "kimi-k3");
+    expect(cap).toMatchObject({
+      control: "effort",
+      supportedEfforts: ["max"],
+      defaultEffort: "max",
+      requestStyle: "openai-effort",
+      supportsDisable: false,
+    });
+  });
 
-describe("MODEL_REASONING_RULES — 9 家全部存在性", () => {
+  test("gpt-6-luna 声明可关闭，mimo-v2.6-flash 声明固定推理", () => {
+    expect(resolveReasoningCapability("opencode-go", "gpt-6-luna").supportsDisable).toBe(true);
+    expect(resolveReasoningCapability("opencode-go", "mimo-v2.6-flash")).toMatchObject({
+      control: "fixed-on",
+      requestStyle: "none",
+      supportsDisable: false,
+    });
+  });
+});
+
+// ── B. 全部厂商存在性 ──────────────────────────────────────
+
+describe("MODEL_REASONING_RULES — 全部厂商存在性", () => {
   test("chatgpt gpt-6-astra → effort 五档 + supportsDisable=false + supportsProMode（2026-09-03 新旗舰）", () => {
     const cap = resolveReasoningCapability("chatgpt", "gpt-6-astra");
     expect(cap.control).toBe("effort");
@@ -608,7 +630,7 @@ describe("MODEL_REASONING_RULES — 数据完整性", () => {
   test("所有 providerId 与 capabilities.ts 的 id 一致", () => {
     const known = new Set([
       "chatgpt", "claude", "deepseek", "glm", "kimi",
-      "qwen", "minimax", "mimo", "doubao", "grok", "gemini",
+      "qwen", "minimax", "mimo", "doubao", "grok", "gemini", "opencode-go",
     ]);
     const providerIds = new Set(MODEL_REASONING_RULES.map(r => r.providerId));
     for (const id of providerIds) {

@@ -202,6 +202,31 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("runChatLoop", () => {
+  it("passes the stable conversation ID to every model request", async () => {
+    const adapter = new FakeAdapter();
+    const captured: ChatRequest[] = [];
+    await runChatLoop({
+      settings: { provider: "OpenCode Go", baseUrl: "https://opencode.ai/inference/go/openai/v1", model: "kimi-k3", apiKey: "k", contextWindowTokens: 256000 },
+      adapter,
+      messages: [{ role: "user", content: "在吗" }],
+      soulSystemBaseContent: "SOUL_SYSTEM",
+      conversationId: "conversation-42",
+      timeoutMs: 30_000,
+      streamChat: async (input) => {
+        captured.push(input.request);
+        return {
+          assistantMessage: { role: "assistant", content: "在" },
+          text: "在",
+          toolCalls: [],
+          finishReason: "stop",
+          raw: {},
+        };
+      },
+    });
+    expect(captured).toHaveLength(1);
+    expect(captured[0].sessionId).toBe("conversation-42");
+  });
+
   it("接收数据活动能让普通聊天请求跨过默认空闲期限", async () => {
     vi.useFakeTimers();
     try {

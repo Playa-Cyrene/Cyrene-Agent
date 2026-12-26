@@ -60,12 +60,14 @@ export async function callLLM(
   onReasoningDelta?: (delta: string) => void,
   onTextDelta?: (delta: string) => void,
   onRetryStatus?: (status: ModelRetryStatus) => void,
+  sessionId?: string,
 ): Promise<ChatResponse> {
   const adapter = getAdapterForConfig(vendorConfig);
   const composed = composePromptLayers(promptLayers, messages);
   const requestMaxTokens = resolveRequestMaxTokens(vendorConfig);
   const baseRequest: ChatRequest = {
     model: vendorConfig.model,
+    ...(sessionId ? { sessionId } : {}),
     messages: composed.messages,
     tools: normalizeToolSpecsForCache(tools),
     stream: true,
@@ -148,11 +150,13 @@ export async function summarizeHistory(
     idleTimeoutMs?: number;
     onStatus?: (status: ModelRetryStatus) => void;
   } = {},
+  sessionId?: string,
 ): Promise<string> {
   const adapter = getAdapterForConfig(vendorConfig);
 
   const chatRequest: ChatRequest = {
     model: vendorConfig.model,
+    ...(sessionId ? { sessionId } : {}),
     messages: [
       { role: "system", content: systemPrompt },
       ...history,

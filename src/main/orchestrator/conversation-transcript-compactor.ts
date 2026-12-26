@@ -41,6 +41,7 @@ export interface ConversationTranscriptCompactorOptions {
     history: CanonicalChatMessage[],
     modelSettings?: TranscriptCompactionModelSettings,
     signal?: AbortSignal,
+    conversationId?: string,
   ) => Promise<string>;
   runReader?: TranscriptRunReader;
   archive?: ConversationTranscriptArchive;
@@ -79,7 +80,7 @@ export function createModelBackedConversationTranscriptCompactor(input: {
     store: input.store,
     runReader: input.runReader,
     onPhase: input.onPhase,
-    summarize: async (history, settings, signal) => {
+    summarize: async (history, settings, signal, conversationId) => {
       if (!settings) throw createTranscriptCompactionRequiredError();
       return callSummarizeModel(
         history,
@@ -94,6 +95,7 @@ export function createModelBackedConversationTranscriptCompactor(input: {
         }),
         { ...settings, contextWindowTokens: settings.contextWindowTokens ?? 256_000 },
         signal,
+        conversationId,
       );
     },
   });
@@ -160,7 +162,7 @@ export class ConversationTranscriptCompactor {
         retainTokens,
         summarize: async (history) => {
           try {
-            return await this.summarize(history, request.modelSettings, request.signal);
+            return await this.summarize(history, request.modelSettings, request.signal, request.conversationId);
           } catch (error) {
             summaryError = error;
             throw error;

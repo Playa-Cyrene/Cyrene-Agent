@@ -90,6 +90,17 @@ describe("ConversationTranscriptCompactor", () => {
     expect(result.checkpointEntryId).toBeTruthy();
   });
 
+  it("将会话标识传给模型摘要请求", async () => {
+    const fixture = createFixture();
+    await seed(fixture);
+    const summarize = vi.fn(async () => "Summary");
+    const compactor = new ConversationTranscriptCompactor({ store: fixture.store, summarize });
+
+    await compactor.compact({ conversationId: "c1", trigger: "manual", retainTokens: 1 });
+
+    expect(summarize).toHaveBeenCalledWith(expect.any(Array), undefined, undefined, "c1");
+  });
+
   it.each([true, undefined] as const)("isolates desktop browser observations in the channel summarizer (%s)", async (channelRun) => {
     const fixture = createFixture();
     await seed(fixture);

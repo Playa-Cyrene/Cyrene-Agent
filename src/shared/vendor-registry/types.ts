@@ -139,6 +139,12 @@ export interface ProviderCapability {
   visionBaseUrl?: string;
   /** UI 是否允许选择（Claude 等 Anthropic adapter 未就绪前先禁用）。 */
   disabled?: boolean;
+  /** Override for providers that require clients to identify themselves. */
+  userAgent?: string;
+  /** Header used by routing gateways that require a stable conversation/session ID. */
+  sessionHeader?: string;
+  /** Prefix applied to the deterministic session ID sent to the gateway. */
+  sessionIdPrefix?: string;
 }
 
 /**

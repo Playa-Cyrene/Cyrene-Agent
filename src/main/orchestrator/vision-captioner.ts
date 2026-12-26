@@ -7,6 +7,8 @@
 // 用框架指令让视觉模型自己理解任务。
 
 import { resolveTimeoutPolicy } from "../runtime-policy";
+import { getCapabilityForEndpoint } from "./vendors/capabilities";
+import { providerMetadataHeaders } from "./vendors/request-metadata";
 
 /** 视觉模型配置（OpenAI 兼容）。 */
 export interface VisionConfig {
@@ -80,6 +82,12 @@ export async function captionImage(
   };
 
   const url = buildChatCompletionsUrl(config.baseUrl);
+  const routingHeaders = providerMetadataHeaders(
+    getCapabilityForEndpoint("", config.baseUrl, "openai"),
+    undefined,
+    config.baseUrl,
+    { sessionKind: "auxiliary" },
+  );
 
   // 进度信号（实现要求，非可选）：调用期间界面可能"卡住"30s，必须留日志
   console.log("[Vision] 调用视觉模型:", config.model, "url=" + url, "query.len=" + userQuery.length);
@@ -94,6 +102,7 @@ export async function captionImage(
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + config.apiKey,
+        ...routingHeaders,
       },
       body: JSON.stringify(body),
     });

@@ -101,6 +101,8 @@ export interface ModelPreset {
   /** 预设首次使用时选中的明确协议；用户之后可以手动修改。 */
   transport: ApiTransport;
   mainModels: string[];
+  /** Provider endpoint that can refresh the selectable model list at runtime. */
+  modelDiscovery?: "openai";
   iconUrl: string;
   // 厂商官网链接，显示在预设下拉框旁边，方便用户直接跳转注册/查看文档。
   websiteUrl?: string;

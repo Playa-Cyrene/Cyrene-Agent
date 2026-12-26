@@ -65,6 +65,25 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("callLLM retries", () => {
+  it("includes the conversation session on harness requests", async () => {
+    fakeStreamChat.mockResolvedValueOnce(makeResponse("done"));
+    await callLLM(
+      vendorConfig,
+      promptLayers,
+      messages,
+      [],
+      harnessConfig,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "conversation-42",
+    );
+    expect(fakeStreamChat).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ sessionId: "conversation-42" }),
+    }));
+  });
+
   it("没有可见增量时，接收数据活动仍能保持 Harness 模型请求运行", async () => {
     vi.useFakeTimers();
     try {
@@ -141,6 +160,21 @@ describe("callLLM retries", () => {
 });
 
 describe("summarizeHistory retries", () => {
+  it("includes the conversation session on compaction requests", async () => {
+    const buildRequest = vi.spyOn(adapter, "buildRequest");
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { role: "assistant", content: "summary" }, finish_reason: "stop" }],
+    }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+    await summarizeHistory(vendorConfig, "system", messages, [], undefined, {
+      maxRetries: 0,
+      idleTimeoutMs: harnessConfig.modelRequestIdleTimeoutMs,
+    }, "conversation-42");
+    expect(buildRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "conversation-42" }),
+      vendorConfig,
+    );
+  });
+
   it("retries a zero-output 503 response", async () => {
     globalThis.fetch = vi.fn()
       .mockResolvedValueOnce(new Response("busy", { status: 503, headers: { "retry-after": "0" } }))

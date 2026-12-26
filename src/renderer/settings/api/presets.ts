@@ -20,19 +20,26 @@ const PRESENTATION: Record<BuiltinProviderId, Pick<ModelPreset, "iconUrl" | "web
   mimo: { iconUrl: "../icons/providers/xiaomimimo.svg", websiteUrl: "https://mimo.mi.com/" },
   grok: { iconUrl: "../icons/providers/grok.svg", websiteUrl: "https://console.x.ai/" },
   gemini: { iconUrl: "../icons/providers/gemini.svg", websiteUrl: "https://aistudio.google.com/" },
+  "opencode-go": { iconUrl: "../icons/providers/opencode.svg", websiteUrl: "https://opencode.ai/console/go" },
 };
 
 export const MODEL_PRESETS: ModelPreset[] = [
   ...VENDOR_REGISTRY.map((entry): ModelPreset => {
     const defaults: VendorPresetDefaults = entry.presetDefaults;
     const visionModels = getBuiltinModels(entry.capability.id, "vision");
+    // OpenCode Go has a provider-maintained catalogue. Show its safe default
+    // immediately, then let the settings UI replace it with GET /models data.
+    const mainModels = entry.capability.id === "opencode-go"
+      ? [entry.capability.defaultModel].filter(Boolean)
+      : [...getBuiltinModels(entry.capability.id, "chat")];
     return {
       providerName: entry.capability.displayName,
       providerId: entry.capability.id,
       shortName: entry.shortName,
       ...defaults,
       ...PRESENTATION[entry.capability.id],
-      mainModels: [...getBuiltinModels(entry.capability.id, "chat")],
+      mainModels,
+      ...(entry.capability.id === "opencode-go" ? { modelDiscovery: "openai" as const } : {}),
       ...(visionModels.length ? { visionModels: [...visionModels] } : {}),
     };
   }),
