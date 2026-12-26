@@ -363,6 +363,23 @@ describe("PluginManager", () => {
     expect(h.tools).toContain("demo_tool");
   });
 
+  it("保存失败的开关不会被其他插件的后续操作持久化", async () => {
+    const h = harness({ loadEnabledMap: () => ({ demo: false }) });
+    fixturePlugin("other");
+    const save = vi.spyOn(h.options, "saveEnabledMap");
+    const mgr = new PluginManager(h.options);
+    await mgr.start();
+
+    save.mockImplementationOnce(() => { throw new Error("disk full"); });
+    expect(await mgr.setEnabled("demo", true)).toMatchObject({ ok: false, error: expect.stringContaining("disk full") });
+    expect(mgr.isRunning("demo")).toBe(false);
+    expect(await mgr.setEnabled("other", false)).toEqual({ ok: true });
+    expect(h.getEnabledMap()).toEqual({ demo: false, other: false });
+    await mgr.rescan();
+    expect(mgr.isRunning("demo")).toBe(false);
+    await mgr.stop();
+  });
+
   it("重复 id 只保留第一个扫描结果", async () => {
     const h = harness();
     fixturePlugin("demo-copy", "demo");

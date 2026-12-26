@@ -127,6 +127,24 @@ describe("MpvController", () => {
     await ctrl.dispose();
   });
 
+  it("abandoning an in-flight load cannot unpause or mark the stopped player as loaded", async () => {
+    const ctrl = new MpvController({ binaryPath: "mpv" });
+    await ctrl.start();
+    const gate = Promise.withResolvers<void>();
+    const command = vi.spyOn(ctrl, "command").mockImplementation(async (name) => {
+      if (name === "loadfile") await gate.promise;
+    });
+    const request = new AbortController();
+    const loading = ctrl.load("first.mp3", "replace", request.signal);
+    request.abort();
+    await ctrl.stop();
+    gate.resolve();
+    await expect(loading).rejects.toBeDefined();
+    expect(command.mock.calls.map(([name]) => name)).toEqual(["loadfile", "stop"]);
+    expect(ctrl.getState().loaded).toBe(false);
+    await ctrl.dispose();
+  });
+
   it("stop() sends stop command and resets state", async () => {
     const ctrl = new MpvController({ binaryPath: "mpv" });
     await ctrl.start();

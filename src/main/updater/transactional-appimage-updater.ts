@@ -1,6 +1,6 @@
 import { app } from "electron";
 import { AppImageUpdater, autoUpdater } from "electron-updater";
-import type { DownloadUpdateOptions } from "electron-updater/out/AppUpdater";
+import type { DownloadExecutorResult, DownloadUpdateOptions } from "electron-updater/out/AppUpdater";
 import path from "node:path";
 import { AppImageTransaction, confirmAppImageHealth } from "./appimage-transaction";
 import { OVERLAY_HOST_VERSION } from "../pet-overlay/protocol";
@@ -17,14 +17,14 @@ export class TransactionalAppImageUpdater extends AppImageUpdater {
     private readonly createTransaction: (target: string) => AppImageTransaction = transaction) { super(options, adapter); }
   private candidate: { file: string; sha512: string; version: string } | null = null;
   private transaction: AppImageTransaction | null = null;
-  protected async doDownloadUpdate(options: DownloadUpdateOptions): Promise<string[]> {
+  protected async doDownloadUpdate(options: DownloadUpdateOptions): Promise<DownloadExecutorResult> {
     await this.transaction?.cancel(); this.transaction = null; this.candidate = null;
-    const files = await super.doDownloadUpdate(options);
-    const file = this.installerPath;
+    const result = await super.doDownloadUpdate(options);
+    const file = result.updateFile;
     const sha512 = this.downloadedUpdateHelper?.downloadedFileInfo?.sha512;
     if (!file || !sha512) throw new Error("APPIMAGE_UPDATE_METADATA_MISSING");
     this.candidate = { file, sha512, version: options.updateInfoAndProvider.info.version };
-    return files;
+    return result;
   }
   async prepareInstall(): Promise<void> {
     if (this.transaction?.canInstall()) return;

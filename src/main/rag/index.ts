@@ -379,12 +379,13 @@ async function recordUserMemoryRecalls(results: Array<{ entry: MemoryEntry }>): 
 // 让召回工具能按时间排序、展示时间戳。
 export async function searchHistoryEntries(
   query: string,
-  topK = 5
+  topK = 5,
+  createdAtFrom?: number,
 ): Promise<Array<{ text: string; createdAt: number; score: number; metadata?: Record<string, unknown> }>> {
   if (!isMemoryEnabled()) return [];
   return trackVectorOperation(async () => {
     if (!retriever) return [];
-    const results = await retriever.retrieve(query, "chat_history", topK);
+    const results = await retriever.retrieve(query, "chat_history", topK, { createdAtFrom });
     return results.map((r) => ({
       text: r.entry.text,
       createdAt: r.entry.createdAt,

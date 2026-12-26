@@ -97,6 +97,17 @@ describe("MCP 参数在模式切换和提交时保留边界", () => {
     "left\\tright",
   ];
 
+  it("多服务器草稿在选择表单后仍可完整编辑和提交", async () => {
+    const draft = JSON.stringify({ mcpServers: { one: { command: "first" }, two: { url: "https://example.com" } } });
+    await openJson([]);
+    await setText("cy-mcp-json", draft);
+    await clickControl("formMode");
+    await clickControl("jsonMode");
+    expect((document.getElementById("cy-mcp-json") as HTMLTextAreaElement).value).toBe(draft);
+    await clickControl("confirm");
+    expect(addMcpServer.mock.calls.map(([config]) => config.name)).toEqual(["one", "two"]);
+  });
+
   it("反复切换 JSON → 表单 → JSON 后参数及其他字段保持不变", async () => {
     await openJson(args);
 

@@ -318,15 +318,15 @@ describe("G2 Claude + reasoning 透传", () => {
     expect(body.thinking).toEqual({ type: "adaptive" });
   });
 
-  // Fable 5.2 对所有账户校验思考块前缀，自适应思考还要带上 drop_block，见 anthropic-adapter。
-  test("claude-fable-5-2 + off → 仍发送自适应思考，并让服务端丢弃失效的思考块", () => {
-    const body = claudeBody("claude-fable-5-2", { mode: "off" });
+  // Fable 5.2、Opus 5.6 和 Sonnet 5.6 对所有账户校验思考块前缀，自适应思考还要带上 drop_block，见 anthropic-adapter。
+  test.each(["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"])("%s + off → 仍发送自适应思考，并让服务端丢弃失效的思考块", (model) => {
+    const body = claudeBody(model, { mode: "off" });
     expect(body.thinking).toEqual({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
   });
 
-  test("claude-opus-5-5 未设置档位 → 默认 medium；所选 xhigh 照常发送", () => {
-    expect((claudeBody("claude-opus-5-5").output_config as Record<string, unknown>).effort).toBe("medium");
-    expect((claudeBody("claude-opus-5-5", { mode: "on", effort: "xhigh" }).output_config as Record<string, unknown>).effort).toBe("xhigh");
+  test.each(["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"])("%s 未设置档位 → 默认 medium；所选 xhigh 照常发送", (model) => {
+    expect((claudeBody(model).output_config as Record<string, unknown>).effort).toBe("medium");
+    expect((claudeBody(model, { mode: "on", effort: "xhigh" }).output_config as Record<string, unknown>).effort).toBe("xhigh");
   });
 
   test.each(["claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"])("%s 未设置档位 → 默认 high", (model) => {
@@ -420,10 +420,13 @@ describe.each(["gemini-4-argon", "gemini-4-carbon"])("%s 请求体", (model) => 
   });
 });
 
-describe.each(["gemini-4-neon", "gemini-4-hydrogen"])("%s 请求体", (model) => {
+describe.each([
+  ["gemini-4-neon", "high"],
+  ["gemini-4-hydrogen", "high"],
+  ["gemini-helium", "minimal"],
+] as const)("%s 请求体", (model, offFallback) => {
   const adapter = new OpenAICompatAdapter("gemini", geminiCap);
-  // 官方：thinking_level 为 low/medium/high/xhigh，默认 high；兼容层 reasoning_effort 的 xhigh 只映射到 Neon 与 Hydrogen，
-  // Gemini 4 的思考不能关闭。验证实际请求体按这些档位发送，且不发采样参数。
+  // 三者均不可关闭思考，只有 Helium 支持 minimal。
   const requestBody = (reasoning?: ReasoningPreference) => {
     const http = adapter.buildRequest(
       { model, messages: [{ role: "user", content: "hi" }] },
@@ -442,8 +445,12 @@ describe.each(["gemini-4-neon", "gemini-4-hydrogen"])("%s 请求体", (model) =>
     expect(requestBody({ mode: "on", effort: "xhigh" }).reasoning_effort).toBe("xhigh");
   });
 
-  test("+ off → 不发送 none，回到默认 high", () => {
-    expect(requestBody({ mode: "off" }).reasoning_effort).toBe("high");
+  test("+ off → 使用该型号的回退档位，不发送 none", () => {
+    expect(requestBody({ mode: "off" }).reasoning_effort).toBe(offFallback);
+  });
+
+  test("仅 Helium 直接发送 minimal", () => {
+    expect(requestBody({ mode: "on", effort: "minimal" }).reasoning_effort).toBe(offFallback);
   });
 
   test("+ 不支持的 max → 收敛到默认 high", () => {

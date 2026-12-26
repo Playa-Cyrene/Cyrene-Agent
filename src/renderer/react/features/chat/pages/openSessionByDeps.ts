@@ -24,24 +24,24 @@ export function normalizeSessionMode(mode: string | undefined): ReactSessionMode
   }
 }
 
-export interface OpenSessionArgs {
+export interface OpenSessionArgs<T extends { mode?: string } = { mode?: string }> {
   sessionId: string;
-  getSession: (sessionId: string) => Promise<{ mode?: string } | null>;
-  selectSession: (sessionId: string, mode: ReactSessionMode) => Promise<void>;
+  getSession: (sessionId: string) => Promise<T | null>;
+  selectSession: (sessionId: string, mode: ReactSessionMode, session: T) => Promise<void> | void;
 }
 
-export async function openSessionByIdWithDeps(args: OpenSessionArgs): Promise<boolean> {
+export async function openSessionByIdWithDeps<T extends { mode?: string }>(args: OpenSessionArgs<T>): Promise<boolean> {
   const session = await args.getSession(args.sessionId);
   if (!session) return false;
   const mode = normalizeSessionMode(session.mode);
   if (!mode) return false;
-  await args.selectSession(args.sessionId, mode);
+  await args.selectSession(args.sessionId, mode, session);
   return true;
 }
 
 export interface BootstrapReactSessionArgs {
   urlSessionId: string | null;
-  currentMode: ReactSessionMode;
+  getCurrentMode: () => ReactSessionMode;
   openSession: (sessionId: string) => Promise<boolean>;
   refreshSessions: (mode: ReactSessionMode, selectCurrent: boolean) => Promise<void>;
 }
@@ -54,8 +54,8 @@ export async function bootstrapReactSession(args: BootstrapReactSessionArgs): Pr
     } catch {
       // Opening a specific session is best-effort; the real list/select path is authoritative.
     }
-    await args.refreshSessions(args.currentMode, !opened);
+    await args.refreshSessions(args.getCurrentMode(), !opened);
     return;
   }
-  await args.refreshSessions(args.currentMode, true);
+  await args.refreshSessions(args.getCurrentMode(), true);
 }

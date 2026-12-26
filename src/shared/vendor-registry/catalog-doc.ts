@@ -63,6 +63,7 @@ const NOTES_EN: Readonly<Record<string, string>> = {
   "官方已弃用；2026-12-15 起官方 API 请求自动转发至 gemini-4-carbon 并按 Carbon 费率计费；建议选择 Carbon；保留名称，不改写用户请求。": "Deprecated by Google; from 2026-12-15 official API requests automatically route to gemini-4-carbon at Carbon rates. Prefer Carbon; the model name is sent as provided.",
   "2026-11-10 正式发布（GA）；固定型号名，无日期后缀。": "Generally available (GA) since 2026-11-10; a fixed model name with no date suffix.",
   "2026-11-12 正式发布（GA），免费层与付费层均可用；固定型号名，无日期后缀。": "Generally available (GA) since 2026-11-12 on both the free and paid tiers; a fixed model name with no date suffix.",
+  "支持五档思考，默认 high；关闭偏好回退到 minimal。": "Five thinking levels, defaulting to high. An off preference maps to minimal.",
   "2026-11-18 正式发布（GA），仅付费层可用；固定型号名，无日期后缀。": "Generally available (GA) since 2026-11-18 on the paid tier only; a fixed model name with no date suffix.",
   "2026-11-16 发布的正式版；固定型号名，无日期后缀。": "Production release published 2026-11-16; a fixed model name with no date suffix.",
   "官方说明 temperature/top_p/top_k 应移除，传入会被忽略；未加采样白名单即不注入采样参数。": "Officially, temperature/top_p/top_k should be removed and are ignored if sent; with no sampling allowlist, no sampling parameters are sent.",

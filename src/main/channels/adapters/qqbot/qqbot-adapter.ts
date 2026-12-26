@@ -48,6 +48,7 @@ const REPLY_SEQ_LIMIT = { private: 4, group: 5 } as const;
 
 interface InboundReplyContext {
   messageId: string;
+  chatId: string;
   chatType: "private" | "group";
   receivedAt: number;
   /** 已用掉的 msg_seq 次数 */
@@ -143,7 +144,8 @@ export class QqBotAdapter implements ChannelAdapter {
   private wsReady = false;
   private lastRejected: { openid: string; chatType: "private" | "group"; at: number } | null = null;
   private dedupe = new Map<string, number>();
-  /** chatId → 最近一条入站消息（被动回复窗口跟踪） */
+  private inboundById = new Map<string, InboundReplyContext>();
+  /** 无显式引用时，沿用目标会话最近一条入站消息。 */
   private lastInbound = new Map<string, InboundReplyContext>();
 
   constructor(private readonly onStatusChanged?: () => void) {}
@@ -206,6 +208,7 @@ export class QqBotAdapter implements ChannelAdapter {
     this.lastRejected = null;
     this.dedupe.clear();
     this.lastInbound.clear();
+    this.inboundById.clear();
     this.setStatus({ enabled: false, phase: "offline", message: "已停止" });
   }
 
@@ -232,8 +235,12 @@ export class QqBotAdapter implements ChannelAdapter {
     const api = this.api;
     if (!api || !this.wsReady) return { ok: false, error: "QQ 机器人网关未连接" };
     const chatType = msg.chatType ?? "private";
-    const inbound = this.lastInbound.get(msg.targetId);
-    if (!inbound) return { ok: false, error: "官方 QQ Bot 仅支持被动回复（没有可引用的入站消息）" };
+    const inbound = msg.replyContext
+      ? this.inboundById.get(msg.replyContext.messageId)
+      : this.lastInbound.get(`${chatType}:${msg.targetId}`);
+    if (!inbound || inbound.chatType !== chatType || inbound.chatId !== msg.targetId) {
+      return { ok: false, error: "官方 QQ Bot 仅支持被动回复（没有可引用的入站消息）" };
+    }
     const windowMs = REPLY_WINDOW_MS[chatType];
     if (Date.now() - inbound.receivedAt > windowMs) {
       return { ok: false, error: `被动回复窗口已过（${chatType === "private" ? "60 分钟" : "5 分钟"}）` };
@@ -314,14 +321,24 @@ export class QqBotAdapter implements ChannelAdapter {
       this.dedupe.set(dedupeKey, now + DEDUPE_TTL_MS);
     }
 
-    // 记录被动回复上下文（同一 chatId 的后续 send 都引用这条消息）
     if (incoming.messageId) {
-      this.lastInbound.set(incoming.chatId, {
+      const now = Date.now();
+      for (const [id, previous] of this.inboundById) {
+        if (now - previous.receivedAt <= REPLY_WINDOW_MS[previous.chatType]) continue;
+        this.inboundById.delete(id);
+        const target = `${previous.chatType}:${previous.chatId}`;
+        if (this.lastInbound.get(target) === previous) this.lastInbound.delete(target);
+      }
+      if (this.inboundById.has(incoming.messageId)) return;
+      const context: InboundReplyContext = {
         messageId: incoming.messageId,
+        chatId: incoming.chatId,
         chatType: incoming.chatType ?? "private",
-        receivedAt: Date.now(),
+        receivedAt: now,
         seqUsed: 0,
-      });
+      };
+      this.inboundById.set(incoming.messageId, context);
+      this.lastInbound.set(`${context.chatType}:${context.chatId}`, context);
     }
 
     void this.deliverIncoming(incoming);

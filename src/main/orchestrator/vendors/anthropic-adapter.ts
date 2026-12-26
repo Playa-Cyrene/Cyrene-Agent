@@ -41,12 +41,12 @@ function supportsMessageCacheBreakpoint(adapterId: string, model: string): boole
 const THINKING_BLOCK_BINDING_BETA = "thinking-binding-controls-2026-08-01";
 
 /**
- * Fable 5.2 / Mythos 5.2 对所有账户校验思考块之前的前缀：其前面的 system、tools 或消息变了，
+ * Opus 5.6 / Sonnet 5.6 / Fable 5.2 / Mythos 5.2 对所有账户校验思考块之前的前缀：其前面的 system、tools 或消息变了，
  * 重放该思考块会返回 400。Chat 模式尾部的临时运行时上下文和历史压缩都会改动这段前缀，
  * 因此请服务端丢弃失效的思考块后继续；代价是被丢弃的推理要重新生成，输出 token 可能增加。
  */
 function withStaleThinkingDropped(model: string, body: Record<string, unknown>): boolean {
-  if (!/^claude-(?:fable|mythos)-5-2$/i.test(model.trim())) return false;
+  if (!/^claude-(?:(?:fable|mythos)-5-2|(?:opus|sonnet)-5-6)$/i.test(model.trim())) return false;
   const thinking = body.thinking;
   // 只补充推理层已经发出的自适应思考：自定义端点用 thinkingOverride=-1 禁止注入推理字段时
   // thinking 缺省，这里不能自行补出 thinking 和 beta 头；手动配置的其他思考类型同样不改写。

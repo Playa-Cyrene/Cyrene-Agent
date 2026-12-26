@@ -79,6 +79,19 @@ describe("music playlist loading", () => {
     expect(capture.props!.playlistLoadError).toBeUndefined();
   });
 
+  it("does not display an older playback error after selecting the next track", async () => {
+    await mount();
+    const late = deferred<{ ok: boolean; errorCode: string }>();
+    Object.assign(window.music!, { playSessionTrack: vi.fn().mockReturnValueOnce(late.promise).mockResolvedValue({ ok: true }) });
+    const first = { ...capture.props!.state.queue[0], visible: true };
+    const second = { ...first, encryptedId: "second", name: "Second" };
+    await act(async () => { capture.props!.actions.playTrack(first); });
+    await act(async () => { capture.props!.actions.playTrack(second); });
+    await act(async () => { late.resolve({ ok: false, errorCode: "offline" }); });
+    expect(capture.props!.state.currentTrack?.encryptedId).toBe("second");
+    expect(capture.props!.state.error).toBeUndefined();
+  });
+
   it("replaces a failed playlist notice when explicitly playing an unavailable song", async () => {
     const api = await mount();
     api.mockResolvedValue({ ok: false, errorCode: "E_PLAYLIST_LOAD_INCOMPLETE" });
