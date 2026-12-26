@@ -123,13 +123,6 @@ export function createChannelsSubsystem(
       channel: msg.channel,
       chatType: msg.chatType,
     });
-    const allTools = toolRegistry.getEnabledTools();
-    const exposedTools = policy.exposeTools ? allTools : [];
-    console.log(
-      "[Channels] bot run:",
-      `msg.channel=${msg.channel} sandbox=${sandbox} tools=${exposedTools.length}/${allTools.length}`,
-    );
-
     // 图片路由统一收口在 image-router（基于解析后的默认档案——顶层镜像可能是空壳）
     const channelModelSettings = resolveModelSettingsProfile(loadModelSettings());
     const channelImageRoute = resolveImageRoute("channel", channelModelSettings);
@@ -164,7 +157,14 @@ export function createChannelsSubsystem(
         userTurnId: channelInput.userTurnId,
         assistantTurnId: channelInput.assistantTurnId,
       } : {}),
-    });
+    }, policy.exposeTools ? undefined : []);
+    const allTools = toolRegistry.getEnabledTools();
+    const exposedTools = policy.exposeTools ? allTools : [];
+    console.log(
+      "[Channels] bot run:",
+      `msg.channel=${msg.channel} sandbox=${sandbox} tools=${exposedTools.length}/${allTools.length}`,
+    );
+
     if (channelInput.transcriptSink) options.transcriptSink = channelInput.transcriptSink;
     msg.signal?.throwIfAborted();
     if (msg.signal) options.signal = options.signal ? AbortSignal.any([options.signal, msg.signal]) : msg.signal;

@@ -18,6 +18,7 @@
 import type { ChatMessage, ToolCall } from "../vendors/types";
 import type { ToolCallResult } from "../types";
 import { TranscriptWriteError } from "../transcript-sink";
+import { isToolResultImage } from "../tool-result-images";
 import type { HarnessToolFinishedEvent, SideEffectKind, ToolCallOutcome, ToolObservation } from "./types";
 import type { ToolRiskLevel } from "../../permission-policy";
 import { parseToolCallArgs, toolCallFingerprint } from "./types";
@@ -313,18 +314,15 @@ async function executeToolCallWithRetry(run: HarnessRun, call: ToolCall): Promis
   const toolSideEffect = resolveToolDispatchSideEffect(call.name, parseToolCallArgs(call), run.currentTools);
 
   let result = await raceWithSignal(dispatchToolCall(call, run.toolDispatchContext), input.signal);
-  if (result.outcome === "failure") {
+  for (let attempt = 0; result.outcome === "failure"; attempt++) {
     const category = result.category ?? classifyToolResultError(
       result.rawResult ?? { toolId: call.name, args: {}, output: "", status: "failed" } as ToolCallResult,
     );
-    if (decideRetry(category, toolSideEffect) === "retry") {
-      const retryParams = getRetryParams(category);
-      for (let attempt = 0; attempt < retryParams.maxRetries; attempt++) {
-        await sleepWithJitter(retryParams.backoffMs[attempt] ?? 1000, input.signal);
-        result = await raceWithSignal(dispatchToolCall(call, run.toolDispatchContext), input.signal);
-        if (result.outcome !== "failure") break;
-      }
-    }
+    if (decideRetry(category, result.toolSideEffect ?? toolSideEffect) !== "retry") break;
+    const retryParams = getRetryParams(category);
+    if (attempt >= retryParams.maxRetries) break;
+    await sleepWithJitter(retryParams.backoffMs[attempt] ?? 1000, input.signal);
+    result = await raceWithSignal(dispatchToolCall(call, run.toolDispatchContext), input.signal);
   }
   return persistToolDispatchResult(call, result, run.toolDispatchContext);
 }
@@ -437,10 +435,16 @@ function toolResultMessage(
   }
   delete modelObservation.rawResult;
   delete modelObservation.toolOutputRef;
+  // 图片引用走独立字段：留在正文 JSON 里只会被当成文字发送，模型看不到图。
+  const images = Array.isArray(modelObservation.images)
+    ? modelObservation.images.filter(isToolResultImage)
+    : [];
+  delete modelObservation.images;
   return {
     role: "tool",
     toolCallId: call.id,
     name: call.name,
     content: JSON.stringify(modelObservation),
+    ...(images.length > 0 ? { toolImages: images } : {}),
   };
 }

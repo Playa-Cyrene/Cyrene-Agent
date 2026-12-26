@@ -31,6 +31,28 @@ describe("ILinkBotAdapter.send", () => {
     expect((adapter as any).pendingSaveIntentByTarget.size).toBe(0);
   });
 
+  it.each([
+    { stopped: true, confirmed: false, expected: { ok: false, error: "channel_stopped" } },
+    { stopped: false, confirmed: false, expected: { ok: false, error: "failed" } },
+    { stopped: true, confirmed: true, expected: { ok: true } },
+  ])("checks the final in-flight part ($stopped, $confirmed)", async ({ stopped, confirmed, expected }) => {
+    const adapter = new ILinkBotAdapter();
+    const pending = Promise.withResolvers<{ ok: boolean; error?: string }>();
+    const entered = Promise.withResolvers<void>();
+    const sendText = vi.fn().mockResolvedValueOnce({ ok: true }).mockImplementationOnce(() => {
+      entered.resolve();
+      return pending.promise;
+    });
+    (adapter as any).client = { sendText };
+    (adapter as any).replyContextByTarget.set("wx-user-1", "ctx-1");
+    const sending = adapter.send(message([{ kind: "text", text: "一" }, { kind: "text", text: "二" }]));
+    await entered.promise;
+    if (stopped) await adapter.stop();
+    pending.resolve(confirmed ? { ok: true } : { ok: false, error: "failed" });
+    await expect(sending).resolves.toEqual(expected);
+    expect(sendText).toHaveBeenCalledTimes(2);
+  });
+
   it("停用配置下即使存在旧连接也不启动微信轮询", async () => {
     const adapter = new ILinkBotAdapter();
     await adapter.start();

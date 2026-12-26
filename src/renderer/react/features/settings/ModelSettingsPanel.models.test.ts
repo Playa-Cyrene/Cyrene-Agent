@@ -270,6 +270,29 @@ describe("模型清单编辑组件", () => {
     expect(payload.models).toEqual(["old-model"]);
   });
 
+  it.each([
+    ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
+    ["gemini-2.5-flash", "gemini-2.5-flash-lite"],
+  ])("保留 Gemini 旧型号 %s，也允许手动添加 %s", async (model, manualModel) => {
+    const gemini = MODEL_PRESETS.find((preset) => preset.providerId === "gemini")!;
+    const profile = {
+      ...LEGACY_PROFILE,
+      provider: gemini.providerName,
+      baseUrl: gemini.baseUrl,
+      model,
+    };
+    const settings = installSettings([profile], profile.id);
+    const host = await renderPanel();
+    expect(listItems(host).map(rowText)).toEqual([model]);
+
+    // 不在推荐目录不等于禁止现有用户继续使用或手动配置。
+    await addModel(host, manualModel);
+    expect(listItems(host).map(rowText)).toEqual([model, manualModel]);
+    const payload = await saveAndGetPayload(settings);
+    expect(payload.model).toBe(model);
+    expect(payload.models).toEqual([model, manualModel]);
+  });
+
   it("切换默认：点击其他行的单选后保存，payload 的默认模型已切换", async () => {
     const settings = installSettings([MULTI_PROFILE], "p-multi");
     const host = await renderPanel();

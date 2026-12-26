@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -101,7 +102,8 @@ describe("真实持久化与渠道管理边界", () => {
   it("停用时扫码和冷启动均保留凭证状态，启停连接不等于注销", async () => {
     const result = () => handlers.get(IPC.CHANNELS_WECHAT_LOGIN_RESULT)!();
     await expect(result()).resolves.toMatchObject({ loggedIn: false, connected: false });
-    await handlers.get(IPC.CHANNELS_WECHAT_LOGIN_START)!();
+    const sender = Object.assign(new EventEmitter(), { id: 1, send: mocks.send, isDestroyed: () => false });
+    await handlers.get(IPC.CHANNELS_WECHAT_LOGIN_START)!({ sender });
     await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledWith(IPC.CHANNELS_WECHAT_LOGIN_DONE, { ok: true, botId: "synthetic-bot" }));
     await expect(result()).resolves.toEqual({ loggedIn: true, connected: false, running: false });
     expect(mocks.clientCreated).not.toHaveBeenCalled();

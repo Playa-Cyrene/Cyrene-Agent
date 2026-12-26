@@ -77,7 +77,7 @@ export interface ChatStoreApi {
     entry: Omit<PendingChatMessage, "enqueuedAt">,
   ) => Promise<{ ok: true; queue: PendingChatMessage[] } | { ok: false; error: string }>;
   pendingList: (id: string) => Promise<PendingChatMessage[] | null>;
-  pendingRemove: (id: string, messageId: string) => Promise<{ ok: boolean; error?: string }>;
+  pendingRemove: (id: string, messageId: string) => Promise<{ ok: boolean; removed?: boolean; error?: string }>;
   // 认领队首（主进程单次写入：待发条目→正式用户消息+派发状态）；run 确认后清除派发状态
   pendingClaim: (id: string) => Promise<PendingClaimResult>;
   pendingCompleteDispatch: (
@@ -104,7 +104,7 @@ export interface ChatStoreApi {
   listRecentProjects: () => Promise<string[]>;
   // 验证工作区目录当前是否可用（存在且为目录）：失效路径不得显示为已选上
   validateWorkspacePath: (workspaceRoot: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
-  setWorkspace: (sessionId: string, workspaceRoot: string) => Promise<{ ok: boolean; error?: string; isEmpty?: boolean }>;
+  setWorkspace: (sessionId: string, workspaceRoot: string) => Promise<{ ok: boolean; error?: string; isEmpty?: boolean; binding?: ChatSession["workspaceBinding"] }>;
   // main → 渲染端：压缩阶段及占用，驱动消息流提示和上下文圆环。
   onCompactionPhase: (callback: (payload: import("../../../../../shared/context-usage").ContextCompactionPhaseEvent) => void) => () => void;
   initLearnWorkspace: (sessionId: string) => Promise<{ ok: boolean; error?: string; created?: string[]; skipped?: string[] }>;
@@ -182,7 +182,7 @@ export interface AguiApi {
     };
   }) => Promise<import("../../../../../shared/run-terminal").AguiRunAck>;
   onEvent: (callback: (event: AguiEvent) => void) => () => void;
-  cancel: (runId?: string) => Promise<unknown>;
+  cancel: (target?: import("../../../../../shared/run-terminal").AguiCancelTarget) => Promise<unknown>;
   // 落盘确认（单向通知）：终态消息写入会话存储后上报，供插件轮次事件使用
   reportRunPersisted?: (payload: { runId: string; finalMessageId?: string }) => void;
 }

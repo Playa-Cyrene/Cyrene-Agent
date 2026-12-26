@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IPC } from "../../shared/ipc-channels";
 import type { ChannelId } from "./types";
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => {
     start = vi.fn(async () => { this.running = settings[this.id].enabled; });
     stop = vi.fn(async () => { this.running = false; });
     send = vi.fn(async () => ({ ok: true }));
+    confirmLogin = vi.fn(async () => {});
     login = vi.fn(async () => ({ ilinkBotId: "synthetic-bot" }));
     logout = vi.fn(async () => { this.running = false; });
     getStatus() { return { enabled: this.running, phase: this.running ? "running" : "offline" }; }
@@ -22,8 +24,10 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
-  app: {}, BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
+  app: { getPath: () => "/synthetic-user-data" }, BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
 }));
+vi.mock("../qq-modules/startup-recovery", () => ({ getQqStartupMode: () => "legacy" }));
+vi.mock("../logger", () => ({ logger: { info: vi.fn() }, LogTag: {} }));
 vi.mock("./settings-store", () => ({
   loadChannelsSettings: () => structuredClone(mocks.settings),
   saveChannelsSettings: (patch: Record<string, any>) => {
@@ -133,6 +137,7 @@ describe("渠道设置与管理操作的生命周期", () => {
     await handlers.get(IPC.CHANNELS_SAVE_CONFIG)!(null, {}, true);
     expect(qq.start).toHaveBeenCalledTimes(2);
     expect(qq.running).toBe(false);
+    expect(manager.hasLiveDispatcher(manager.getAdapter("qq")!)).toBe(true);
     expect(mocks.adapters.get("wechat").stop).not.toHaveBeenCalled();
     expect(mocks.adapters.get("qqbot").stop).not.toHaveBeenCalled();
   });
@@ -141,8 +146,9 @@ describe("渠道设置与管理操作的生命周期", () => {
     await handlers.get(IPC.CHANNELS_SAVE_CONFIG)!(null, { wechat: { enabled: false } });
     const wx = mocks.adapters.get("wechat");
     wx.start.mockClear();
-    await expect(handlers.get(IPC.CHANNELS_WECHAT_LOGIN_START)!()).resolves.toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(wx.login).toHaveBeenCalledOnce());
+    const sender = Object.assign(new EventEmitter(), { id: 1, send: vi.fn(), isDestroyed: () => false });
+    await expect(handlers.get(IPC.CHANNELS_WECHAT_LOGIN_START)!({ sender })).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(wx.confirmLogin).toHaveBeenCalledOnce());
     await handlers.get(IPC.CHANNELS_WECHAT_INSTALL)!();
     expect(wx.start).not.toHaveBeenCalled();
     expect(handlers.get(IPC.CHANNELS_WECHAT_LOGIN_RESULT)).toBeTypeOf("function");

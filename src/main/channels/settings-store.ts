@@ -22,6 +22,7 @@ import * as path from "path";
 import { app, safeStorage } from "electron";
 import type { ChannelId } from "./types";
 import { normalizeQqListenMode, type QqListenMode } from "../../shared/qq-listen";
+import { getQqStartupMode } from "../qq-modules/startup-recovery";
 
 /** safeStorage 加密后的前缀。读取时遇到这个前缀就解密 */
 const ENC_PREFIX = "enc:";
@@ -69,7 +70,7 @@ function obfuscate(plain: string): string {
 }
 
 /** XOR 解混淆（必须和 obfuscate 用同一台机器 —— key 派生自 userData 路径）。 */
-function deobfuscate(stored: string): string {
+function deobfuscate(stored: string, strict = false): string {
   const key = getMachineKey();
   const b64 = stored.slice(OBF_PREFIX.length);
   const buf = Buffer.from(b64, "base64");
@@ -78,7 +79,7 @@ function deobfuscate(stored: string): string {
     // eslint-disable-next-line no-bitwise
     out[i] = buf[i] ^ key[i % key.length];
   }
-  return out.toString("utf8");
+  return strict ? new TextDecoder("utf-8", { fatal: true }).decode(out) : out.toString("utf8");
 }
 
 /** 加密一个字符串。优先级: safeStorage > 机器指纹混淆 > 明文 */
@@ -96,12 +97,13 @@ function encryptField(plain: string): string {
 }
 
 /** 解密一个字符串。识别 enc:/obf:/plain: 前缀。空字符串返回空。 */
-function decryptField(stored: string): string {
+function decryptField(stored: string, strict = false): string {
   if (!stored) return "";
   if (stored.startsWith(ENC_PREFIX)) {
     if (!isSafeStorageAvailable()) {
       // safeStorage 不可用时 enc: 解不开 —— 这种情况通常意味着首次加密时也没用 safeStorage
       // 兜底：直接 base64 解码（会拿到乱码但不会让用户丢失 secret）
+      if (strict) throw new Error("QQ_CREDENTIAL_UNREADABLE");
       console.warn("[ChannelsSettings] safeStorage 不可用, 无法解密 enc: 字段");
       return "";
     }
@@ -109,14 +111,16 @@ function decryptField(stored: string): string {
       const buf = Buffer.from(stored.slice(ENC_PREFIX.length), "base64");
       return safeStorage.decryptString(buf);
     } catch (err) {
+      if (strict) throw new Error("QQ_CREDENTIAL_UNREADABLE");
       console.warn("[ChannelsSettings] safeStorage.decryptString 失败:", err);
       return "";
     }
   }
   if (stored.startsWith(OBF_PREFIX)) {
     try {
-      return deobfuscate(stored);
+      return deobfuscate(stored, strict);
     } catch (err) {
+      if (strict) throw new Error("QQ_CREDENTIAL_UNREADABLE");
       console.warn("[ChannelsSettings] deobfuscate 失败:", err);
       return "";
     }
@@ -343,6 +347,22 @@ feishu: {
   };
 }
 
+/** Read-only QQ module preflight. No normalization, writes, other-channel decryption
+ * or diagnostic payloads. A failed read must not masquerade as a usable token. */
+export function readQqModulePreflightToken(): string {
+  const p = filePath();
+  if (!fs.existsSync(p)) return "";
+  const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+  const stored: unknown = raw?.qq?.accessToken;
+  if (stored === undefined) return "";
+  if (typeof stored !== "string" || stored.length > 16 * 1024) throw new Error("QQ_CREDENTIAL_UNREADABLE");
+  if (stored.startsWith(ENC_PREFIX) || stored.startsWith(OBF_PREFIX)) {
+    const encoded = stored.slice(4);
+    if (!encoded || Buffer.from(encoded, "base64").toString("base64") !== encoded) throw new Error("QQ_CREDENTIAL_UNREADABLE");
+  }
+  return decryptField(stored, true);
+}
+
 export function loadChannelsSettings(): ChannelsSettings {
   try {
     const p = filePath();
@@ -366,6 +386,33 @@ export function loadChannelsSettings(): ChannelsSettings {
 }
 
 export function saveChannelsSettings(patch: Partial<ChannelsSettings>): ChannelsSettings {
+  // Unrelated saves must retain the raw QQ fields and existing encrypted
+  // credential envelope. In ordinary legacy mode, keep the existing one-time
+  // upgrade of plaintext credentials; a new protected migration preview is
+  // needed if this changes the exact stored source. Once durable lifecycle
+  // evidence exists, never rewrite that source behind the transaction.
+  let storedQq: { value: unknown } | undefined;
+  if (!Object.prototype.hasOwnProperty.call(patch, "qq")) {
+    try {
+      const raw: unknown = JSON.parse(fs.readFileSync(filePath(), "utf8"));
+      if (raw && typeof raw === "object" && !Array.isArray(raw) && Object.prototype.hasOwnProperty.call(raw, "qq")) {
+        storedQq = { value: (raw as Record<string, unknown>).qq };
+      }
+    } catch { /* loadChannelsSettings retains its existing defaults/error policy */ }
+    if (storedQq && storedQq.value && typeof storedQq.value === "object" && !Array.isArray(storedQq.value)) {
+      const rawQq = storedQq.value as Record<string, unknown>;
+      const token = rawQq.accessToken;
+      if (typeof token === "string" && !token.startsWith(ENC_PREFIX) && !token.startsWith(OBF_PREFIX)) {
+        const plaintext = token.startsWith(PLAIN_PREFIX) ? token.slice(PLAIN_PREFIX.length) : token;
+        // No mutation of an admitted migration source, including incomplete or
+        // unreadable lifecycle evidence. The coordinator writes intent before
+        // yielding for drain/proof, so unrelated saves during it remain valid.
+        if (plaintext.trim() && getQqStartupMode(app.getPath("userData")) === "legacy") {
+          storedQq = { value: { ...rawQq, accessToken: encryptField(plaintext) } };
+        }
+      }
+    }
+  }
   const existing = loadChannelsSettings();
   const merged: Partial<ChannelsSettings> = { ...existing, ...patch };
   if (patch.wechat) merged.wechat = { ...existing.wechat, ...patch.wechat };
@@ -381,7 +428,7 @@ export function saveChannelsSettings(patch: Partial<ChannelsSettings>): Channels
       merged.feishu.appSecret = encryptField(v);
     }
   }
-  if (typeof merged.qq?.accessToken === "string" && merged.qq.accessToken) {
+  if (!storedQq && typeof merged.qq?.accessToken === "string" && merged.qq.accessToken) {
     const v = merged.qq.accessToken;
     if (!v.startsWith(ENC_PREFIX) && !v.startsWith(OBF_PREFIX) && !v.startsWith(PLAIN_PREFIX)) {
       merged.qq.accessToken = encryptField(v);
@@ -398,7 +445,7 @@ export function saveChannelsSettings(patch: Partial<ChannelsSettings>): Channels
   // 写盘时 final.appSecret / final.encryptKey 已经是密文形态（带 enc: 前缀）
   // load 时解密，运行时给上层看到明文。
   fs.mkdirSync(path.dirname(filePath()), { recursive: true });
-  fs.writeFileSync(filePath(), JSON.stringify(final, null, 2), "utf8");
+  fs.writeFileSync(filePath(), JSON.stringify(storedQq ? { ...final, qq: storedQq.value } : final, null, 2), "utf8");
 
   // 返回给上层时再解密一次，让 API 用户拿到明文
   const out: ChannelsSettings = {
@@ -407,7 +454,7 @@ export function saveChannelsSettings(patch: Partial<ChannelsSettings>): Channels
       ...final.feishu,
       appSecret: decryptField(final.feishu.appSecret ?? ""),
     },
-    qq: {
+    qq: storedQq ? existing.qq : {
       ...final.qq,
       accessToken: decryptField(final.qq.accessToken ?? ""),
     },

@@ -6,9 +6,10 @@
 //           └─ adapter.onMessage() → dispatcher → buildAndRunAgent → OutgoingMessage
 //                 └─ ILinkClient.sendText() → POST /sendmessage → 微信
 //
-// 凭据存盘：<userData>/weixin/<botId>.json
+// 凭据存盘：<userData>/weixin/credentials.json
 // （首次运行需在 UI 点"扫码登录"生成；之后自动续用）
-import { promises as fs } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { promises as fs, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { app } from "electron";
 import { decode, isSilk } from "silk-wasm";
@@ -83,6 +84,12 @@ const CAPABILITY: ChannelCapability = {
 // Adapter
 // ─────────────────────────────────────────────────────────────────────────────
 
+function sameConnection(active: Credentials | null, confirmed: Credentials): boolean {
+  return active !== null && active.botToken === confirmed.botToken &&
+    active.ilinkBotId === confirmed.ilinkBotId && active.baseUrl === confirmed.baseUrl &&
+    active.ilinkUserId === confirmed.ilinkUserId;
+}
+
 export class ILinkBotAdapter implements ChannelAdapter {
   readonly id: ChannelId = "wechat";
   readonly displayName = "微信";
@@ -91,8 +98,10 @@ export class ILinkBotAdapter implements ChannelAdapter {
   /** 由 ChannelManager.setDispatcher 注入 */
   onMessage: MessageHandler | null = null;
 
+  private connectionChange: Promise<void> = Promise.resolve();
   private client: ILinkClient | null = null;
   private activity = new AdapterActivity();
+  private connectionOwner?: AbortSignal;
   private pollAbort: AbortController | null = null;
   private pollLoopPromise: Promise<void> | null = null;
   /** 当前 credentials（动态加载） */
@@ -112,8 +121,58 @@ export class ILinkBotAdapter implements ChannelAdapter {
 
   // ── ChannelAdapter ────────────────────────────────────────────────────────
 
-  async start(parent?: AbortSignal): Promise<void> {
-    const signal = this.activity.start(parent);
+  private changeConnection(change: () => Promise<void>): Promise<void> {
+    const next = this.connectionChange.then(change);
+    this.connectionChange = next.catch(() => {});
+    return next;
+  }
+
+  start(parent?: AbortSignal): Promise<void> {
+    return this.changeConnection(async () => {
+      this.connectionOwner = parent;
+      await this.startPolling();
+    });
+  }
+
+  stop(): Promise<void> {
+    this.activity.stop();
+    return this.changeConnection(async () => {
+      await this.stopPolling();
+      this.connectionOwner = undefined;
+    });
+  }
+
+  restart(): Promise<void> {
+    return this.changeConnection(async () => {
+      await this.stopPolling();
+      await this.startPolling();
+    });
+  }
+
+  confirmLogin(confirmed: Credentials, signal: AbortSignal): Promise<void> {
+    return this.changeConnection(async () => {
+      signal.throwIfAborted();
+      await fs.mkdir(path.dirname(credPath()), { recursive: true });
+      signal.throwIfAborted();
+      const previous = this.status.phase === "running" ? this.currentCredentials : null;
+      if (sameConnection(previous, confirmed)) return;
+      await this.stopPolling();
+      try {
+        // 落盘和安装新轮询之间没有 await；此前取消仍只涉及候选凭证。
+        signal.throwIfAborted();
+        this.connectionOwner?.throwIfAborted();
+        saveCredentials(confirmed);
+      } catch (error) {
+        if (previous) this.activateCredentials(previous);
+        throw error;
+      }
+      this.activateCredentials(confirmed);
+    });
+  }
+
+  private async startPolling(): Promise<void> {
+    if (this.status.phase === "running") return;
+    const signal = this.activity.start(this.connectionOwner);
     if (!loadChannelsSettings().wechat.enabled || signal.aborted) {
       this.status = { enabled: false, phase: "offline", message: "未启用" };
       return;
@@ -134,7 +193,16 @@ export class ILinkBotAdapter implements ChannelAdapter {
       return;
     }
 
+    this.activateCredentials(creds);
+  }
+
+  private activateCredentials(creds: Credentials): void {
     this.currentCredentials = creds;
+    if (!loadChannelsSettings().wechat.enabled || this.connectionOwner?.aborted) {
+      this.status = { enabled: false, phase: "offline", message: "未启用" };
+      return;
+    }
+    const signal = this.activity.start(this.connectionOwner);
     this.client = new ILinkClient(creds, { signal });
 
     // 2. 启动 long-poll 循环
@@ -145,7 +213,7 @@ export class ILinkBotAdapter implements ChannelAdapter {
     logger.info(LogTag.Wechat, `Connected as botId=${creds.ilinkBotId}`);
   }
 
-  async stop(): Promise<void> {
+  private async stopPolling(): Promise<void> {
     this.activity.stop();
     this.replyContextByTarget.clear();
     this.pendingSaveIntentByTarget.clear();
@@ -173,6 +241,7 @@ export class ILinkBotAdapter implements ChannelAdapter {
 
     let anyOk = false;
     let lastErr: string | undefined;
+    let requiredError: string | undefined;
 
     for (const part of msg.parts) {
       if (signal.aborted) return { ok: false, error: "channel_stopped" };
@@ -183,7 +252,9 @@ export class ILinkBotAdapter implements ChannelAdapter {
         if (textResult.ok) {
           anyOk = true;
         } else {
+          if (signal.aborted) return { ok: false, error: "channel_stopped" };
           lastErr = textResult.error ?? "微信文本发送失败";
+          requiredError ??= lastErr;
           console.warn(LOG_PREFIX, "text_item 发送失败:", lastErr);
         }
       } else if (part.kind === "image") {
@@ -193,7 +264,9 @@ export class ILinkBotAdapter implements ChannelAdapter {
         const result = await this.client.sendMessage(msg.targetId, [buildImageItem(media)], contextToken);
         if (result.ok) anyOk = true;
         else {
+          if (signal.aborted) return { ok: false, error: "channel_stopped" };
           lastErr = result.error ?? "微信图片发送失败";
+          requiredError ??= lastErr;
           console.warn(LOG_PREFIX, "image_item 发送失败:", lastErr);
         }
       } else if (part.kind === "sticker") {
@@ -225,7 +298,9 @@ export class ILinkBotAdapter implements ChannelAdapter {
         const result = await this.client.sendMessage(msg.targetId, [buildFileItem(media, path.basename(part.name ?? part.filePath))], contextToken);
         if (result.ok) anyOk = true;
         else {
+          if (signal.aborted) return { ok: false, error: "channel_stopped" };
           lastErr = result.error ?? "微信文件发送失败";
+          requiredError ??= lastErr;
           console.warn(LOG_PREFIX, "file_item 发送失败:", lastErr);
         }
       } else if (part.kind === "video") {
@@ -234,11 +309,15 @@ export class ILinkBotAdapter implements ChannelAdapter {
         const result = await this.client.sendMessage(msg.targetId, [buildVideoItem(media)], contextToken);
         if (result.ok) anyOk = true;
         else {
+          if (signal.aborted) return { ok: false, error: "channel_stopped" };
           lastErr = result.error ?? "微信视频发送失败";
+          requiredError ??= lastErr;
           console.warn(LOG_PREFIX, "video_item 发送失败:", lastErr);
         }
       }
     }
+    // 音频和表情可随文本降级，必需分段的失败不能被先前成功的分段覆盖。
+    if (requiredError !== undefined) return { ok: false, error: requiredError };
     if (!anyOk && lastErr) return { ok: false, error: lastErr };
     return { ok: true };
   }
@@ -265,31 +344,31 @@ export class ILinkBotAdapter implements ChannelAdapter {
    *
    * @param qrcode  原始 qrcode 字符串（由 init.ts 传入）
    */
-  async login(qrcode: string): Promise<Credentials> {
+  async login(qrcode: string, signal?: AbortSignal): Promise<Credentials> {
     console.log(LOG_PREFIX, "Waiting for QR scan...");
 
     while (true) {
+      signal?.throwIfAborted();
       let status: Awaited<ReturnType<typeof pollQrStatus>>;
       try {
-        status = await pollQrStatus(qrcode);
+        status = await pollQrStatus(qrcode, signal);
       } catch (err) {
         // timeout 是正常的 long-poll，继续
         if ((err as Error).name === "AbortError") throw new Error("login aborted");
         continue;
       }
+      signal?.throwIfAborted();
       console.log(LOG_PREFIX, "QR status:", status.status);
       if (status.status === "confirmed") {
         if (!status.bot_token || !status.ilink_bot_id) {
           throw new Error("confirmed but missing bot_token or ilink_bot_id");
         }
-        const creds: Credentials = {
+        return {
           botToken: status.bot_token,
           ilinkBotId: status.ilink_bot_id,
           baseUrl: status.baseurl ?? "https://ilinkai.weixin.qq.com",
           ilinkUserId: status.ilink_user_id ?? "",
         };
-        await saveCredentials(creds);
-        return creds;
       }
       if (status.status === "expired") {
         throw new Error("二维码已过期，请重新扫码");
@@ -299,11 +378,13 @@ export class ILinkBotAdapter implements ChannelAdapter {
   }
 
   /** 注销（删除凭证文件） */
-  async logout(): Promise<void> {
-    await this.stop();
-    await deleteCredentials();
-    this.currentCredentials = null;
-    this.status = { enabled: false, phase: "offline", message: "已登出" };
+  logout(): Promise<void> {
+    return this.changeConnection(async () => {
+      await this.stopPolling();
+      await deleteCredentials();
+      this.currentCredentials = null;
+      this.status = { enabled: false, phase: "offline", message: "已登出" };
+    });
   }
 
   // ── Internal: poll loop ──────────────────────────────────────────────────
@@ -772,10 +853,15 @@ export async function loadCredentials(): Promise<Credentials | null> {
   }
 }
 
-async function saveCredentials(creds: Credentials): Promise<void> {
-  const p = credPath();
-  await fs.mkdir(path.dirname(p), { recursive: true });
-  await fs.writeFile(p, JSON.stringify(creds, null, 2), "utf8");
+function saveCredentials(creds: Credentials): void {
+  const file = credPath();
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(creds, null, 2), { flag: "wx", mode: 0o600 });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 
 async function deleteCredentials(): Promise<void> {
