@@ -1,7 +1,7 @@
 // MCP Settings Panel — MCP 服务器配置：列表、添加（表单/JSON 双模式）、删除
 // 表单字段设计与 ZCode 的 McpServerForm 对齐：名称、类型（本地进程/远程 HTTP/远程 SSE）、
 // 本地填命令+参数，远程填 URL；环境变量/请求头以 JSON 文本折叠在"高级"里。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Collapse, Input, Modal, Popconfirm, Spin } from "antd";
 import { MCP } from "@lobehub/icons";
 import { FolderOpen, Plus, UtensilsCrossed } from "lucide-react";
@@ -39,9 +39,9 @@ function validateArgs(value: unknown): string[] {
   throw new McpArgsError("Expected a JSON array of strings, numbers or booleans without control characters");
 }
 
-function normalizeDraftArgs(args: unknown[]): unknown[] {
+function normalizeDraftValue(value: unknown): unknown {
   // 1e400 等 JSON 数字会解析为 Infinity；先沿用字符串转换，避免再序列化时变成 null。
-  return args.map((arg) => typeof arg === "number" && !Number.isFinite(arg) ? String(arg) : arg);
+  return typeof value === "number" && !Number.isFinite(value) ? String(value) : value;
 }
 
 function splitArgs(text: string): unknown[] {
@@ -55,12 +55,12 @@ function splitArgs(text: string): unknown[] {
     throw new McpArgsError("Invalid JSON argument array");
   }
   if (!Array.isArray(parsed)) throw new McpArgsError("Expected a JSON argument array");
-  return normalizeDraftArgs(parsed);
+  return parsed.map(normalizeDraftValue);
 }
 
 function formatArgs(args: unknown[]): string {
   // 保留草稿原始类型，避免对象或 null 被字符串化后绕过添加时的校验。
-  const draftArgs = normalizeDraftArgs(args);
+  const draftArgs = args.map(normalizeDraftValue);
   if (draftArgs.some((arg) => typeof arg !== "string")) return JSON.stringify(draftArgs);
   const values = draftArgs.map(String);
   const plain = values.join(" ");
@@ -139,6 +139,16 @@ export function entryToConfig(name: string, entry: Record<string, unknown>, exis
   return config;
 }
 
+/** 按实际提交内容识别重试，忽略自动分配的 ID 和环境变量、请求头的书写顺序。 */
+function submittedConfigKey(config: McpServerConfigView): string {
+  const sortedEntries = (record: Record<string, string> = {}) =>
+    Object.keys(record).sort().map((key) => [key, record[key]]);
+  return JSON.stringify([
+    config.name, config.transport, config.command, config.args ?? [], config.cwd,
+    sortedEntries(config.env), config.url, sortedEntries(config.headers),
+  ]);
+}
+
 /** 解析 JSON 粘贴文本，兼容 {"mcpServers": {...}} 和 {"server-name": {...}} 两种格式。 */
 export function parseJsonServers(text: string): Array<{ name: string; entry: Record<string, unknown> }> {
   const parsed: unknown = JSON.parse(text);
@@ -202,21 +212,31 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
   const [unsyncedSource, setUnsyncedSource] = useState<"form" | "json" | null>(null);
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
+  const [addedIds, setAddedIds] = useState<string[]>([]);
+  const draftRevision = useRef(0);
+  const savedConfigs = useRef(new Set<string>());
 
   // 每次打开时重置（关闭再开不残留上次的输入），支持推荐模板预填
   useEffect(() => {
     if (open) {
       setForm({ ...MCP_FORM_DEFAULTS, ...initialForm });
+      setAddedIds([]);
       setJsonText("");
       setUnsyncedSource(null);
       setError("");
       setMode("form");
     }
+    return () => {
+      draftRevision.current++;
+      // 替换集合，旧批次的迟到结果不能影响重开后的同名配置。
+      savedConfigs.current = new Set();
+    };
     // initialForm 由调用方以字面量传入，仅需在开合时机应用
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   function updateForm(patch: Partial<McpFormState>) {
+    draftRevision.current++;
     setForm((current) => ({ ...current, ...patch }));
     setUnsyncedSource(null);
     setError("");
@@ -224,10 +244,15 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
 
   function switchMode(next: "form" | "json") {
     if (next === mode) return;
+    // 被拒绝的切换不会改变草稿，仍需接收当前批次的添加结果。
+    function commitModeSwitch() {
+      draftRevision.current++;
+      setMode(next);
+    }
     setError("");
     // 无法转换时保留两边草稿，返回原编辑器不能被另一边的旧内容覆盖。
     if (next === unsyncedSource) {
-      setMode(next);
+      commitModeSwitch();
       return;
     }
     if (next === "json") {
@@ -265,7 +290,7 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
     } else {
       setUnsyncedSource("json");
     }
-    setMode(next);
+    commitModeSwitch();
   }
 
   async function submit() {
@@ -278,9 +303,14 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
 
     // 本地校验 + 组装配置（多服务器时 id 依次去重）
     const configs: McpServerConfigView[] = [];
+    const sourceEntries = new Map<string, Record<string, unknown>>();
+    const saved = savedConfigs.current;
     const addConfig = (name: string, entry: Record<string, unknown>) => {
-      const taken = [...existingIds, ...configs.map((c) => c.id)];
-      configs.push(entryToConfig(name, entry, taken));
+      const taken = [...existingIds, ...addedIds, ...configs.map((c) => c.id)];
+      const config = entryToConfig(name, entry, taken);
+      sourceEntries.set(name, entry);
+      // 用户可能仍在编辑不完整的 JSON，在下次确认时再过滤已成功且未改动的条目。
+      if (!saved.has(submittedConfigKey(config))) configs.push(config);
     };
     try {
       if (submitMode === "form") {
@@ -339,32 +369,47 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
     }
 
     // 逐个连接并保存（addMcpServer 内部先连接成功才持久化）
+    const submittedRevision = draftRevision.current;
     setAdding(true);
     try {
-      let added = 0;
-      let lastError = "";
-      let lastAddedName = "";
+      const added: McpServerConfigView[] = [];
+      const failures = new Map<string, string>();
       let toolCount = 0;
       for (const config of configs) {
-        const result = await api.addMcpServer(config);
-        if (result.ok) {
-          added++;
-          lastAddedName = config.name;
-          toolCount = result.toolIds?.length ?? 0;
-        } else {
-          lastError = result.error || "unknown";
+        try {
+          const result = await api.addMcpServer(config);
+          if (result.ok) {
+            saved.add(submittedConfigKey(config));
+            added.push(config);
+            toolCount = result.toolIds?.length ?? 0;
+          } else {
+            failures.set(config.name, result.error || "unknown");
+          }
+        } catch (err) {
+          failures.set(config.name, err instanceof Error ? err.message : String(err));
         }
       }
-      if (added > 0) {
-        onAdded(added === 1
-          ? t("settingsPage.mcp.added", { name: lastAddedName, count: toolCount })
-          : t("settingsPage.mcp.addedFromJson", { count: added }));
+      if (added.length > 0) {
+        // 列表刷新可能晚于重试，已成功的服务器 ID 立即保留。
+        setAddedIds((previous) => [...previous, ...added.map((config) => config.id)]);
+        onAdded(added.length === 1
+          ? t("settingsPage.mcp.added", { name: added[0].name, count: toolCount })
+          : `${t("settingsPage.mcp.addedFromJson", { count: added.length })} ${added.map((config) => config.name).join(", ")}`);
+      }
+      // 添加结果仍要同步到列表，只有未经修改的原草稿可以被关闭或写入失败项。
+      if (draftRevision.current !== submittedRevision) return;
+      if (failures.size === 0) {
         onClose();
       } else {
-        setError(t("settingsPage.mcp.addFailed", { error: lastError }));
+        if (sourceEntries.size > failures.size) {
+          const remaining = Object.fromEntries([...sourceEntries].filter(([name]) => failures.has(name)));
+          setJsonText(JSON.stringify({ mcpServers: remaining }, (_key, value) => normalizeDraftValue(value), 2));
+          setMode("json");
+          setUnsyncedSource(null);
+        }
+        const details = [...failures].map(([name, reason]) => `${name}: ${reason}`).join("\n");
+        setError(t("settingsPage.mcp.addFailed", { error: details }));
       }
-    } catch (err) {
-      setError(t("settingsPage.mcp.addFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setAdding(false);
     }
@@ -433,7 +478,12 @@ function AddMcpServerModal({ open, initialForm, existingIds, onClose, onAdded }:
       </> : (
         <div className="cy-settings-mcp-modal__field">
           <label htmlFor="cy-mcp-json">{t("settingsPage.mcp.jsonLabel")}</label>
-          <Input.TextArea id="cy-mcp-json" rows={12} value={jsonText} placeholder={t("settingsPage.mcp.jsonPlaceholder")} onChange={(event) => { setJsonText(event.target.value); setUnsyncedSource(null); setError(""); }} spellCheck={false} />
+          <Input.TextArea id="cy-mcp-json" rows={12} value={jsonText} placeholder={t("settingsPage.mcp.jsonPlaceholder")} onChange={(event) => {
+            draftRevision.current++;
+            setJsonText(event.target.value);
+            setUnsyncedSource(null);
+            setError("");
+          }} spellCheck={false} />
         </div>
       )}
       {error && <Alert type="error" showIcon message={error} />}
