@@ -94,7 +94,7 @@ function saveDocument(document: KnowledgeDocument, text?: string): KnowledgeDocu
   }
 }
 
-function indexDocument(input: { id: string; collectionId: string; path: string; name: string }): KnowledgeDocument {
+function indexDocument(input: { id: string; collectionId: string; path: string; name: string; verifyContent?: boolean }): KnowledgeDocument {
   const base = { id: input.id, collectionId: input.collectionId, path: input.path, name: input.name };
   let stat: fs.Stats;
   try { stat = fs.lstatSync(input.path); }
@@ -110,7 +110,7 @@ function indexDocument(input: { id: string; collectionId: string; path: string; 
   }
   try {
     const prior = db.prepare("SELECT * FROM documents WHERE id=?").get(input.id) as DocumentRow | undefined;
-    if (prior?.status === "ready" && prior.size === stat.size && prior.updated_at === stat.mtimeMs) {
+    if (!input.verifyContent && prior?.status === "ready" && prior.size === stat.size && prior.updated_at === stat.mtimeMs) {
       return documentFromRow(prior);
     }
     const content = fs.readFileSync(input.path);

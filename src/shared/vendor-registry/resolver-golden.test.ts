@@ -83,6 +83,8 @@ describe("resolveReasoningCapability — 行为基准", () => {
   test.each([
     ["claude-fable-5-2", "high", false],
     ["claude-fable-5-1", "high", false],
+    ["claude-opus-5-6", "medium", false],
+    ["claude-sonnet-5-6", "medium", false],
     ["claude-opus-5-5", "medium", false],
     ["claude-opus-5", "high", true],
     ["claude-sonnet-5-5", "high", false],
@@ -99,8 +101,8 @@ describe("resolveReasoningCapability — 行为基准", () => {
     expect(resolveReasoningCapability("unknown-provider", "claude-sonnet-5-5").supportsDisable).toBe(false);
   });
 
-  test("邻近反例：未发布的 claude-sonnet-5-6 / claude-opus-5-1 不套用新规则，落兜底", () => {
-    expect(resolveReasoningCapability("claude", "claude-sonnet-5-6")).toBe(UNKNOWN_REASONING_CAPABILITY);
+  test("邻近反例：未发布的 claude-sonnet-5-7 / claude-opus-5-1 不套用新规则，落兜底", () => {
+    expect(resolveReasoningCapability("claude", "claude-sonnet-5-7")).toBe(UNKNOWN_REASONING_CAPABILITY);
     expect(resolveReasoningCapability("claude", "claude-opus-5-1")).toBe(UNKNOWN_REASONING_CAPABILITY);
   });
 

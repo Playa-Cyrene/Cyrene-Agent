@@ -97,3 +97,21 @@ describe("HybridRetriever", () => {
     expect(results.every((result) => result.entry.text.includes("beta"))).toBe(true);
   });
 });
+
+it.each([provider, null])("limits history candidates by date before ranking", async (embedding) => {
+  const store = createStore();
+  const cutoff = 10_000;
+  const entries = store.addPreparedBatch(Array.from({ length: 6 }, (_, i) => ({
+    text: i < 5 ? "alpha" : "alpha recent",
+    source: "chat_history",
+    embedding: i < 5 ? [1, 0] : [0.5, Math.sqrt(0.75)],
+  })));
+  for (const entry of entries) entry.createdAt = cutoff - 1;
+  const recent = entries[5];
+  recent.createdAt = cutoff;
+
+  const results = await new HybridRetriever(store, embedding)
+    .retrieve("alpha", "chat_history", 5, { createdAtFrom: cutoff });
+  expect(results.map(hit => hit.entry.id)).toEqual([recent.id]);
+  expect(entries.slice(0, 5).every(entry => entry.weight === 1)).toBe(true);
+});

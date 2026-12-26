@@ -61,7 +61,7 @@ export function registerKnowledgeBaseIpc(ipc: IpcScope = createIpcScope()): void
     store().addPaths(id, paths));
   ipc.handle(IPC.KNOWLEDGE_REMOVE_PATH, (_event, id: string, sourcePath: string) =>
     store().removePath(id, sourcePath));
-  ipc.handle(IPC.KNOWLEDGE_REFRESH_COLLECTION, (_event, id: string) => store().refreshCollection(id));
+  ipc.handle(IPC.KNOWLEDGE_REFRESH_COLLECTION, (_event, id: string) => store().refreshCollection(id, { verifyContent: true }));
   ipc.handle(IPC.KNOWLEDGE_LIST_DOCUMENTS, (_event, id: string) => store().listDocuments(id));
   ipc.handle(IPC.KNOWLEDGE_SEARCH, (_event, query: string, id?: string) =>
     store().search(query, { collectionId: id }));

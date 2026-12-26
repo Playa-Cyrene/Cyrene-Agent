@@ -20,7 +20,10 @@ import {
 } from "./openapi-result-normalizer";
 
 export type PlaybackDispatcher = (
-  resource: { kind: "song"; playUrl: string; track: MusicTrack } | { kind: "playlist"; playUrl: string; tracks: MusicTrack[]; selectedTrack: MusicTrack },
+  resource: (
+    | { kind: "song"; playUrl: string; track: MusicTrack }
+    | { kind: "playlist"; playUrl: string; tracks: MusicTrack[]; selectedTrack: MusicTrack }
+  ) & { signal?: AbortSignal },
 ) => Promise<PlaybackDispatchResult>;
 
 const PLAYLIST_PAGE_SIZE = 30;
@@ -47,9 +50,10 @@ export class NeteaseOpenapiProvider implements MusicProvider {
     return normalizeSongRecords(res.records);
   }
 
-  async playTrack(trackId: string): Promise<PlaybackDispatchResult> {
+  async playTrack(trackId: string, signal?: AbortSignal): Promise<PlaybackDispatchResult> {
     assertEncryptedId(trackId);
     const detail = await this.client.getSongDetail(trackId);
+    signal?.throwIfAborted();
     if (!detail.playUrl) {
       throw new MusicInputError("E_TRACK_NOT_PLAYABLE", `E_TRACK_NOT_PLAYABLE: ${detail.name ?? trackId}`);
     }
@@ -60,11 +64,13 @@ export class NeteaseOpenapiProvider implements MusicProvider {
       kind: "song",
       playUrl: detail.playUrl,
       track: normalizeSongDetail(trackId, detail),
+      ...(signal && { signal }),
     });
   }
 
-  async playPlaylist(playlistId: string): Promise<PlaybackDispatchResult> {
-    const songs = await this.getAllPlaylistSongs(playlistId);
+  async playPlaylist(playlistId: string, signal?: AbortSignal): Promise<PlaybackDispatchResult> {
+    const songs = await this.getAllPlaylistSongs(playlistId, signal);
+    signal?.throwIfAborted();
     const tracks = normalizeSongRecords(songs, songs.length);
     if (tracks.length === 0) throw new MusicInputError("E_PLAYLIST_EMPTY", `E_PLAYLIST_EMPTY: ${playlistId}`);
     if (!this.dispatch) {
@@ -74,9 +80,10 @@ export class NeteaseOpenapiProvider implements MusicProvider {
     // integration receives the full track list for queueing.
     for (const track of tracks) {
       const detail = await this.client.getSongDetail(track.id);
+      signal?.throwIfAborted();
       if (detail.playUrl) {
         // 保留歌单顺序，同时显式绑定实际解析出 URL 的曲目，避免元数据和缓存身份错配。
-        return this.dispatch({ kind: "playlist", playUrl: detail.playUrl, tracks, selectedTrack: track });
+        return this.dispatch({ kind: "playlist", playUrl: detail.playUrl, tracks, selectedTrack: track, ...(signal && { signal }) });
       }
     }
     throw new MusicInputError("E_PLAYLIST_NOT_PLAYABLE", `E_PLAYLIST_NOT_PLAYABLE: ${playlistId}`);
@@ -95,11 +102,12 @@ export class NeteaseOpenapiProvider implements MusicProvider {
     return normalizePlaylistDetail(detail, songs);
   }
 
-  private async getAllPlaylistSongs(playlistId: string): Promise<OpenapiSongRecord[]> {
+  private async getAllPlaylistSongs(playlistId: string, signal?: AbortSignal): Promise<OpenapiSongRecord[]> {
     const songs: OpenapiSongRecord[] = [];
     const seenPages = new Set<string>();
     for (let page = 0; page < MAX_PLAYLIST_PAGES; page++) {
       const records = await this.client.getPlaylistSongs(playlistId, PLAYLIST_PAGE_SIZE, songs.length);
+      signal?.throwIfAborted();
       if (!Array.isArray(records)) {
         throw new MusicInputError("E_PLAYLIST_LOAD_INCOMPLETE", "E_PLAYLIST_LOAD_INCOMPLETE: invalid songs response");
       }

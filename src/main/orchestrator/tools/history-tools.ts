@@ -77,19 +77,17 @@ export function registerRecallHistoryTool(): void {
 
       let hits;
       try {
-        hits = await searchHistoryEntries(query, 5);
+        hits = await searchHistoryEntries(query, 5, cutoff);
       } catch (e) {
         return "[recall_history] 检索失败：" + (e instanceof Error ? e.message : String(e));
       }
 
-      const filtered = hits.filter(h => h.createdAt >= cutoff);
-
-      if (filtered.length === 0) {
+      if (hits.length === 0) {
         return `[recall_history] 没有找到关于 "${query}" 的历史记录`;
       }
 
       // 按时间正序（最早的在前），让对话脉络自然
-      const sorted = [...filtered].sort((a, b) => a.createdAt - b.createdAt);
+      const sorted = hits.sort((a, b) => a.createdAt - b.createdAt);
 
       const lines = sorted.map(h => {
         const date = new Date(h.createdAt).toLocaleString(getDateLocale(), { timeZone: currentUserTimezone() });

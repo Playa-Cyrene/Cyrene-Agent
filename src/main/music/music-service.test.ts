@@ -300,7 +300,7 @@ describe("MusicService (M3 OpenAPI)", () => {
     const r = await s.playTrackFromUi(ENC);
     expect(r.state).toBe("dispatched");
     expect(r.resourceType).toBe("song");
-    expect(mpvMocks.load).toHaveBeenCalledWith("http://x/y.mp3", "replace");
+    expect(mpvMocks.load).toHaveBeenCalledWith("http://x/y.mp3", "replace", expect.any(AbortSignal));
     expect(mpvMocks.setTrack).toHaveBeenCalledWith(expect.objectContaining({ encryptedId: ENC }));
   });
 
@@ -318,7 +318,7 @@ describe("MusicService (M3 OpenAPI)", () => {
     await s.start();
     const r = await s.playTrackFromUi(ENC);
     expect(r.state).toBe("dispatched");
-    expect(mpvMocks.load).toHaveBeenCalledWith("C:/cache/enc.mp3", "replace");
+    expect(mpvMocks.load).toHaveBeenCalledWith("C:/cache/enc.mp3", "replace", expect.any(AbortSignal));
     expect(mpvMocks.setTrack).toHaveBeenCalledWith(expect.objectContaining({ encryptedId: ENC, name: "晴天" }));
     // 关键：不调 getSongDetail（不烧 API 配额）
     expect(mocks.getSongDetail).not.toHaveBeenCalled();
@@ -351,7 +351,7 @@ describe("MusicService (M3 OpenAPI)", () => {
       resourceId: localId,
     });
     expect(s.getBackendState()).toBe("incompatible");
-    expect(mpvMocks.load).toHaveBeenCalledWith("C:/cache/local-song.mp3", "replace");
+    expect(mpvMocks.load).toHaveBeenCalledWith("C:/cache/local-song.mp3", "replace", expect.any(AbortSignal));
     expect(mocks.getSongDetail).not.toHaveBeenCalled();
   });
 
@@ -371,8 +371,80 @@ describe("MusicService (M3 OpenAPI)", () => {
     resolveDownload({ ok: true, trackId: ENC, filePath: "C:/cache/enc.mp3" });
     const r = await pending;
     expect(r.state).toBe("dispatched");
-    expect(mpvMocks.load).toHaveBeenCalledWith("C:/cache/enc.mp3", "replace");
+    expect(mpvMocks.load).toHaveBeenCalledWith("C:/cache/enc.mp3", "replace", expect.any(AbortSignal));
     expect(mocks.getSongDetail).not.toHaveBeenCalled();
+  });
+
+  it.each(["download", "online", "playlist", "loading"] as const)("keeps the newest session when %s finishes late", async (stage) => {
+    const s = makeService();
+    await s.start();
+    const queue = [{ id: ENC, name: "A", artists: [] }, { id: ENC2, name: "B", artists: [] }];
+    const play = (queueIndex: number) => s.playSessionTrack({ queue, queueIndex, playbackMode: "off", playlistId: "list" });
+    const gate = Promise.withResolvers<void>();
+    cacheState.files.set(ENC2, "b.mp3");
+    if (stage === "download") cacheState.inFlight.set(ENC, gate.promise.then(() => ({ ok: true, trackId: ENC, filePath: "a.mp3" })));
+    if (stage === "online" || stage === "playlist") {
+      mocks.getSongDetail.mockImplementationOnce(async () => {
+        await gate.promise;
+        return { name: "A", playUrl: "a.mp3" };
+      });
+      mocks.getPlaylistSongs.mockResolvedValue([songRec()]);
+    }
+    if (stage === "loading") {
+      cacheState.files.set(ENC, "a.mp3");
+      mpvMocks.load.mockReturnValueOnce(gate.promise);
+    }
+    const first = stage === "playlist" ? s.playPlaylist("list") : play(0);
+    const downloader = (s as unknown as { cacheDownloader: { getDownloadPromise: ReturnType<typeof vi.fn> } }).cacheDownloader;
+    await vi.waitFor(() => expect(stage === "loading" ? mpvMocks.load
+      : stage === "download" ? downloader.getDownloadPromise : mocks.getSongDetail).toHaveBeenCalled());
+    await play(1);
+    gate.resolve();
+    await expect(first).rejects.toMatchObject({ code: "E_PLAYBACK_SUPERSEDED" });
+    expect(mpvMocks.load.mock.calls.map(([url]) => url)).toEqual(stage === "loading" ? ["a.mp3", "b.mp3"] : ["b.mp3"]);
+    expect(mpvMocks.setTrack.mock.calls.map(([track]) => track.encryptedId)).toEqual([ENC2]);
+    expect(s.getPlaybackSession()?.queueIndex).toBe(1);
+  });
+
+  it("a stale automatic advance does not block the new session's next track", async () => {
+    const s = makeService();
+    await s.start();
+    const third = "3".repeat(32);
+    const fourth = "4".repeat(32);
+    for (const id of [ENC, third, fourth]) cacheState.files.set(id, id + ".mp3");
+    const gate = Promise.withResolvers<void>();
+    cacheState.inFlight.set(ENC2, gate.promise.then(() => ({ ok: true, trackId: ENC2, filePath: "old-next.mp3" })));
+    const playSession = (...ids: string[]) => s.playSessionTrack({
+      queue: ids.map(id => ({ id, name: id, artists: [] })), queueIndex: 0, playbackMode: "all", playlistId: "list",
+    });
+    const eof = (id: string) => emitMpvState({ eofReached: true, track: { encryptedId: id, name: id, artists: [] } });
+    await playSession(ENC, ENC2);
+    eof(ENC);
+    const downloader = (s as unknown as { cacheDownloader: { getDownloadPromise: ReturnType<typeof vi.fn> } }).cacheDownloader;
+    await vi.waitFor(() => expect(downloader.getDownloadPromise).toHaveBeenCalledWith(ENC2));
+    await playSession(third, fourth);
+    eof(third);
+    try {
+      await vi.waitFor(() => expect(mpvMocks.setTrack).toHaveBeenLastCalledWith(expect.objectContaining({ encryptedId: fourth })));
+    } finally {
+      gate.resolve();
+    }
+    expect(s.getPlaybackSession()?.queueIndex).toBe(1);
+  });
+
+  it("does not load a late download after stopping", async () => {
+    const gate = Promise.withResolvers<void>();
+    cacheState.inFlight.set(ENC, gate.promise.then(() => ({ ok: true, trackId: ENC, filePath: "a.mp3" })));
+    const s = makeService();
+    await s.start();
+    const first = s.playTrackFromUi(ENC);
+    const downloader = (s as unknown as { cacheDownloader: { getDownloadPromise: ReturnType<typeof vi.fn> } }).cacheDownloader;
+    await vi.waitFor(() => expect(downloader.getDownloadPromise).toHaveBeenCalledWith(ENC));
+    await s.playbackStop();
+    gate.resolve();
+    await expect(first).rejects.toMatchObject({ code: "E_PLAYBACK_SUPERSEDED" });
+    expect(mpvMocks.load).not.toHaveBeenCalled();
+    expect(s.getPlayerState()).toBe("unknown");
   });
 
   it("continues a cached list-loop session after the player window has closed", async () => {
@@ -399,7 +471,7 @@ describe("MusicService (M3 OpenAPI)", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(mpvMocks.load).toHaveBeenCalledWith(`http://x/${ENC}.mp3`, "replace");
+    expect(mpvMocks.load).toHaveBeenCalledWith(`http://x/${ENC}.mp3`, "replace", expect.any(AbortSignal));
   });
 
   it("replays one-song mode once for repeated EOF reports", async () => {
@@ -419,7 +491,7 @@ describe("MusicService (M3 OpenAPI)", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(mpvMocks.load).toHaveBeenCalledTimes(1);
-    expect(mpvMocks.load).toHaveBeenCalledWith(`http://x/${ENC}.mp3`, "replace");
+    expect(mpvMocks.load).toHaveBeenCalledWith(`http://x/${ENC}.mp3`, "replace", expect.any(AbortSignal));
   });
 
   it("rejects malformed playback-session input with a domain error", async () => {
@@ -550,7 +622,7 @@ describe("MusicService (M3 OpenAPI)", () => {
     expect((await s.playPlaylist("a".repeat(32))).state).toBe("dispatched");
     expect(mocks.getPlaylistSongs.mock.calls.map((args) => args[2])).toEqual([0, 30, 60]);
     expect(mocks.getSongDetail).toHaveBeenCalledWith(records[30].id);
-    expect(mpvMocks.load).toHaveBeenCalledWith("https://example.test/later.mp3", "replace");
+    expect(mpvMocks.load).toHaveBeenCalledWith("https://example.test/later.mp3", "replace", expect.any(AbortSignal));
   });
 
   it.each([[false, false], [true, false], [false, true], [true, true]])("playlist playback preserves cache identity across restart (first cached: %s, selected cached: %s)", async (firstCached, selectedCached) => {
@@ -581,7 +653,7 @@ describe("MusicService (M3 OpenAPI)", () => {
       await s.start();
 
       expect((await s.playPlaylist("playlist")).state).toBe("dispatched");
-      expect(mpvMocks.load).toHaveBeenCalledWith("https://example.test/selected.mp3", "replace");
+      expect(mpvMocks.load).toHaveBeenCalledWith("https://example.test/selected.mp3", "replace", expect.any(AbortSignal));
       expect(mpvMocks.setTrack).toHaveBeenCalledWith(expect.objectContaining({
         encryptedId: ENC2, name: "selected", artists: ["selected artist"], coverUrl: "https://example.test/selected.jpg",
       }));

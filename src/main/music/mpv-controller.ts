@@ -340,7 +340,8 @@ export class MpvController extends EventEmitter {
   }
 
   /** Load a URL for playback (replaces current, starts playing). */
-  async load(url: string, mode: "replace" | "append" = "replace"): Promise<void> {
+  async load(url: string, mode: "replace" | "append" = "replace", signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     // 清除上一首的 track 元数据：loadfile 期间 mpv 会推送多次 property change
     // （time-pos/duration/idle-active），若此时 state.track 还是旧值，前端会
     // 用旧 track 去 queue 匹配，导致 UI 跳回第一首。setTrack 会随后注入新 track。
@@ -348,10 +349,12 @@ export class MpvController extends EventEmitter {
     this.state.eofReached = false;
     this.emitState();
     await this.command("loadfile", [url, mode]);
+    signal?.throwIfAborted();
     // loadfile 不会重置 pause 标志：上一曲暂停/EOF（keep-open 播完自动 pause）
     // 状态下换曲会"加载了但无声、进度条不动"。必须显式解除暂停。
     // （实测 mpv v0.41：EOF 后 loadfile 仍保持 pause=true，time-pos 停在 0）
     await this.command("set_property", ["pause", false]);
+    signal?.throwIfAborted();
     this.state.loaded = true;
     this.state.paused = false;
     this.state.eofReached = false;
@@ -376,8 +379,10 @@ export class MpvController extends EventEmitter {
     const clamped = Math.max(0, Math.min(100, vol));
     await this.command("set_property", ["volume", clamped]);
   }
-  async stop(): Promise<void> {
+  async stop(signal?: AbortSignal): Promise<void> {
     await this.command("stop");
+    signal?.throwIfAborted();
+    this.state.track = undefined;
     this.state.loaded = false;
     this.state.position = 0;
     this.state.eofReached = false;
