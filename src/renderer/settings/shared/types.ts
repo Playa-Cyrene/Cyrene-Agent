@@ -335,7 +335,7 @@ export interface SettingsApi {
   // main → settings：要求切到指定标签（窗口已打开时由 main 发这个事件）
   onSwitchSection?: (callback: (section: string) => void) => (() => void) | void;
   channelsGetConfig: () => Promise<any>;
-  channelsSaveConfig: (patch: unknown) => Promise<any>;
+  channelsSaveConfig: (patch: unknown, connect?: boolean) => Promise<any>;
   channelsRestart: (requiredTarget?: ChannelRestartTarget) => Promise<ChannelRestartResult>;
   channelsQqModuleAction?: (input: import("../../../shared/qq-module-actions").QqModuleActionCommand) => Promise<import("../../../shared/qq-module-actions").QqModuleActionResult>;
   channelsQqModuleInstallationStatus: (input: import("../../../shared/qq-module-installation").QqModuleListenInput) => Promise<import("../../../shared/qq-module-installation").QqModuleInstallationStatus>;

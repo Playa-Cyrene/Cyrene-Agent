@@ -169,30 +169,19 @@ export function ChannelsSettingsPanel() {
     setValues((current) => ({ ...current, [id]: { ...current[id], [key]: value } }));
   };
 
-  const saveChannel = async (id: ChannelId, patch: ChannelConfig, restart = false) => {
+  const saveChannel = async (id: ChannelId, patch: ChannelConfig, connect = false) => {
     if (!api) return false;
     setBusy(id); setFeedback("");
-    let saved = false;
     const qqKey = "settingsPage.channels.qq";
     try {
-      await api.channelsSaveConfig({ [id]: patch });
-      saved = true;
-      if (restart && id === "qq") {
-        const result = await api.channelsRestart("qq");
-        if (!result.ok) {
-          setFeedback(t(result.error === CHANNEL_RESTART_ERROR.qqBusy ? `${qqKey}.savedRestartBusy`
-            : result.error === CHANNEL_RESTART_ERROR.qqManaged ? `${qqKey}.savedRestartManaged` : `${qqKey}.savedNotApplied`));
-          await refreshStatus();
-          return false;
-        }
-      } else if (restart) await api.channelsRestart();
+      await api.channelsSaveConfig({ [id]: patch }, connect);
       setValues((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
       setFeedback(t("settingsPage.channels.saved"));
       await refreshStatus();
       return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
-      if (id === "qq" && restart && saved) setFeedback(t(`${qqKey}.savedNotApplied`));
+      if (id === "qq" && message.includes(CHANNEL_RESTART_ERROR.qqNotApplied)) setFeedback(t(`${qqKey}.savedNotApplied`));
       else if (id === "qq" && message.includes(CHANNEL_RESTART_ERROR.qqBusy)) setFeedback(t(`${qqKey}.saveBusy`));
       else if (id === "qq" && message.includes(CHANNEL_RESTART_ERROR.qqManaged)) setFeedback(t(`${qqKey}.saveManaged`));
       else setFeedback(message || t("settingsPage.saveFailed"));

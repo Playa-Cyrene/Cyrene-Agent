@@ -8,6 +8,7 @@ import type { IpcScope } from "../application/ipc-scope";
 import { initializeChannels, shutdownChannels, startChannels } from "./init";
 import { ILinkBotAdapter, loadCredentials } from "./adapters/wechat/ilink-bot-adapter";
 import { fetchQrCode, ILinkClient, pollQrStatus } from "./adapters/wechat/ilink-protocol-client";
+import { saveChannelsSettings } from "./settings-store";
 import { ChannelManager, channelManager } from "./manager";
 
 const send = vi.hoisted(() => vi.fn());
@@ -24,7 +25,7 @@ vi.mock("./adapters/wechat/ilink-protocol-client", async (original) => ({
 vi.mock("./adapters/wechat/qr", () => ({ createQrDataUrl: async (value: string) => value }));
 vi.mock("./manager", async (original) => ({
   ...await original<typeof import("./manager")>(),
-  channelManager: { setDispatcher: vi.fn(), register: vi.fn(), getAllStatus: vi.fn(() => ({})), startOne: vi.fn(), startAll: vi.fn(), stopAll: vi.fn() },
+  channelManager: { setDispatcher: vi.fn(), register: vi.fn(), getAllStatus: vi.fn(() => ({})), startOne: vi.fn(), stopOne: vi.fn(), startAll: vi.fn(), stopAll: vi.fn() },
 }));
 vi.mock("./inbound-server", () => ({ startInboundServer: vi.fn().mockResolvedValue({ port: 0 }), stopInboundServer: vi.fn() }));
 
@@ -36,6 +37,7 @@ const confirmed = (bot: string) => ({ status: "confirmed" as const, bot_token: "
 
 beforeEach(() => {
   userData = mkdtempSync(path.join(tmpdir(), "cyrene-wechat-qr-"));
+  saveChannelsSettings({ wechat: { enabled: true } });
   send.mockClear();
   vi.mocked(channelManager.stopAll).mockClear();
   vi.mocked(fetchQrCode).mockReset().mockResolvedValue({ qrcode: "ticket", qrcode_img_content: "fixture" });

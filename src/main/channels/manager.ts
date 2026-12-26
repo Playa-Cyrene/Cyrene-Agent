@@ -32,8 +32,58 @@ export class ChannelManager {
   /** 启动后已开启的 adapter（start 成功的才会调 stop） */
   private startedAdapters = new Set<ChannelId>();
   private stopGeneration = 0;
-  private handlerLeases = new WeakMap<ChannelAdapter, object>();
-  private startingAdapters = new Map<ChannelAdapter, { promise: Promise<void>; cancelled: boolean; cancel: () => void; settled: Promise<void> }>();
+  private handlerLeases = new WeakMap<ChannelAdapter, AbortController>();
+  private activities = new WeakMap<ChannelAdapter, AbortController>();
+  private independentlyManaged = new WeakMap<ChannelAdapter, () => boolean>();
+  private startupFailures = new WeakMap<ChannelAdapter, ChannelStatus>();
+
+  private beginActivity(adapter: ChannelAdapter): AbortSignal {
+    this.activities.get(adapter)?.abort(new Error("channel_stopped"));
+    const activity = new AbortController();
+    this.activities.set(adapter, activity);
+    return activity.signal;
+  }
+
+  private revokeHandler(adapter: ChannelAdapter): boolean {
+    const current = this.handlerLeases.get(adapter);
+    if (!current) return false;
+    this.handlerLeases.delete(adapter);
+    current.abort(new Error("channel_stopped"));
+    return true;
+  }
+
+  private revokeConnection(adapter: ChannelAdapter): void {
+    this.revokeHandler(adapter);
+    this.activities.get(adapter)?.abort(new Error("channel_stopped"));
+    setAdapterHandler(adapter, null);
+  }
+
+  getActivitySignal(id: ChannelId): AbortSignal | undefined {
+    const adapter = this.adapters.get(id);
+    return adapter && (this.activities.get(adapter)?.signal ?? this.handlerLeases.get(adapter)?.signal);
+  }
+
+  /** 仅停用目标渠道，先同步撤销已经派发的操作，再等待该连接释放。 */
+  async stopOne(id: ChannelId): Promise<void> {
+    this.assertOwner(id, this.hostOwner);
+    const adapter = this.adapters.get(id);
+    if (!adapter) return;
+    this.startupFailures.delete(adapter);
+    const pending = this.startingAdapters.get(adapter);
+    this.revokeConnection(adapter);
+    if (pending) {
+      // 启动期间显式停用时，资源仍由 startAdapter 的 finally 清理。
+      pending.stopping = true;
+      await pending.settled.catch(() => undefined);
+      return;
+    }
+    const current = this.stoppingAdapters.get(adapter);
+    if (current) return current;
+    this.activities.delete(adapter);
+    if (this.startedAdapters.delete(id)) await this.stopAdapter(adapter);
+  }
+
+  private startingAdapters = new Map<ChannelAdapter, { promise: Promise<void>; cancelled: boolean; stopping: boolean; cancel: () => void; settled: Promise<void> }>();
   private stoppingAdapters = new Map<ChannelAdapter, Promise<void>>();
 
   has(id: ChannelId): boolean {
@@ -41,8 +91,9 @@ export class ChannelManager {
   }
 
   /** 注册 adapter（必须在 startAll 之前调用；重复 id 一律拒绝） */
-  register(adapter: ChannelAdapter, options: { bindBeforeStart?: boolean } = {}): void {
+  register(adapter: ChannelAdapter, options: { bindBeforeStart?: boolean; independentlyManaged?: () => boolean } = {}): void {
     this.registerOwned(adapter, this.hostOwner);
+    if (options.independentlyManaged) this.independentlyManaged.set(adapter, options.independentlyManaged);
     // Some host-controlled routes have an explicit activation path outside startAll.
     if (options.bindBeforeStart && this.dispatchFn) setAdapterHandler(adapter, this.makeAdapterHandler(adapter.id, adapter));
   }
@@ -126,7 +177,7 @@ export class ChannelManager {
     const adapter = this.adapters.get(id);
     if (!adapter) return false;
     this.cancelStartingAdapter(adapter);
-    setAdapterHandler(adapter, null);
+    this.revokeConnection(adapter);
     this.adapters.delete(id);
     this.owners.delete(id);
     if (this.startedAdapters.delete(id)) {
@@ -162,7 +213,7 @@ export class ChannelManager {
     }
     const pending = this.startingAdapters.get(adapter);
     if (pending) {
-      if (!pending.cancelled) return pending.promise;
+      if (!pending.cancelled && !pending.stopping) return pending.promise;
       // 显式重启等待旧启动完成清理，再重新启动同一实例。
       await pending.settled.catch(() => undefined);
       return this.startAdapter(id, adapter, canStart, signal);
@@ -170,16 +221,35 @@ export class ChannelManager {
     if (this.adapters.get(id) !== adapter || this.startedAdapters.has(id)) return;
     let cancel!: () => void;
     const cancelled = new Promise<void>((_, reject) => { cancel = () => reject(new Error(`channel startup cancelled: ${id}`)); });
-    const entry = { promise: Promise.resolve(), settled: Promise.resolve(), cancelled: false, cancel };
+    const entry = { promise: Promise.resolve(), settled: Promise.resolve(), cancelled: false, stopping: false, cancel };
     const abortStart = () => this.cancelStartingAdapter(adapter);
     entry.settled = Promise.resolve().then(async () => {
       if (entry.cancelled || !canStart()) throw new Error(`channel startup cancelled: ${id}`);
+      // 显式托管路由可在后台启动前已接收事件，不替换其正在使用的回调。
+      if (entry.stopping || this.independentlyManaged.get(adapter)?.()) return;
+      this.startupFailures.delete(adapter);
+      const activity = this.beginActivity(adapter);
       if (this.dispatchFn) setAdapterHandler(adapter, this.makeAdapterHandler(id, adapter));
       try {
-        await adapter.start();
+        await adapter.start(activity);
+      } catch (error) {
+        // 启动边界重新读取持久化意图时可能转为仅允许显式恢复的路由。
+        if (!activity.aborted && this.independentlyManaged.get(adapter)?.()) return;
+        if (!activity.aborted) {
+          this.startupFailures.set(adapter, {
+            ...adapter.getStatus(), phase: "error",
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+        this.revokeConnection(adapter);
+        throw error;
       } finally {
-        if (entry.cancelled || this.adapters.get(id) !== adapter) await adapter.stop();
+        if (activity.aborted || this.adapters.get(id) !== adapter) {
+          try { await adapter.stop(); } catch (stopError) { console.warn(LOG, stopError); }
+          if (entry.stopping) this.activities.delete(adapter);
+        }
       }
+      if (entry.stopping) return;
       if (entry.cancelled || this.adapters.get(id) !== adapter) {
         throw new Error(`channel startup cancelled: ${id}`);
       }
@@ -200,8 +270,7 @@ export class ChannelManager {
     if (!entry || entry.cancelled) return;
     entry.cancelled = true;
     entry.cancel();
-    this.handlerLeases.delete(adapter);
-    setAdapterHandler(adapter, null);
+    this.revokeConnection(adapter);
   }
 
   /** 普通设置重启保留由独立显式生命周期管理的渠道。其余渠道仍先全停再全启。 */
@@ -253,11 +322,12 @@ export class ChannelManager {
     this.stopGeneration++;
     // Revoke ingress for all affected adapters before awaiting any network stop.
     // Leave the started set intact until each adapter's own stop is initiated.
-    if (!preserve) this.handlerLeases = new WeakMap();
-    else {
-      for (const [id, adapter] of this.adapters) {
-        if (!preserve(id) && this.handlerLeases.delete(adapter)) suspended?.add(adapter);
-      }
+    for (const [id, adapter] of this.adapters) {
+      if (preserve?.(id)) continue;
+      this.startupFailures.delete(adapter);
+      if (this.revokeHandler(adapter)) suspended?.add(adapter);
+      // 仅有独立托管的 QQ 路由可能在异步停收期间转为受保护状态。
+      if (!preserve || id !== "qq") this.activities.get(adapter)?.abort(new Error("channel_stopped"));
     }
     for (const adapter of this.startingAdapters.keys()) {
       if (preserve?.(adapter.id)) continue;
@@ -273,7 +343,8 @@ export class ChannelManager {
       const adapter = this.adapters.get(id);
       if (!adapter) continue;
       suspended?.delete(adapter);
-      this.handlerLeases.delete(adapter);
+      this.revokeConnection(adapter);
+      this.activities.delete(adapter);
       try {
         await this.stopAdapter(adapter);
       } catch (err) {
@@ -294,13 +365,14 @@ export class ChannelManager {
   getAllStatus(): Record<ChannelId, ChannelStatus> {
     const out: Partial<Record<ChannelId, ChannelStatus>> = {};
     for (const [id, adapter] of this.adapters.entries()) {
-      out[id] = adapter.getStatus();
+      out[id] = this.startupFailures.get(adapter) ?? adapter.getStatus();
     }
     return out as Record<ChannelId, ChannelStatus>;
   }
 
   private makeAdapterHandler(channel: ChannelId, adapter: ChannelAdapter) {
-    const lease = {};
+    this.revokeHandler(adapter);
+    const lease = new AbortController();
     this.handlerLeases.set(adapter, lease);
     return async (msg: IncomingMessage): Promise<OutgoingMessage | null> => {
       // 消息身份来自注册者，不能由普通插件冒充 qq/qqbot 绕过宿主路由。
@@ -314,7 +386,9 @@ export class ChannelManager {
         return null;
       }
       try {
-        return await this.dispatchFn(msg);
+        if (lease.signal.aborted || msg.signal?.aborted) return null;
+        const signal = msg.signal ? AbortSignal.any([lease.signal, msg.signal]) : lease.signal;
+        return await this.dispatchFn({ ...msg, signal });
       } catch (err) {
         console.error(LOG, `dispatcher 处理失败 [${channel}]:`, err);
         return null;

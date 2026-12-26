@@ -32,7 +32,8 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
   private moduleDraining = false;
   private readonly turns = new AsyncLocalStorage<number>();
   constructor(private readonly legacy: Legacy, initial: "legacy" | "blocked" = "legacy", private readonly onStatusChanged?: () => void,
-    private readonly legacyStartupMode?: () => "legacy" | "blocked") {
+    private readonly legacyStartupMode?: () => "legacy" | "blocked",
+    private readonly legacyEnabled: () => boolean = () => true) {
     this.mode = initial;
     this.stoppedForSwitch = false;
     this.wire(legacy, 0, "legacy");
@@ -94,7 +95,7 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
       if (this.operation === operation) { this.operation = undefined; this.busy = false; }
     });
   }
-  async start(): Promise<void> {
+  async start(signal?: AbortSignal): Promise<void> {
     if (this.busy || this.stopping || this.closed) throw new Error("QQ_ROUTING_BUSY");
     // startAll / settings restart must not replay a migration or silently fall back.
     if (this.mode !== "legacy") throw new Error("QQ_ROUTING_EXPLICIT_ACTIVATION_REQUIRED");
@@ -108,7 +109,7 @@ export class QqRoutingAdapter implements ChannelAdapter, QqMigrationLegacyPort {
         this.blockRoute();
         throw new Error("QQ_ROUTING_EXPLICIT_ACTIVATION_REQUIRED");
       }
-      await this.legacy.start();
+      if (this.legacyEnabled()) await this.legacy.start(signal);
     });
   }
   stop(): Promise<void> {

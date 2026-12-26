@@ -136,10 +136,11 @@ function registerAdapters(options: InitializeChannelsOptions): void {
   const userDataPath = app.getPath("userData");
   const legacyStartupMode = (): "legacy" | "blocked" => options.qqStartupMode === "blocked" ? "blocked" : getQqStartupMode(userDataPath);
   const router = new QqRoutingAdapter(qqAdapter, legacyStartupMode(),
-    () => { if (!lifetime.aborted && qqRouting === router) broadcastChannelsStatus(); }, legacyStartupMode);
+    () => { if (!lifetime.aborted && qqRouting === router) broadcastChannelsStatus(); }, legacyStartupMode,
+    () => loadChannelsSettings()?.qq?.enabled !== false);
   qqRouting = router;
   // Trusted QQ actions can start a quarantined module before background startAll.
-  channelManager.register(router, { bindBeforeStart: true });
+  channelManager.register(router, { bindBeforeStart: true, independentlyManaged: () => router.shouldPreserveForSettingsRestart() });
   const binding = options.configureQqRouting?.(router);
   qqModuleActions = binding ? {
     isTrustedSender: (event) => binding.isTrustedSender(event),
@@ -234,7 +235,8 @@ function registerChannelsIpc(
   registerQqModuleActionIpc(ipc, qqModuleActions);
   ipc.handle(IPC.CHANNELS_GET_CONFIG, () => getPublicChannelsSettings());
 
-  ipc.handle(IPC.CHANNELS_SAVE_CONFIG, (_e, patch: unknown) => {
+  ipc.handle(IPC.CHANNELS_SAVE_CONFIG, (_e, patch: unknown, connect: unknown = false) => {
+    const previous = loadChannelsSettings();
     // The module runs a confirmed configuration snapshot. Do not report legacy
     // setting edits as effective permission revocation while it still uses that snapshot.
     if (qqRouting && patch && typeof patch === "object" && Object.prototype.hasOwnProperty.call(patch, "qq")) {
@@ -245,8 +247,31 @@ function registerChannelsIpc(
       if (qqRouting.isLegacyStartBlocked()) throw new Error(CHANNEL_RESTART_ERROR.qqManaged);
     }
     saveChannelsSettings(patch as Parameters<typeof saveChannelsSettings>[0]);
+    // save 的返回值会将缺省密钥补成空串；两侧必须使用相同的持久化读取形态。
+    const current = loadChannelsSettings();
     reloadDispatcherSettings();
-    return getPublicChannelsSettings();
+    // 显式连接也可重试原配置，但仅限本次提交且已启用的内置渠道。
+    const changed = (["wechat", "feishu", "qq", "qqbot"] as const)
+      .filter((id) => JSON.stringify(previous[id]) !== JSON.stringify(current[id])
+        || (connect === true && patch != null && typeof patch === "object"
+          && Object.hasOwn(patch, id) && current[id].enabled));
+    return Promise.all(changed.map(async (id) => {
+      if (id === "wechat" && !current.wechat.enabled) {
+        wechatLogin?.controller.abort();
+        wechatLogin = undefined;
+        connectedWechatLogin = undefined;
+      }
+      await channelManager.stopOne(id);
+      if (restartSignal.aborted) throw new Error(CHANNEL_RESTART_ERROR.shuttingDown);
+      if (id === "qq" && qqRouting?.shouldPreserveForSettingsRestart()) {
+        throw new Error(CHANNEL_RESTART_ERROR.qqNotApplied);
+      }
+      // QQ 即使停用旧监听，也需要恢复显式模块配置使用的受信任路由。
+      if (started && (id === "qq" || loadChannelsSettings()[id].enabled)) await channelManager.startOne(id);
+    })).then(() => {
+      broadcastChannelsStatus();
+      return getPublicChannelsSettings();
+    });
   });
 
   ipc.handle(IPC.CHANNELS_LIST, () => channelManager.listChannels());
@@ -333,7 +358,7 @@ function registerChannelsIpc(
         try {
           const creds = await adapter.login(qrcode, signal);
           signal.throwIfAborted();
-          await channelManager.startOne(adapter.id);
+          if (loadChannelsSettings().wechat.enabled) await channelManager.startOne(adapter.id);
           signal.throwIfAborted();
           await adapter.confirmLogin(creds, signal);
           connectedWechatLogin = { ownerId: owner.id, id: attemptId, botId: creds.ilinkBotId };
@@ -367,7 +392,8 @@ function registerChannelsIpc(
     return {
       running: status.phase === "starting",
       connected: status.phase === "running",
-      loggedIn: wxAdapter.isLoggedIn,
+      // 本地凭证存在与业务连接运行是两个独立状态；停用不等于注销。
+      loggedIn: Boolean(await loadCredentials()),
     };
   });
 
@@ -384,6 +410,7 @@ function registerChannelsIpc(
     connectedWechatLogin = undefined;
     const adapter = wxAdapter;
     if (!adapter) return { ok: false };
+    await channelManager.stopOne("wechat");
     await adapter.logout();
     return { ok: true };
   });
@@ -398,9 +425,9 @@ function registerChannelsIpc(
   ipc.handle(IPC.CHANNELS_WECHAT_INSTALL, async () => {
     const adapter = wxAdapter;
     if (!adapter) return { ok: false };
-    await channelManager.startOne(adapter.id);
+    await channelManager.stopOne(adapter.id);
     if (restartSignal.aborted) return { ok: false };
-    await adapter.restart();
+    if (started && loadChannelsSettings().wechat.enabled) await channelManager.startOne(adapter.id);
     return { ok: true, phase: "ready" };
   });
 
@@ -414,7 +441,8 @@ function registerChannelsIpc(
       return { ok: false, error: "App ID / App Secret 未配置" };
     }
     try {
-      await adapter.rebuild();
+      await channelManager.stopOne("feishu");
+      if (started && loadChannelsSettings().feishu.enabled) await channelManager.startOne("feishu");
       const s = adapter.getStatus();
       if (s.phase === "running") {
         return { ok: true, message: "WSS 长连接已建立" };

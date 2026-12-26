@@ -182,8 +182,8 @@ it("never resumes the start or remaining stop phase of a restart accepted before
   expect(wechat.start).toHaveBeenCalledOnce();
 });
 
-it("dispatches an explicitly activated module before background channel startup, but not before activation or after teardown", async () => {
-  await useRealManager();
+it.each(["before", "after"])("preserves explicit module activation with background startup %s activation, but never after teardown", async (stage) => {
+  const manager = await useRealManager();
   const { initializeChannels, shutdownChannels } = await import("./init");
   const peer = new FakeTransport();
   const module = new QqModuleManager({ getConfiguration: configuration, createTransport: () => peer });
@@ -209,9 +209,12 @@ it("dispatches an explicitly activated module before background channel startup,
   });
   const invoke = trustedAction();
   try {
+    if (stage === "before") await manager.startAll();
     expect(await invoke({ action: "preview-setup", accountId: "10000" })).toMatchObject({ ok: true, state: "preview-setup" });
     expect(await invoke({ action: "confirm-setup", operationId: "setup", accountId: "10000", userConfirmed: true })).toEqual({ ok: true, state: "committed" });
     const saved = registered!.onMessage!;
+    if (stage === "after") await manager.startAll();
+    expect(registered!.onMessage).toBe(saved);
     peer.event("inbound", inbound("active"));
     await vi.waitFor(() => expect(incoming).toHaveBeenCalledOnce());
     expect(peer.messages.filter(request => request.method === "ackInbound").map(request => request.payload))
