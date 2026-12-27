@@ -138,7 +138,9 @@ async function runModel(input: ModelRunInput, streaming: boolean): Promise<ChatR
           case "abort": throw controller.signal.reason ?? new DOMException("模型请求已取消", "AbortError");
           case "finish":
             flush();
-            if (part.finishReason === "error" || part.finishReason === "other") throw new AgentRuntimeError("E_MODEL_RESPONSE_PARSE_FAILED", "模型流缺少有效终态");
+            if (part.finishReason === "error" || part.finishReason === "other" || part.finishReason === "interrupted") {
+              throw new AgentRuntimeError("E_MODEL_RESPONSE_PARSE_FAILED", "模型流缺少有效终态");
+            }
             commit(usageDelta(part.totalUsage));
             finish = finishDelta(part.finishReason);
             break;
@@ -174,7 +176,7 @@ async function runModel(input: ModelRunInput, streaming: boolean): Promise<ChatR
       commit(finish);
     } else {
       const result = await generateText({ ...common, include: { responseBody: true } });
-      if (result.finishReason === "error" || result.finishReason === "other") {
+      if (result.finishReason === "error" || result.finishReason === "other" || result.finishReason === "interrupted") {
         throw new AgentRuntimeError("E_MODEL_RESPONSE_PARSE_FAILED", "模型响应缺少有效终态");
       }
       const refusal = providerRefusal(asRecord(result.response.body));
