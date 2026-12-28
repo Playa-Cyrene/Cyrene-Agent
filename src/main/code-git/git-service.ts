@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import simpleGit from "simple-git";
+import { simpleGit } from "simple-git";
 import type { ChatSession } from "../../shared/chat-types";
 import {
   emptyCodeGitStatus,
@@ -312,12 +312,23 @@ export function createGitService(deps: GitServiceDeps): GitService {
 }
 
 function createSimpleGitClient(input: { workspaceRoot: string; executable: ResolvedGitExecutable }): GitClient {
+  // simple-git 4 会拒绝显式传入的 Git 配置和外部命令。仅保留已知的
+  // 隔离设置，不将 MinGit 继承的宿主配置加入许可列表。
+  const env = input.executable.env && Object.fromEntries(
+    Object.entries(input.executable.env).filter(([key, value]) =>
+      !/^(?:GIT_|(?:EDITOR|PAGER|PREFIX|SSH_ASKPASS|VISUAL)$)/i.test(key.trim())
+      || (key === "GIT_CONFIG_NOSYSTEM" && value === "1")
+      || (input.executable.source === "bundled" && key === "GIT_CONFIG_GLOBAL" && value === "NUL")
+      || (input.executable.source === "system" && key === "GIT_ATTR_NOSYSTEM" && value === "1")
+      || (input.executable.source === "system" && key === "GIT_TERMINAL_PROMPT" && value === "0")),
+  );
   const git = simpleGit({
     baseDir: input.workspaceRoot,
     binary: input.executable.command,
     maxConcurrentProcesses: 1,
+    allowEnvironment: Object.keys(env ?? {}).filter(key => key.startsWith("GIT_")),
   });
-  if (input.executable.env) git.env(input.executable.env);
+  if (env) git.env(env);
 
   return {
     isRepository: () => git.checkIsRepo(),

@@ -9,7 +9,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import crossSpawn from "cross-spawn";
+import { spawnSync } from "cross-spawn";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const sdkDir = path.join(repoRoot, "packages", "plugin-sdk");
@@ -21,7 +21,7 @@ function fail(message) {
 
 // 插件 SDK 会发布到 npm 仓库，因此用已安装的 npm CLI 检查最终 tarball。
 function runNpm(args, options = {}) {
-  const result = crossSpawn.sync("npm", args, { encoding: "utf8", ...options });
+  const result = spawnSync("npm", args, { encoding: "utf8", ...options });
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`npm ${args.join(" ")} 失败，退出码 ${result.status}`);
