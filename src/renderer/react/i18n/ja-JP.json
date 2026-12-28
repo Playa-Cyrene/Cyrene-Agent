@@ -865,7 +865,7 @@
     "emptyProjectSessions": "会話はありません",
     "organizationSaveFailed": "サイドバーの並び順を保存できなかったため、最新データに戻しました",
     "searchAction": "検索",
-    "searchSessions": "タスクまたはプロジェクトを検索",
+    "searchSessions": "会話、タスク、プロジェクトを検索",
     "recentSessions": "最近のタスク",
     "searchResults": "検索結果",
     "noSearchResults": "一致する会話がありません",

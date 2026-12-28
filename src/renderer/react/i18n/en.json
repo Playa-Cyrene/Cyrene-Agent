@@ -849,7 +849,7 @@
     "emptyProjectSessions": "No chats yet",
     "organizationSaveFailed": "Couldn't save the sidebar order. The latest data was restored.",
     "searchAction": "Search",
-    "searchSessions": "Search tasks or projects",
+    "searchSessions": "Search conversations, tasks or projects",
     "recentSessions": "Recent tasks",
     "searchResults": "Search results",
     "noSearchResults": "No matching chats",

@@ -15,8 +15,12 @@ vi.mock("../../../components/feedback/FeedbackProvider", () => ({
   useFeedback: () => ({ alert, confirm, notice }),
 }));
 vi.mock("../components/ChatPageNavigation", () => ({
-  ChatPageNavigation: ({ onNewTask, onSelectSession, onModeChange }: ChatPageNavigationProps) => (
+  ChatPageNavigation: ({ onNewTask, onSelectSession, onModeChange, sidebarSessions, searchSessions }: ChatPageNavigationProps) => (
     <>
+      <output data-testid="project-list">{sidebarSessions.map(item => item.id).join(",")}</output>
+      {searchSessions.map(item => (
+        <button key={item.id} onClick={() => onSelectSession(item.id, item.mode)}>Search {item.title}</button>
+      ))}
       <button onClick={onNewTask}>New task</button>
       <button onClick={() => onModeChange("code")}>Code</button>
       <button onClick={() => onModeChange("work")}>Work mode</button>
@@ -188,6 +192,22 @@ function projectSession(id: string, mode: ConversationMode = "work"): ChatSessio
 function workspaceName() {
   return container.querySelector('[data-testid="workspace"]')?.textContent;
 }
+
+it.each(["chat", "learn"] as const)("跨模式搜索能打开指定的 %s 会话，且不会混入项目列表", async (targetMode) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  const latest = { ...projectSession("latest", targetMode), title: "最近会话" };
+  const target = { ...projectSession("target", targetMode), title: "搜索目标" };
+  const store = await render(projectSession("work"), [projectSession("code", "code"), latest, target]);
+  expect(container.querySelector('[data-testid="project-list"]')?.textContent).toBe("work,code");
+  const load = Promise.withResolvers<ChatSession>();
+  const get = store.get.getMockImplementation()!;
+  store.get.mockImplementation(id => id === target.id ? load.promise : get(id));
+  await click("Search 搜索目标");
+  await act(async () => load.resolve(target));
+  await click("Send A");
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(target.id, expect.objectContaining({ rawContent: "A" }));
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(target.id, targetMode);
+});
 
 for (const mode of ["work", "code", "learn"] as const) {
   it.each([false, true])(`${mode} 切到已有会话后发送保留该会话的工作区（先点新建=%s）`, async (newTask) => {

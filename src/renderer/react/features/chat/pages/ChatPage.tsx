@@ -1,5 +1,5 @@
 import { WorkspacePreviewContext, type WorkspacePreview } from "../components/WorkspacePreview";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Globe, MessageSquareText } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import { DownOutlined } from "@ant-design/icons";
@@ -144,6 +144,7 @@ function sessionMetaListEqual(a: ChatSessionMeta[], b: ChatSessionMeta[]): boole
 /** 导航动作函数的最小签名（供 navActionsRef 转发，见组件内注释） */
 interface NavActions {
   createNewTask: () => Promise<void>;
+  openSessionById: (sessionId: string) => Promise<boolean>;
   selectSession: (sessionId: string, targetMode?: ConversationMode) => Promise<void>;
   handleRenameSession: (sessionId: string, newTitle: string) => Promise<void>;
   handleDeleteSession: (sessionId: string) => Promise<void>;
@@ -253,7 +254,11 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   >({});
   const creatingModels = useRef<Partial<Record<ConversationMode, WelcomeModels>>>({});
   const [sessionsByMode, setSessionsByMode] = useState<Partial<Record<ConversationMode, ChatSessionMeta[]>>>({});
-  const [sidebarSessions, setSidebarSessions] = useState<ChatSessionMeta[]>(EMPTY_SESSIONS);
+  const [searchSessions, setSearchSessions] = useState<ChatSessionMeta[]>(EMPTY_SESSIONS);
+  // 项目和分组只管理 Work / Code，搜索则使用同一次读取的所有模式。
+  const sidebarSessions = useMemo(() => searchSessions.filter(
+    session => session.mode === "work" || session.mode === "code",
+  ), [searchSessions]);
   // 会话未读检测：列表刷新时对比新旧 messageCount，非当前查看的会话收到新消息则加入集合
   const [unreadSessionIds, setUnreadSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const prevSidebarSessionsRef = useRef<ChatSessionMeta[] | null>(null);
@@ -1005,8 +1010,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         store.list(),
         store.getSidebarOrganization(),
       ]);
-      const workAndCode = listed.filter((session) => session.mode === "work" || session.mode === "code");
-      setSidebarSessions((current) => sessionMetaListEqual(current, workAndCode) ? current : workAndCode);
+      setSearchSessions((current) => sessionMetaListEqual(current, listed) ? current : listed);
       setSidebarOrganization(organization);
     } catch (error) {
       console.error("[ChatPage] Failed to refresh sidebar organization:", error);
@@ -2030,6 +2034,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   // 外层回调引用恒定，配合 React.memo 让导航/侧栏子树在流式期间保持命中。
   const navActionsRef = useRef<NavActions>({
     createNewTask: () => Promise.resolve(),
+    openSessionById: () => Promise.resolve(false),
     selectSession: () => Promise.resolve(),
     handleRenameSession: () => Promise.resolve(),
     handleDeleteSession: () => Promise.resolve(),
@@ -2039,6 +2044,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   // 渲染期同步最新实现（函数声明在组件体内提升，此处可安全引用）
   navActionsRef.current = {
     createNewTask,
+    openSessionById,
     selectSession,
     handleRenameSession,
     handleDeleteSession,
@@ -2069,9 +2075,15 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   }, []);
   const navSelectSession = useCallback((sessionId: string, targetMode?: ConversationMode) => {
     setActivePanel(null);
-    if (targetMode && targetMode !== activeModeRef.current) setMode(targetMode);
-    const modeToSelect = targetMode ?? activeModeRef.current;
     const requestId = ++sidebarSelectionRequest.current;
+    // 先读回指定会话再切模式，避免列表刷新抢先选中该模式的最新会话。
+    if (targetMode && targetMode !== activeModeRef.current) {
+      void navActionsRef.current.openSessionById(sessionId).catch((error) => {
+        console.error("[ChatPage] Failed to open sidebar session:", error);
+      });
+      return;
+    }
+    const modeToSelect = activeModeRef.current;
     void navActionsRef.current.selectSession(sessionId, modeToSelect).then(() => {
       if (sidebarSelectionRequest.current === requestId && activeSessionIdsRef.current[modeToSelect] === sessionId) {
         void chatStore()?.setActiveSession(sessionId, modeToSelect);
@@ -2106,6 +2118,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         mode={mode}
         sessions={sessions}
         sidebarSessions={sidebarSessions}
+        searchSessions={searchSessions}
         sidebarOrganization={sidebarOrganization}
         onSaveSidebarOrganization={saveSidebarOrganization}
         activeSessionId={activeSessionId}
