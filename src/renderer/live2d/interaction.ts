@@ -107,8 +107,9 @@ export class InteractionController {
   }
 
   private async tryPlay(def: HitAreaDef): Promise<boolean> {
-    const defs = this.model.internalModel.motionManager.definitions[def.group];
-    if (def.motionIndex >= 0 && defs && def.motionIndex < defs.length) {
+    // 只有 Expression 的条目也有索引，交给 Cubism 加载会请求 undefined URL。
+    const file = this.model.internalModel.motionManager.definitions[def.group]?.[def.motionIndex]?.File;
+    if (typeof file === "string" && file.trim()) {
       try {
         if (await this.model.motion(def.group, def.motionIndex)) return true;
       } catch (err) {
