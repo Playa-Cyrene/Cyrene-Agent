@@ -8,6 +8,7 @@ import { getAdapterForConfig, PROVIDER_CAPABILITIES } from "./index";
 import { streamChatWithSdk } from "./sdk-stream/runtime";
 import type { ChatMessage, VendorConfig } from "./types";
 import { generateChatWithAiSdk, streamChatWithAiSdk } from "./model-runtime";
+import * as anthropicModel from "./anthropic-model";
 import { modelMessageOrigin } from "./model-factory";
 import { projectModelHistory } from "./model-history";
 import { jsonResponse, responseBody, sseResponse, streamEvents, weatherTool } from "./sdk-stream/model-fixtures";
@@ -155,6 +156,37 @@ describe("#167 模型执行历史互通", () => {
     const source = configs[0];
     await expect(generateChatWithAiSdk({ adapter: getAdapterForConfig(source), config: source,
       request: { model: source.model, messages: [{ role: "user", content: "你好" }] }, timeoutMs: 2000 })).rejects.toThrow();
+  });
+
+  it("Anthropic 流返回部分正文后断开，不能提交完成事件或成功历史", async () => {
+    const events = streamEvents("anthropic", { text: "未完成" })
+      .filter(event => event.type !== "message_delta" && event.type !== "message_stop");
+    vi.stubGlobal("fetch", vi.fn(async () => sseResponse(events)));
+    const onDelta = vi.fn();
+    await expect(streamChatWithAiSdk({ adapter: getAdapterForConfig(config), config, onDelta,
+      request: { model: config.model, messages: [{ role: "user", content: "继续" }] }, timeoutMs: 2000 }))
+      .rejects.toMatchObject({ code: "E_MODEL_RESPONSE_PARSE_FAILED" });
+    expect(onDelta).toHaveBeenCalledWith({ type: "text_delta", delta: "未完成" });
+    expect(onDelta).not.toHaveBeenCalledWith(expect.objectContaining({ type: "finish" }));
+  });
+
+  it("非流式 SDK 报告 interrupted 时不能提交部分正文", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(responseBody("anthropic", { text: "未完成" }))));
+    const input = { adapter: getAdapterForConfig(config), config, timeoutMs: 2000,
+      request: { model: config.model, messages: [{ role: "user" as const, content: "继续" }] } };
+    const adapt = anthropicModel.adaptAnthropicModel;
+    const spy = vi.spyOn(anthropicModel, "adaptAnthropicModel").mockImplementationOnce(model => {
+      const generate = model.doGenerate.bind(model);
+      vi.spyOn(model, "doGenerate").mockImplementationOnce(async options => ({
+        ...await generate(options), finishReason: { unified: "interrupted", raw: undefined },
+      }));
+      return adapt(model);
+    });
+    try {
+      await expect(generateChatWithAiSdk(input)).rejects.toMatchObject({ code: "E_MODEL_RESPONSE_PARSE_FAILED" });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it.each(configs.flatMap(source => [false, true].map(streaming => ({ source, streaming }))))(
