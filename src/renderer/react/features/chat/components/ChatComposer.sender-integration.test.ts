@@ -38,6 +38,11 @@ const handlers = {
 };
 
 interface MountOptions {
+  mode?: "chat" | "learn";
+  workspaceName?: string;
+  workspaceRoot?: string;
+  conversationId?: string;
+  onChooseWorkspace?: () => void;
   waitingToSend?: boolean;
   modelBusy?: boolean;
   attachments?: ComposerAttachment[];
@@ -57,7 +62,10 @@ async function mountComposer(options: MountOptions = {}) {
     const [value, setValue] = useState("");
     return createElement(ChatComposer, {
       value,
-      mode: "chat",
+      mode: options.mode ?? "chat",
+      workspaceName: options.workspaceName,
+      workspaceRoot: options.workspaceRoot,
+      conversationId: options.conversationId,
       docked: true,
       attachments: options.attachments ?? [],
       modelBusy: options.modelBusy ?? false,
@@ -70,7 +78,7 @@ async function mountComposer(options: MountOptions = {}) {
       onRemoveQueuedMessage: handlers.onRemoveQueuedMessage,
       onEditQueuedMessage: handlers.onEditQueuedMessage,
       onAdjustQueuedMessage: handlers.onAdjustQueuedMessage,
-      onChooseWorkspace: vi.fn(),
+      onChooseWorkspace: options.onChooseWorkspace ?? vi.fn(),
       onChooseFiles: vi.fn(),
       onRemoveAttachment: vi.fn(),
       onScreenshot: vi.fn(),
@@ -178,6 +186,33 @@ afterEach(() => {
 });
 
 describe("ChatComposer 忙闲路由（真实 Sender）", () => {
+  it.each([undefined, "existing"])("Learn 未选目录时提示选择，保留项目库入口（会话 %s）", async (conversationId) => {
+    const choose = vi.fn();
+    await mountComposer({ mode: "learn", conversationId, onChooseWorkspace: choose });
+    expect(textarea().disabled).toBe(true);
+    expect(textarea().placeholder).toBe(t("composer.placeholderTaskNoWorkspace"));
+    act(() => buttonByLabel(t("composer.obsidianChoose")).click());
+    expect(choose).toHaveBeenCalledOnce();
+    expect(handlers.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { workspaceName: "笔记" },
+    { conversationId: "bound", workspaceRoot: "/vault" },
+  ])("Learn 选定项目库或恢复绑定后可以发送（%o）", async (workspace) => {
+    await mountComposer({ mode: "learn", ...workspace });
+    expect(textarea().disabled).toBe(false);
+    input("开始学习");
+    pressEnter();
+    expect(handlers.onSubmit).toHaveBeenCalledWith("开始学习");
+  });
+
+  it("Learn 运行中即使目录信息尚未回读，也允许停止", async () => {
+    await mountComposer({ mode: "learn", modelBusy: true });
+    act(() => buttonByLabel(t("composer.stopRun")).click());
+    expect(handlers.onCancel).toHaveBeenCalledOnce();
+  });
+
   it("空闲 Enter 提交消息", async () => {
     await mountComposer({ modelBusy: false });
     input("你好");

@@ -363,10 +363,11 @@ export function ChatComposer({
   const supportsStickers = mode !== "code";
   const welcomeImageUrl = WELCOME_IMAGE_BY_MODE[mode] ?? chatWelcomeUrl;
   const welcomeGreeting = t(getWelcomeGreetingKey(welcomeGreetingDate), { name: preferredAddress });
-  const requiresWorkspace = supportsWorkFiles;
+  // 欢迎页先保存目录名称，首次发送创建会话后才有绑定路径。
+  const missingWorkspace = (supportsWorkFiles || supportsObsidianLibrary) && !workspaceName && !workspaceRoot;
   const placeholder = mode === "chat"
     ? t("composer.placeholderChat")
-    : requiresWorkspace && !workspaceName
+    : missingWorkspace
       ? t("composer.placeholderTaskNoWorkspace")
       : t("composer.placeholderTask");
   const selectedStickerIds = supportsStickers ? [...value.matchAll(/\[sticker:([^\]]+)\]/gi)]
@@ -738,7 +739,7 @@ export function ChatComposer({
         placeholder={modelBusy ? t("composer.placeholderBusy") : placeholder}
         // 忙态使用 Sender 自带的停止按钮；Enter 入队由 onKeyDown 在内建提交前处理。
         loading={modelBusy || waitingToSend}
-        disabled={restoringSession || (!modelBusy && requiresWorkspace && !workspaceName)}
+        disabled={restoringSession || (!modelBusy && !waitingToSend && missingWorkspace)}
         autoSize={{ minRows: 3, maxRows: 7 }}
         onChange={handleComposerValueChange}
         onCancel={onCancel}
