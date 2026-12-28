@@ -79,7 +79,10 @@ export function fitWindowBounds(bounds: WindowBounds, areas: WindowBounds[]): Wi
 }
 
 /** Native Wayland window bounds are read from the compositor, keyed by a verified process/window identity. */
-export function attachHyprlandWindowPlacement(window: BrowserWindow, key: string, initial: WindowBounds, remember: boolean): void {
+export function attachHyprlandWindowPlacement(
+  window: BrowserWindow, key: string, initial: WindowBounds, remember: boolean,
+  options: { raiseOnShow?: boolean } = {},
+): void {
   if (process.platform !== "linux" || !process.env.HYPRLAND_INSTANCE_SIGNATURE) return;
   const file = path.join(app.getPath("userData"), "hyprland-window-bounds.json");
   let bounds = initial;
@@ -122,8 +125,14 @@ export function attachHyprlandWindowPlacement(window: BrowserWindow, key: string
         // Hyprland marks normal tiled windows as maximized in xdg configure.
         // Its own fullscreen field distinguishes actual fullscreen/maximized modes.
         if (!item.fullscreen && !window.isFullScreen()) {
-          if (floating) await placeHyprlandWindow(item, bounds, run, () => active() && epoch === generation);
-          else if (item.floating && active()) await run(["dispatch", `hl.dsp.window.float({window=${JSON.stringify(`address:${item.address}`)},action="disable"})`]);
+          if (floating) {
+            const current = () => active() && epoch === generation;
+            await placeHyprlandWindow(item, bounds, run, current);
+            // 从平铺转为浮动后，合成器可能仍把已聚焦的插件放在聊天窗口下方。
+            if (options.raiseOnShow && current()) {
+              await run(["dispatch", `hl.dsp.window.alter_zorder({window=${JSON.stringify(`address:${item.address}`)},mode="top"})`]);
+            }
+          } else if (item.floating && active()) await run(["dispatch", `hl.dsp.window.float({window=${JSON.stringify(`address:${item.address}`)},action="disable"})`]);
         }
         if (epoch !== generation) return;
         placed = true;
@@ -132,14 +141,18 @@ export function attachHyprlandWindowPlacement(window: BrowserWindow, key: string
     } catch (error) { console.warn("[Hyprland] window placement failed:", error); }
     if (epoch === generation && ++attempts < 10) pending = setTimeout(() => { void place(epoch); }, 100);
   };
-  window.on("show", () => {
+  const onShow = () => {
     // Native Wayland hide/show can replace the xdg_toplevel and its address.
     clearTimeout(pending); address = undefined; attempts = 0; placed = false;
     void place(++generation);
-  });
+  };
+  window.on("show", onShow);
+  if (window.isVisible()) onShow();
+  window.once("closed", () => { stopped = true; clearTimeout(pending); });
+  if (!remember) return;
   let sampling = false;
   const sample = setInterval(async () => {
-    if (!active() || sampling || !remember || !address || !placed) return;
+    if (!active() || sampling || !address || !placed) return;
     sampling = true;
     const epoch = generation;
     try {
@@ -161,5 +174,5 @@ export function attachHyprlandWindowPlacement(window: BrowserWindow, key: string
     finally { sampling = false; }
   }, 750);
   sample.unref();
-  window.once("closed", () => { stopped = true; clearTimeout(pending); clearInterval(sample); });
+  window.once("closed", () => clearInterval(sample));
 }

@@ -31,8 +31,58 @@ app.whenReady().then(async()=>{
   assert.equal((await mapped(chat)).fullscreen,1);
   assert.equal(await mode.toggleWindowMaximized(chat),true);
   await wait(async()=> (await mapped(chat)).fullscreen===0,'compositor restore');
-  chat.hide();chat.show();await mapped(chat);assert.equal(await mode.isWindowMaximized(chat),false);chat.destroy();
+  chat.hide();chat.show();await mapped(chat);assert.equal(await mode.isWindowMaximized(chat),false);
+  const { watchPluginWindows } = require(path.join(moduleRoot, 'dist/main/main/linux/plugin-windows.js'));
+  const pluginRoot = path.join(root, 'plugins');
+  const stopWatching = watchPluginWindows([pluginRoot]);
+  try {
+    const page = path.join(pluginRoot, 'status', 'ui.html');
+    fs.mkdirSync(path.dirname(page), { recursive: true });
+    fs.writeFileSync(page, '<title>Cyrene plugin test</title><body style="background:#00ee00">Status</body>');
+    const plugin = new BrowserWindow({ width: 860, height: 600, frame: false });
+    await plugin.loadFile(page);
+    await wait(async () => {
+      const c = await mapped(plugin);
+      return c.floating && c.size[0] === 860 && c.size[1] === 600;
+    }, 'plugin opened above floating chat at requested size');
+    const c = await stableClient(plugin, 'plugin location');
+    const screenshot = path.join(root, 'plugin.png');
+    await exec('grim', ['-g', (c.at[0]+400)+','+(c.at[1]+300)+' 10x10', screenshot], {timeout:3000});
+    const pixels = nativeImage.createFromPath(screenshot).toBitmap();
+    assert.ok(pixels[1] > 200 && pixels[0] < 40 && pixels[2] < 40, 'chat obscured plugin');
+    plugin.hide(); plugin.show();
+    await wait(async () => (await mapped(plugin)).floating, 'plugin remapped as floating');
+    plugin.destroy();
+    console.log('[window-behavior] visible plugin above floating chat, size and remap passed');
+  } finally {
+    stopWatching();
+    chat.destroy();
+  }
   console.log('[window-behavior] project chat maximize/restore/hide/show passed with compositor state');
+
+  // 校验实际保存的 PNG，避免清空画布时连同截图底图一起擦除。
+  const { annotateScreenshot } = require(path.join(moduleRoot, 'dist/main/main/annotation/annotation-window.js'));
+  const source = path.join(root, 'annotation-source.png');
+  const original = nativeImage.createFromBitmap(Buffer.alloc(320 * 280 * 4, 255), { width: 320, height: 280 });
+  fs.writeFileSync(source, original.toPNG());
+  let editor;
+  const saved = annotateScreenshot(source, null, { onWindow(win) { editor = win; } });
+  await wait(() => editor && editor.webContents.executeJavaScript('!document.querySelector("#save").disabled'), 'annotation ready');
+  const changed = await editor.webContents.executeJavaScript(`(() => {
+    const canvas = document.querySelector("canvas");
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "red";
+    ctx.fillRect(0, 0, 20, 20);
+    const red = ctx.getImageData(1, 1, 1, 1).data[1] === 0;
+    document.querySelector("#clear").click();
+    document.querySelector("#save").click();
+    return red;
+  })()`);
+  assert.ok(changed);
+  const cleared = nativeImage.createFromPath(await saved);
+  assert.deepEqual(cleared.getSize(), original.getSize());
+  assert.ok(cleared.toBitmap().equals(original.toBitmap()), 'clearing annotations changed the original pixels');
+  console.log('[window-behavior] cleared PNG matches the original pixels');
 
   const {createMusicPlayerWindow}=require(path.join(moduleRoot,'dist/main/main/windows/create-music-player-window.js'));
   createMusicPlayerWindow();const music=state.musicPlayerWindow;
