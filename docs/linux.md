@@ -64,7 +64,9 @@ pnpm run package:linux        # 生成 AppImage 和 tar.gz
 pnpm run verify:linux-artifacts
 ```
 
-两种打包命令都会构建应用和原生宿主。产物位于 `release/`。完整打包后，校验脚本会比对 `latest-linux.yml` 中的版本、文件名、大小和 AppImage 的 SHA-512，并检查解包目录中的两个宿主、`cyrene-fd-bridge.node`、更新脚本和更新源。
+两种打包命令都会构建应用和原生宿主。重编原生依赖时，脚本在已有的 `CXXFLAGS` 后追加 `-std=gnu++20`，避免 tree-sitter 的 C++17 参数覆盖 Electron 的要求。
+
+产物位于 `release/`。完整打包后，校验脚本会比对 `latest-linux.yml` 中的版本、文件名、大小和 AppImage 的 SHA-512，并检查解包目录中的两个宿主、`cyrene-fd-bridge.node`、更新脚本和更新源。
 
 手动运行 [Linux AppImage Preview](../.github/workflows/release-linux.yml) 可生成预览包。工作流将产物保留 7 天，不创建 GitHub Release。
 
@@ -91,7 +93,9 @@ node dist/cli/index.js control screenshot-window
 
 在「外观」中可以录制、手动输入或停用截图快捷键。录制时暂停原绑定，取消或遇到冲突时恢复原配置。退出时，Cyrene 只移除自己注册的绑定。如果同一组合键已改绑给其他程序，新绑定会保留。
 
-`screenshot-window` 优先截取活动窗口。没有活动窗口时，只在当前工作区、光标下的可见窗口中按焦点历史选择。没有可用的 `grim` 时，截图改用桌面 Portal。截图和标注以 PNG 保存，取消标注会清理原图。启动时自动清理超过 7 天的截图，最多保留 100 张。
+`screenshot-window` 优先截取活动窗口。没有活动窗口时，只在当前工作区、光标下的可见窗口中按焦点历史选择。没有可用的 `grim` 时，截图改用桌面 Portal。命令连接超时为 3 秒，连接后最多等待 5 分钟供用户保存或取消标注。
+
+“清空”移除笔迹并恢复原图，可用“撤销”找回笔迹。截图和标注以 PNG 保存，取消标注会清理原图。启动时自动清理超过 7 天的截图，最多保留 100 张。
 
 ### 桌宠菜单与提醒
 
@@ -144,6 +148,8 @@ Hyprland x64 默认使用 Electron 离屏渲染和 Rust `layer-shell` 宿主。E
 图层使用整数缓冲区倍率，1.25 倍缩放会以 2 倍渲染。由于 Electron 离屏窗口缩小后尺寸可能不准确，移回低倍率屏幕时会保留该渲染进程用过的最高倍率。逻辑尺寸和输入坐标保持不变。
 
 普通窗口只在同进程内能唯一匹配已映射窗口时调整布局。浮动窗口先启用浮动，再调整尺寸和位置。重显时重新匹配窗口地址，恢复时保留浮动或平铺模式。最大化与全屏以 Hyprland 的 `fullscreen` 状态区分。
+
+插件从自身目录加载本地页面时，可聚焦的独立窗口默认浮动，避免被聊天窗口遮挡。插件子窗口和离屏渲染窗口不参与定位。
 
 需要持续置顶的普通窗口使用 `floating` 和 `pinned`，会跨工作区显示。提醒浮层回退到普通窗口时，应用在显示前为该窗口注册临时的 `no_initial_focus` 和 `no_focus` 规则，避免打断键盘输入。规则只保存在内存中。
 
