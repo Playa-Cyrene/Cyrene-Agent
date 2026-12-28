@@ -3,10 +3,20 @@
  * SVG 消毒安全层测试：模型输出是不可信输入，注入前必须剥掉全部逃逸向量。
  */
 
-import { describe, expect, it } from "vitest";
+import DOMPurify from "dompurify";
+import { describe, expect, it, vi } from "vitest";
 import { isOverSourceLimit, sanitizeSvg, stripFontImports, SVG_SOURCE_LIMIT } from "./svg-sanitize";
 
 describe("sanitizeSvg", () => {
+  it("消毒器未返回片段时降级为空字符串", () => {
+    const sanitize = vi.spyOn(DOMPurify, "sanitize").mockReturnValueOnce(null);
+    try {
+      expect(sanitizeSvg("<svg/>")).toBe("");
+    } finally {
+      sanitize.mockRestore();
+    }
+  });
+
   it("剥掉 <script> 注入", () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect width="10" height="10"/></svg>';
     const out = sanitizeSvg(svg);
