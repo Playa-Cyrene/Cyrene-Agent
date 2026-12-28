@@ -29,8 +29,17 @@ describe("math-safe streaming completion", () => {
     const defs = "[r]: https://example.com\n[r]: https://example.com\n\n";
     const formula = String.raw`\(x\in [0,1)\)`;
     const input = defs + formula + "\n\n![示意](https://example.com/a";
-    expect(streamdown.parseMarkdownIntoBlocks(input).join("")).not.toBe(input);
-    expect(complete(input)).toBe(defs + formula + "\n\n![示意](streamdown:incomplete-image)");
+    // Some parser versions preserve both definitions. Exercise both paths deterministically.
+    const expected = defs + formula + "\n\n![示意](streamdown:incomplete-image)";
+    expect(complete(input)).toBe(expected);
+    const split = vi.mocked(streamdown.parseMarkdownIntoBlocks);
+    split.mockClear().mockReturnValueOnce([input.slice(input.indexOf("\n") + 1)]);
+    try {
+      expect(complete(input)).toBe(expected);
+      expect(split).toHaveBeenCalled();
+    } finally {
+      split.mockReset();
+    }
   });
 
   it("falls back safely for any block result that cannot reconstruct its source", () => {
