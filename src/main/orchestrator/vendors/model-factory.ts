@@ -3,6 +3,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { jsonSchema, tool, type ModelMessage, type ToolSet } from "ai";
 import { AgentRuntimeError } from "../agent-runtime-error";
+import { adaptAnthropicModel } from "./anthropic-model";
 import { modelMessageOrigin, projectModelHistory, type HistoryProjectionDiagnostic } from "./model-history";
 import { dumpRequest } from "./prompt-dump";
 import { resolveToolResultImage } from "../tool-result-images";
@@ -83,9 +84,9 @@ export function prepareModelCall(input: {
   const model = adapter.transport === "responses"
     ? openai!.responses(request.model)
     : adapter.transport === "anthropic"
-      ? createAnthropic({ baseURL, fetch: compatibilityFetch,
+      ? adaptAnthropicModel(createAnthropic({ baseURL, fetch: compatibilityFetch,
         ...((adapter.capability.anthropicAuthStyle ?? adapter.capability.authStyle) === "bearer"
-          ? { authToken: config.apiKey } : { apiKey: config.apiKey }) })(request.model)
+          ? { authToken: config.apiKey } : { apiKey: config.apiKey }) })(request.model))
       : new URL(policyHttp.url).hostname === "api.openai.com"
         ? createOpenAI({ baseURL, apiKey: config.apiKey, fetch: compatibilityFetch }).chat(request.model)
         : createOpenAICompatible({ name: "cyrene", baseURL, apiKey: config.apiKey, fetch: compatibilityFetch,
