@@ -126,7 +126,11 @@ export function MemorySettingsPanel() {
     try {
       const result = action === "bind" ? await api.bindVault() : action === "sync" ? await api.syncNow() : await api.unbindVault();
       if ("canceled" in result && result.canceled) return;
-      if (!result.ok) throw new Error("Vault operation failed");
+      if (!result.ok) {
+        const detail = "error" in result && typeof result.error === "string" ? result.error : "";
+        setNotice({ type: "error", text: detail || t("settingsPage.memory.vault.actionFailed") });
+        return;
+      }
       await reloadVault();
       setNotice({ type: "success", text: t(`settingsPage.memory.vault.${action}Done`) });
     } catch {

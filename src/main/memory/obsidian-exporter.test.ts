@@ -7,6 +7,7 @@ const electronMock = vi.hoisted(() => ({
   userDataDir: "",
 }))
 
+vi.mock("fs", async (importOriginal) => ({ ...await importOriginal<typeof fs>() }))
 vi.mock("electron", () => ({
   app: {
     getPath: () => electronMock.userDataDir,
@@ -347,6 +348,153 @@ describe("exportMemoryToObsidianVault", () => {
     expect(l2md).toContain(`sourceQuote: 我用 React 18.2 做的前端，部署在 vercel 上`)
   })
 
+  it.each(["画像.md", "近况.md"])("首次导出保留用户已有的 %s，并提示冲突路径", async (name) => {
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    writeFile(outputDir, name, "# 用户自己的笔记")
+
+    const result = await exportMemoryToObsidianVault(outputDir)
+
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining(name) })
+    expect(readFile(outputDir, name)).toBe("# 用户自己的笔记")
+    expect(listFiles(outputDir)).toEqual([name])
+  })
+
+  it("新条目与用户笔记同名时不改写旧文件、不清理过期项，也不认领笔记", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    const old = await memoryStore.addL2Memory({ content: "旧记忆", triggerText: "A", sourceConversationId: "conv", isPinned: false })
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    await memoryStore.deleteL2(old.id)
+    await memoryStore.updateL0({ preferredName: "新名字" })
+    const fresh = await memoryStore.addL2Memory({ content: "新记忆", triggerText: "B", sourceConversationId: "conv", isPinned: false })
+    const note = `记忆/${fresh.id}.md`
+    writeFile(outputDir, note, "原文")
+    const before = snapshot()
+
+    expect(await exportMemoryToObsidianVault(outputDir)).toMatchObject({
+      ok: false, error: expect.stringContaining(note),
+    })
+    expect(snapshot()).toEqual(before)
+    await memoryStore.deleteL2(fresh.id)
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    expect(readFile(outputDir, note)).toBe("原文")
+  })
+
+  function snapshot() {
+    return Object.fromEntries(listFiles(outputDir).map((name) => [name, readFile(outputDir, name)]))
+  }
+
+  it("读取记忆失败不会提前清理旧导出", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    const before = snapshot()
+    vi.spyOn(memoryStore, "getAllL2").mockRejectedValueOnce(new Error("读取失败"))
+
+    expect(await exportMemoryToObsidianVault(outputDir)).toMatchObject({ ok: false, error: "读取失败" })
+    expect(snapshot()).toEqual(before)
+  })
+
+  it("清单损坏时保留原文和清单，避免覆盖未知归属的文件", async () => {
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    writeFile(outputDir, ".cyrene-export-manifest.json", "{")
+    writeFile(outputDir, "近况.md", "existing")
+    const before = snapshot()
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(false)
+    expect(snapshot()).toEqual(before)
+  })
+
+  it("提交清单失败会恢复旧版，撤销本次新增，并可重新导出", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    const old = await memoryStore.addL2Memory({ content: "旧记忆", triggerText: "A", sourceConversationId: "conv", isPinned: false })
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    const before = snapshot()
+    await memoryStore.deleteL2(old.id)
+    await memoryStore.updateL0({ preferredName: "新名字" })
+    await memoryStore.addL2Memory({ content: "新记忆", triggerText: "B", sourceConversationId: "conv", isPinned: false })
+    const rename = fs.renameSync
+    const blocked = vi.spyOn(fs, "renameSync").mockImplementation((src, dest) => {
+      if (dest === path.join(outputDir, ".cyrene-export-manifest.json")) throw new Error("清单被占用")
+      rename(src, dest)
+    })
+    try {
+      expect(await exportMemoryToObsidianVault(outputDir)).toMatchObject({ ok: false, error: "清单被占用" })
+      expect(snapshot()).toEqual(before)
+    } finally {
+      blocked.mockRestore()
+    }
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    expect(readFile(outputDir, "画像.md")).toContain("新名字")
+    expect(fs.readdirSync(outputDir).filter((name) => name.startsWith(".cyrene-export-"))).toEqual([".cyrene-export-manifest.json"])
+  })
+
+  it("提交时出现同名文件不会被覆盖，先前的改动会撤销", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    const before = snapshot()
+    await memoryStore.updateL0({ preferredName: "新版" })
+    await memoryStore.addL2Memory({ content: "条目", triggerText: "B", slug: "新笔记", sourceConversationId: "conv", isPinned: false })
+    const file = path.join(outputDir, "记忆", "新笔记.md")
+    const copy = fs.copyFileSync
+    const spy = vi.spyOn(fs, "copyFileSync").mockImplementation((src, dest, flags) => {
+      if (dest === file) fs.writeFileSync(file, "用户刚创建的内容")
+      copy(src, dest, flags)
+    })
+    try {
+      expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(false)
+      expect(snapshot()).toEqual({ ...before, [path.join("记忆", "新笔记.md")]: "用户刚创建的内容" })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("回滚时保留外部新写入的正文，并保留可识别的旧版备份", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    const old = readFile(outputDir, "画像.md")
+    await memoryStore.updateL0({ preferredName: "新版" })
+    const rename = fs.renameSync
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((src, dest) => {
+      if (dest === path.join(outputDir, ".cyrene-export-manifest.json")) {
+        writeFile(outputDir, "画像.md", "外部编辑")
+        throw new Error("清单被占用")
+      }
+      rename(src, dest)
+    })
+    try {
+      const result = await exportMemoryToObsidianVault(outputDir)
+      expect(result.ok).toBe(false)
+      expect(readFile(outputDir, "画像.md")).toBe("外部编辑")
+      const backup = fs.readdirSync(outputDir).find((name) => name.startsWith(".cyrene-export-") && !name.endsWith(".json"))
+      expect(backup).toBeDefined()
+      expect(result.error).toContain(backup)
+      expect(readFile(outputDir, path.join(backup!, "previous", "画像.md"))).toBe(old)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("只改标题大小写可以重导，同批大小写重名的笔记不互相覆盖", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    const input = { triggerText: "A", sourceConversationId: "conv", isPinned: false }
+    const first = await memoryStore.addL2Memory({ ...input, content: "旧", slug: "React" })
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    await memoryStore.deleteL2(first.id)
+    await memoryStore.addL2Memory({ ...input, content: "新版", slug: "react" })
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    await memoryStore.addL2Memory({ ...input, content: "另一个", slug: "React" })
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    const dir = path.join(outputDir, "记忆")
+    const contents = fs.readdirSync(dir).map((name) => readFile(dir, name))
+    expect(contents).toHaveLength(2)
+    expect(contents).toContainEqual(expect.stringContaining("新版"))
+    expect(contents).toContainEqual(expect.stringContaining("另一个"))
+  })
+
   it("writes manifest and is idempotent on re-export", async () => {
     const { memoryStore } = await import("./memory-store")
     const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
@@ -417,5 +565,34 @@ describe("exportMemoryToObsidianVault", () => {
 
     expect(fs.existsSync(userNote)).toBe(true)
     expect(fs.readFileSync(userNote, "utf8")).toContain("别删我")
+  })
+
+  it("重导旧版大小写重复的清单时，保留仍在使用的笔记", async () => {
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    await memoryStore.addL2Memory({ content: "仍在用", triggerText: "A", slug: "react", sourceConversationId: "conv", isPinned: false })
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    const manifest = ".cyrene-export-manifest.json"
+    const data = JSON.parse(readFile(outputDir, manifest))
+    data.files.unshift("记忆/React.md")
+    writeFile(outputDir, manifest, JSON.stringify(data))
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    expect(readFile(outputDir, "记忆/react.md")).toContain("仍在用")
+    expect(JSON.parse(readFile(outputDir, manifest)).files).not.toContain("记忆/React.md")
+  })
+
+  it("实体名清洗后重名时两个双链仍指向各自的文件", async () => {
+    const entities = ["A/B", "A:B"].map((name, i) => ({
+      id: `ent_${i}`, name, type: "project", aliases: [], mentionCount: 1, firstMentionedAt: 1, lastMentionedAt: 2,
+    }))
+    writeFile(electronMock.userDataDir, "entity-graph.json", JSON.stringify({ entities, relations: [] }))
+    const { memoryStore } = await import("./memory-store")
+    const { exportMemoryToObsidianVault } = await import("./obsidian-exporter")
+    const entry = await memoryStore.addL2Memory({ content: "同时使用 A/B 和 A:B", triggerText: "A", sourceConversationId: "conv", isPinned: false })
+    expect((await exportMemoryToObsidianVault(outputDir)).ok).toBe(true)
+    for (const name of ["A_B", "A_B-2"]) {
+      expect(readFile(outputDir, `记忆/${entry.id}.md`)).toContain(`[[${name}]]`)
+      expect(readFile(outputDir, `实体/${name}.md`)).toContain(`[[${entry.id}]]`)
+    }
   })
 })

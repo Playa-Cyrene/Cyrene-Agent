@@ -207,7 +207,7 @@ export function registerMemoryUserToolIpc(deps: MemoryUserToolIpcDependencies): 
     return exportMemoryToObsidianVault(result.filePaths[0]);
   });
 
-  // 绑定 vault：弹目录选择 → 保存路径 → 立即同步一次 → 启动回流监听
+  // 首次导出成功后再切换配置和回流监听，冲突时保留原绑定。
   ipc.handle(IPC.OBSIDIAN_VAULT_BIND, async () => {
     const result = await dialog.showOpenDialog({
       title: "选择要绑定的 Obsidian Vault 文件夹",
@@ -217,12 +217,11 @@ export function registerMemoryUserToolIpc(deps: MemoryUserToolIpcDependencies): 
       return { ok: false, canceled: true };
     }
     const vaultPath = result.filePaths[0];
-    saveObsidianVaultConfig({ vaultPath });
-    // 绑定后立即同步一次
-    const syncResult = await syncToBoundVault();
-    // 启动 Obsidian → PMRS 回流监听
+    const syncResult = await exportMemoryToObsidianVault(vaultPath);
+    if (!syncResult.ok) return { ok: false, error: syncResult.error };
+    saveObsidianVaultConfig({ vaultPath, lastSyncAt: Date.now() });
     startVaultWatcher(vaultPath);
-    return { ok: syncResult.ok, vaultPath, fileCount: syncResult.fileCount, error: syncResult.error };
+    return { ok: true, vaultPath, fileCount: syncResult.fileCount };
   });
 
   // 解绑：先停监听再清配置

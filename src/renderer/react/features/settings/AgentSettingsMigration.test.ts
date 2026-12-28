@@ -139,19 +139,23 @@ describe("agent settings migration", () => {
       l2: [], reflections: [],
     };
     let vaultPath = "";
+    const bindVault = vi.fn().mockResolvedValueOnce({ ok: false, error: "笔记冲突：近况.md" })
+      .mockImplementation(async () => { vaultPath = "C:/Notes"; return { ok: true, vaultPath, fileCount: 2 }; });
     Object.assign(window, {
       settings: { getGeneral: async () => ({}), getConfig: async () => ({ memoryMode: "vector" }) },
       memoryPanel: {
         getData: async () => payload,
         getVaultConfig: async () => ({ vaultPath, autoSync: false, lastSyncAt: 0 }),
         getSummaryMemory: async () => null,
-        bindVault: async () => { vaultPath = "C:/Notes"; return { ok: true, vaultPath, fileCount: 2 }; },
+        bindVault,
       },
     });
     const host = await renderSettings();
     await act(async () => { buttonByText(host, "记忆")!.click(); });
     expect(host.textContent).not.toContain("导入知识");
     expect(host.querySelector('svg[aria-label="Obsidian"] path')?.getAttribute("d")).toBe(siObsidian.path);
+    await act(async () => { buttonByText(host, "绑定文件夹")!.click(); });
+    expect(host.textContent).toContain("近况.md");
     await act(async () => { buttonByText(host, "绑定文件夹")!.click(); });
     expect(host.textContent).toContain("C:/Notes");
   });
