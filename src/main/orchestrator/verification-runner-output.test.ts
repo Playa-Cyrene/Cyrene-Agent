@@ -26,6 +26,18 @@ describe("verification-runner 输出与超时", () => {
     expect(DEFAULT_TIMEOUT_MS_BY_TYPE.test).toBe(10 * 60_000);
   });
 
+  it("执行验证命令时保留参数边界和非零退出码", async () => {
+    const args = ["带 空格的目录 (1)", "--label", ""];
+    const result = await new VerificationRunner().runStep(makeStep({
+      args: ["-e", "process.stdout.write(JSON.stringify(process.argv.slice(1))); process.exitCode = 3", "--", ...args],
+    }), { permissionLevel: "full" });
+
+    expect(result.exitCode).toBe(3);
+    expect(result.passed).toBe(false);
+    expect(result.errorCode).toBe("VERIFICATION_EXECUTION_FAILED");
+    expect(result.stdout).toBe(JSON.stringify(args));
+  });
+
   it("长输出保留头尾窗口：末尾汇总标记不被流中截断丢掉", async () => {
     // 30000+ 字符输出：旧实现流中 8000 字符处砍尾，TAIL_SUMMARY 永久丢失
     const runner = new VerificationRunner();
