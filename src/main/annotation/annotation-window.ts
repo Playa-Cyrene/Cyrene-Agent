@@ -139,7 +139,9 @@ const ANNOTATION_HTML = `<!doctype html>
   const canvas = document.getElementById("canvas");
   const ctx = canvas.getContext("2d");
   let tool = "pen", drawing = false, start = null, snapshot = null;
-  let history = [];
+  const history = [];
+  const original = new Image();
+  let revision = 0;
   const syncSize = () => {
     const stage = document.getElementById("stage");
     const maxW = stage.clientWidth - 20, maxH = stage.clientHeight - 20;
@@ -147,14 +149,19 @@ const ANNOTATION_HTML = `<!doctype html>
     canvas.style.width = Math.max(1, Math.round(canvas.width * scale)) + "px";
     canvas.style.height = Math.max(1, Math.round(canvas.height * scale)) + "px";
   };
-  ipcRenderer.on("screenshot:annotate-image", (_e, dataUrl) => {
-    const img = new Image();
-    img.onload = () => {
-      canvas.width = img.width; canvas.height = img.height;
-      ctx.drawImage(img, 0, 0); syncSize();
-    };
-    img.src = dataUrl;
-  });
+  function redraw(image) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, 0, 0);
+  }
+  const save = document.getElementById("save");
+  save.disabled = true;
+  original.onload = () => {
+    canvas.width = original.width; canvas.height = original.height;
+    redraw(original);
+    syncSize();
+    save.disabled = false;
+  };
+  ipcRenderer.on("screenshot:annotate-image", (_e, dataUrl) => { original.src = dataUrl; });
   document.querySelectorAll("[data-tool]").forEach((button) => {
     button.addEventListener("click", () => {
       tool = button.dataset.tool;
@@ -164,19 +171,23 @@ const ANNOTATION_HTML = `<!doctype html>
   document.getElementById("undo").onclick = () => {
     const previous = history.pop();
     if (!previous) return;
+    // 旧快照解码完成时，不要覆盖此后的绘制或清空操作。
+    const current = ++revision;
     const img = new Image();
-    img.onload = () => { ctx.clearRect(0,0,canvas.width,canvas.height); ctx.drawImage(img,0,0); };
+    img.onload = () => { if (current === revision) redraw(img); };
     img.src = previous;
   };
   document.getElementById("clear").onclick = () => {
+    if (save.disabled) return;
     pushHistory();
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    redraw(original);
   };
-  document.getElementById("save").onclick = () => {
+  save.onclick = () => {
     ipcRenderer.send("screenshot:annotate-save", canvas.toDataURL("image/png"));
   };
   document.getElementById("cancel").onclick = () => window.close();
   function pushHistory() {
+    revision++;
     history.push(canvas.toDataURL("image/png"));
     if (history.length > 12) history.shift();
   }
@@ -188,6 +199,7 @@ const ANNOTATION_HTML = `<!doctype html>
     };
   }
   canvas.addEventListener("pointerdown", (event) => {
+    if (save.disabled) return;
     pushHistory();
     drawing = true; start = point(event);
     snapshot = ctx.getImageData(0, 0, canvas.width, canvas.height);

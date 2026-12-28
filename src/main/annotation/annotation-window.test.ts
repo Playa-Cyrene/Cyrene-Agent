@@ -44,7 +44,7 @@ async function editor() {
     send(channel: string, data: string) { ipcMain.emit(channel, { sender: window.webContents }, data); } };
   const sandbox = dom.getInternalVMContext();
   Object.assign(sandbox, { require: () => ({ ipcRenderer: renderer }),
-    Image: class { onload?: () => void; width = 800; height = 600; set src(_value: string) { this.onload?.(); } } });
+    Image: class { onload?: () => void; width = 800; height = 600; source = ""; set src(value: string) { this.source = value; this.onload?.(); } } });
   vm.runInContext(dom.window.document.querySelector("script")!.textContent!, sandbox);
   imageListener?.({}, "original-image");
   function drag(tool: string) {
@@ -56,6 +56,19 @@ async function editor() {
   return { result, window, calls, drag, click: (id: string) => (dom!.window.document.getElementById(id) as HTMLElement).click() };
 }
 describe("标注绘制与窗口保存契约", () => {
+  it("清空只移除标注，撤销清空可恢复笔迹，连续清空仍保留原图", async () => {
+    const e = await editor();
+    e.drag("pen");
+    e.click("clear");
+    expect(e.calls.at(-1)).toEqual(["drawImage", expect.objectContaining({ source: "original-image" }), 0, 0]);
+    e.click("undo");
+    expect(e.calls.at(-1)).toEqual(["drawImage", expect.objectContaining({ source: "data:image/png;base64,cG5n" }), 0, 0]);
+    e.click("clear");
+    e.click("clear");
+    expect(e.calls.at(-1)).toEqual(["drawImage", expect.objectContaining({ source: "original-image" }), 0, 0]);
+    e.window.close();
+    expect(await e.result).toBeNull();
+  });
   it("矩形只有边框，撤销恢复原图，保存返回 PNG", async () => {
     const e = await editor(); e.calls.length = 0; e.drag("rect");
     expect(e.calls.filter(([name]) => name === "strokeRect")).toEqual([["strokeRect", 100, 100, 200, 100]]);
