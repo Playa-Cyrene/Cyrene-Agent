@@ -88,7 +88,7 @@ function reconcilePending(id: string): void {
   if (!pending?.userMessage)
     return;
   const user = pending.userMessage;
-  // 模型侧文本：贴纸消息用自然语言描述（用户原话 + 表情包说明），其余沿用原文。
+  // 认领快照中已包含贴纸和网页元素说明，恢复时不重新生成。
   const text = user.modelText ?? user.text;
   const intent = { turnId: user.id, text, visibleContent: user.visibleContent,
     ...(user.attachments?.length ? { attachments: user.attachments } : {}), ...(user.sticker ? { sticker: user.sticker } : {}) };

@@ -1,4 +1,4 @@
-import { closeConversationDatabases } from "../../../../../../main/storage/conversation-database-client";
+import { closeConversationDatabases, getConversationDatabase } from "../../../../../../main/storage/conversation-database-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -185,6 +185,51 @@ afterEach(() => {
 });
 
 describe("AgentRunController", () => {
+  it.each([false, true])("带网页元素的消息认领和派发使用同一份文本（含表情包 %s）", async (withSticker) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cyrene-controller-browser-"));
+    try {
+      const db = getConversationDatabase(root);
+      const { id } = await db.call<ChatSession>("chats.createSession", { mode: "chat" });
+      const store = createFakeStore();
+      store.get = (sessionId) => db.call("chats.getSession", sessionId);
+      store.pendingClaim = (sessionId) => db.call("chats.claimPendingMessage", sessionId);
+      store.pendingEnqueue = (sessionId, item) => db.call("chats.enqueuePendingMessage", sessionId, item);
+      const api = createFakeApi({ success: false, status: "cancelled", runId: "test" });
+      const flow = createPendingQueueFlow(() => ({
+        getStore: () => store, isSessionBusy: () => false, hasRenderedMessage: () => false,
+        replaceProjection: vi.fn(), appendMessages: vi.fn(), prepareImageAttachments: vi.fn(),
+        refreshSessions: vi.fn(), reportError: vi.fn(),
+        startRun: async (input) => {
+          await launch(input, { store, api, host: createRecordingHost().host, registries: createRegistries() }).promise;
+        },
+      }));
+      const content = "解释这个按钮";
+      const attachments: AgentRunInput["attachments"] = [{ kind: "web-element", name: "按钮", status: "pending", element: {
+        tabId: "tab", ref: "a", pageUrl: "https://example.com/", pageTitle: "示例", name: "按钮",
+        snapshotLine: "- button", tag: "button", classes: [], attributes: {}, bounds: [0, 0, 80, 30], computedStyle: {},
+      } }];
+      expect(await flow.enqueue(id, "chat", { id: "empty", rawContent: "", visibleContent: "", attachments })).toBe(false);
+      expect(await flow.enqueue(id, "chat", {
+        id: "user", rawContent: content, visibleContent: content, attachments,
+        ...(withSticker ? { userSticker: "wave" } : {}),
+      })).toBe(true);
+      await flow.consume("chat", id);
+      expect(api.run).toHaveBeenCalledTimes(1);
+      const request = vi.mocked(api.run).mock.calls[0][0];
+      expect(await db.call("runs.admit", id, "user", request, "new")).toMatchObject({ duplicate: false });
+      expect(await db.call("runs.admit", id, "user", request, "retry")).toMatchObject({ duplicate: true });
+      expect(await db.call("runs.all")).toHaveLength(1);
+      const user = (await new ConversationTranscriptStore(root).read(id)).entries.find((entry) => entry.kind === "user");
+      expect(user?.payload.text.match(/【用户选中的网页元素】/g)).toHaveLength(1);
+      if (withSticker) expect(user?.payload.text).toContain("用户发送表情包");
+      expect(request.currentUser).toMatchObject({ text: user?.payload.text, visibleContent: content });
+      expect((await store.get(id))?.messages[0].content).toBe(content);
+    } finally {
+      await closeConversationDatabases();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(["keep_user", "replace_user"] as const)("restores the authoritative session after a stale %s without checkpointing the rejected run", async (disposition) => {
     const api = createFakeApi({ success: false, runId: "rejected", error: "TRANSCRIPT_REWIND_STALE" });
     if (disposition === "keep_user") vi.mocked(api.run).mockRejectedValueOnce(new Error("Error invoking remote method 'agui:run': Error: TRANSCRIPT_REWIND_STALE"));
