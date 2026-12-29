@@ -23,6 +23,7 @@ export interface ChatPageNavigationProps {
   mode: ConversationMode;
   sessions: ChatSessionMeta[];
   sidebarSessions: ChatSessionMeta[];
+  searchSessions: ChatSessionMeta[];
   sidebarOrganization: SidebarOrganizationSnapshot | null;
   activeSessionId?: string;
   unreadSessionIds: ReadonlySet<string>;
@@ -49,6 +50,7 @@ export const ChatPageNavigation = React.memo(function ChatPageNavigation({
   mode,
   sessions,
   sidebarSessions,
+  searchSessions,
   sidebarOrganization,
   activeSessionId,
   unreadSessionIds,
@@ -86,7 +88,8 @@ export const ChatPageNavigation = React.memo(function ChatPageNavigation({
   function selectSearchSession(session: ChatSessionMeta) {
     setSearchOpen(false);
     const normalizeRoot = (root: string) => root.replace(/[\\/]+$/, "").toLocaleLowerCase();
-    const hiddenProject = session.workspaceRoot && sidebarOrganization?.projects.find((project) =>
+    const isProject = session.mode === "work" || session.mode === "code";
+    const hiddenProject = isProject && session.workspaceRoot && sidebarOrganization?.projects.find((project) =>
       project.hidden && normalizeRoot(project.workspaceRoot) === normalizeRoot(session.workspaceRoot!),
     );
     if (hiddenProject && sidebarOrganization) {
@@ -147,7 +150,7 @@ export const ChatPageNavigation = React.memo(function ChatPageNavigation({
       </div>
       <SidebarSearchDialog
         open={searchOpen}
-        sessions={sidebarSessions}
+        sessions={searchSessions}
         activeSessionId={activeSessionId}
         onClose={() => setSearchOpen(false)}
         onSelect={selectSearchSession}

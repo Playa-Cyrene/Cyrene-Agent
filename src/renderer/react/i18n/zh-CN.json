@@ -849,7 +849,7 @@
     "emptyProjectSessions": "暂无会话",
     "organizationSaveFailed": "侧栏排序保存失败，已恢复最新数据",
     "searchAction": "搜索",
-    "searchSessions": "搜索任务或项目",
+    "searchSessions": "搜索会话、任务或项目",
     "recentSessions": "最近任务",
     "searchResults": "搜索结果",
     "noSearchResults": "没有匹配的会话",

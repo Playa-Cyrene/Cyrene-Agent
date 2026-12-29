@@ -15,8 +15,12 @@ vi.mock("../../../components/feedback/FeedbackProvider", () => ({
   useFeedback: () => ({ alert, confirm, notice }),
 }));
 vi.mock("../components/ChatPageNavigation", () => ({
-  ChatPageNavigation: ({ onNewTask, onSelectSession, onModeChange }: ChatPageNavigationProps) => (
+  ChatPageNavigation: ({ onNewTask, onSelectSession, onModeChange, sidebarSessions, searchSessions }: ChatPageNavigationProps) => (
     <>
+      <output data-testid="project-list">{sidebarSessions.map(item => item.id).join(",")}</output>
+      {searchSessions.map(item => (
+        <button key={item.id} onClick={() => onSelectSession(item.id, item.mode)}>Search {item.title}</button>
+      ))}
       <button onClick={onNewTask}>New task</button>
       <button onClick={() => onModeChange("code")}>Code</button>
       <button onClick={() => onModeChange("work")}>Work mode</button>
@@ -188,6 +192,56 @@ function projectSession(id: string, mode: ConversationMode = "work"): ChatSessio
 function workspaceName() {
   return container.querySelector('[data-testid="workspace"]')?.textContent;
 }
+
+it.each(["chat", "learn"] as const)("跨模式搜索能打开指定的 %s 会话，且不会混入项目列表", async (targetMode) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  const latest = { ...projectSession("latest", targetMode), title: "最近会话" };
+  const target = { ...projectSession("target", targetMode), title: "搜索目标" };
+  const store = await render(projectSession("work"), [projectSession("code", "code"), latest, target]);
+  expect(container.querySelector('[data-testid="project-list"]')?.textContent).toBe("work,code");
+  const load = Promise.withResolvers<ChatSession>();
+  const get = store.get.getMockImplementation()!;
+  store.get.mockImplementation(id => id === target.id ? load.promise : get(id));
+  await click("Search 搜索目标");
+  await act(async () => load.resolve(target));
+  await click("Send A");
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith(target.id, expect.objectContaining({ rawContent: "A" }));
+  expect(store.setActiveSession).toHaveBeenLastCalledWith(target.id, targetMode);
+});
+
+it.each(["Chat mode", "Select B"])("跨模式搜索后选择 %s，重载时不会重新打开搜索目标", async (action) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  window.history.replaceState(null, "", "/react/?view=chat#messages");
+  const work = projectSession("work");
+  const target = { ...projectSession("A", "code"), title: "代码会话 A" };
+  const sessions = [session, projectSession("B", "code"), target];
+  await render(work, sessions);
+  await click("Search 代码会话 A");
+  const selected = () => container.querySelector('[data-testid="conversation"]')?.textContent;
+  expect(selected()).toBe("A");
+  expect(location.search + location.hash).toBe("?view=chat#messages");
+  await click(action);
+  const expected = action === "Chat mode" ? session.id : "B";
+  expect(selected()).toBe(expected);
+
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await render(work, sessions);
+  expect(selected()).toBe(expected);
+  expect(location.search + location.hash).toBe("?view=chat#messages");
+});
+
+it.each(["Work mode", "Select B", "Search 其他聊天", "New task"])("从指定会话链接进入后，手动选择 %s 只清除会话参数", async (action) => {
+  window.history.replaceState({ from: "test" }, "", "/react/?view=chat&sessionId=A#messages");
+  await render(projectSession("A", "code"), [
+    projectSession("B", "code"), projectSession("work"), { ...session, title: "其他聊天" },
+  ]);
+  expect(container.querySelector('[data-testid="conversation"]')?.textContent).toBe("A");
+  expect(new URL(location.href).searchParams.get("sessionId")).toBe("A");
+  await click(action);
+  expect(location.pathname + location.search + location.hash).toBe("/react/?view=chat#messages");
+  expect(window.history.state).toEqual({ from: "test" });
+});
 
 for (const mode of ["work", "code", "learn"] as const) {
   it.each([false, true])(`${mode} 切到已有会话后发送保留该会话的工作区（先点新建=%s）`, async (newTask) => {
