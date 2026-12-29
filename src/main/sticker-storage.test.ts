@@ -25,7 +25,35 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+it("新增表情不能覆盖清单外同名的图片", async () => {
+  const existing = path.join(state.userData, "stickers", "extra.png");
+  fs.writeFileSync(existing, "原图");
+  await expect(addUserSticker(path.join(root, "source.png"), "extra", "新图", [])).rejects.toThrow("已存在");
+  expect(fs.readFileSync(existing, "utf8")).toBe("原图");
+  expect(loadUserStickerManifest().extra).toBeUndefined();
+});
+
+it("文件系统忽略大小写时，新增 Cat 不能覆盖 cat 的图片", async ({ skip }) => {
+  if (!fs.existsSync(path.join(state.userData, "stickers", "Cat.png"))) skip();
+  const source = path.join(root, "source.png");
+  fs.writeFileSync(source, "另一张图片");
+  await expect(addUserSticker(source, "Cat", "新图", [])).rejects.toThrow("已存在");
+  expect(fs.readFileSync(imagePath(), "utf8")).toBe("test image");
+  expect(Object.keys(loadUserStickerManifest())).toEqual(["cat", "other"]);
+});
+
 describe("删除用户表情包", () => {
+  it("旧清单中两个 ID 共用同一张图片时，只删除指定的引用", async () => {
+    const data = JSON.parse(fs.readFileSync(manifestPath(), "utf8"));
+    data.stickers.Cat = { ...data.stickers.cat, id: "Cat" };
+    fs.writeFileSync(manifestPath(), JSON.stringify(data));
+    await deleteUserSticker("Cat");
+    expect(loadUserStickerManifest().Cat).toBeUndefined();
+    expect(fs.readFileSync(imagePath(), "utf8")).toBe("test image");
+    await deleteUserSticker("cat");
+    expect(fs.existsSync(imagePath())).toBe(false);
+  });
+
   it("删除图片及清单项，重新加载模块仍保持删除，保留其他记录", async () => {
     await deleteUserSticker("cat");
     expect(fs.existsSync(imagePath())).toBe(false);

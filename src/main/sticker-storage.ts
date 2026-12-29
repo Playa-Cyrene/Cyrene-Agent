@@ -88,7 +88,15 @@ export async function addUserSticker(
   fs.mkdirSync(stickersDir, { recursive: true });
   const destFile = `${id}${ext}`;
   const destPath = path.join(stickersDir, destFile);
-  fs.copyFileSync(sourceFilePath, destPath);
+  // Windows 等平台可能把不同大小写的 ID 映射到同一张图片，以实际文件系统为准。
+  try {
+    fs.copyFileSync(sourceFilePath, destPath, fs.constants.COPYFILE_EXCL);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(`表情包 ID "${id}" 已存在`);
+    }
+    throw error;
+  }
 
   // 写入 manifest
   const manifest = loadUserStickerManifest();
@@ -118,6 +126,15 @@ export async function deleteUserSticker(id: string): Promise<void> {
     ? resolveLocalStickerPath(getStickersDir(), meta.file)
     : null;
   if (!filePath) throw new Error("表情包文件路径无效");
+  // 旧清单可能已有两个 ID 指向同一文件，最后一项移除时才能删除图片。
+  delete manifest[id];
+  if (Object.values(manifest).some(item => {
+    const other = resolveLocalStickerPath(getStickersDir(), item.file);
+    return other && path.relative(filePath, other) === "";
+  })) {
+    saveUserStickerManifest(manifest);
+    return;
+  }
   let originalImage: Buffer | undefined;
   try {
     // 不沿链接读写其他位置的文件，回滚也不能覆盖链接指向的目标。
@@ -131,8 +148,6 @@ export async function deleteUserSticker(id: string): Promise<void> {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
 
-  // 从 manifest 移除
-  delete manifest[id];
   try {
     saveUserStickerManifest(manifest);
   } catch (err) {
