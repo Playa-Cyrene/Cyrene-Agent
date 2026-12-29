@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, Modal, Space } from "antd";
 import { ChevronDown, ChevronUp, Clipboard, Paperclip, Pencil, Send, Trash2, X } from "lucide-react";
 import type { MailDraftCardData, MailDraftStatus } from "../../../../../shared/mail-draft-card";
@@ -17,19 +17,32 @@ export function MailDraftCard(props: {
   const { t } = useTranslation();
   const [card, setCard] = useState(props.card);
   const [expanded, setExpanded] = useState(false);
-  const [editing, setEditing] = useState(false);
+  // 非编辑状态也可以增删附件，取消时应回到用户点击编辑那一刻。
+  const [beforeEdit, setBeforeEdit] = useState<MailDraftCardData | null>(null);
+  const editing = beforeEdit !== null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [toInput, setToInput] = useState(props.card.to.join(", "));
   const [ccInput, setCcInput] = useState(props.card.cc.join(", "));
   const [bccInput, setBccInput] = useState(props.card.bcc.join(", "));
 
+  function resetDraft(draft: MailDraftCardData) {
+    setCard(draft);
+    setToInput(draft.to.join(", "));
+    setCcInput(draft.cc.join(", "));
+    setBccInput(draft.bcc.join(", "));
+    setBeforeEdit(null);
+  }
+
+  const source = useRef({ card: props.card, messageId: props.messageId, conversationId: props.conversationId });
   useEffect(() => {
-    setCard(props.card);
-    setToInput(props.card.to.join(", "));
-    setCcInput(props.card.cc.join(", "));
-    setBccInput(props.card.bcc.join(", "));
-  }, [props.card]);
+    // 会话刷新可能只重建对象。外部内容没有变化时，保留尚未保存的附件和输入。
+    const previous = source.current;
+    if (previous.messageId === props.messageId && previous.conversationId === props.conversationId
+      && JSON.stringify(previous.card) === JSON.stringify(props.card)) return;
+    source.current = { card: props.card, messageId: props.messageId, conversationId: props.conversationId };
+    resetDraft(props.card);
+  }, [props.card, props.messageId, props.conversationId]);
 
   function publish(next: MailDraftCardData) {
     setCard(next);
@@ -49,11 +62,7 @@ export function MailDraftCard(props: {
   }
 
   function cancelEdits() {
-    setCard(props.card);
-    setToInput(props.card.to.join(", "));
-    setCcInput(props.card.cc.join(", "));
-    setBccInput(props.card.bcc.join(", "));
-    setEditing(false);
+    if (beforeEdit) resetDraft(beforeEdit);
   }
 
   async function save() {
@@ -63,7 +72,7 @@ export function MailDraftCard(props: {
       const result = await window.mailDrafts.update(currentDraft());
       if (!result.ok || !result.card) throw new Error(result.error ?? "MAIL_DRAFT_SAVE_FAILED");
       publish(result.card);
-      setEditing(false);
+      setBeforeEdit(null);
     } catch { setError(t("mailDraft.saveFailed")); }
     finally { setBusy(false); }
   }
@@ -171,7 +180,7 @@ export function MailDraftCard(props: {
         {editing ? <>
           <Button size="small" disabled={busy} onClick={cancelEdits}>{t("mailDraft.cancel")}</Button>
           <Button size="small" disabled={busy} onClick={() => void save()}>{t("mailDraft.save")}</Button>
-        </> : <Button size="small" icon={<Pencil size={14} />} disabled={busy} onClick={() => setEditing(true)}>{t("mailDraft.edit")}</Button>}
+        </> : <Button size="small" icon={<Pencil size={14} />} disabled={busy} onClick={() => setBeforeEdit(card)}>{t("mailDraft.edit")}</Button>}
         <Button type="primary" size="small" icon={<Send size={14} />} loading={busy} onClick={() => void send()}>{t("mailDraft.send")}</Button>
       </>}
       {card.status === "reconnect_required" && <>
