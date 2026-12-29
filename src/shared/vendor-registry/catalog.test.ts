@@ -3,6 +3,7 @@ import { getBuiltinModels } from "./catalog";
 import { renderAdaptedModelsMarkdown } from "./catalog-doc";
 import { GEMINI_REGISTRY } from "./entries/gemini";
 import { MINIMAX_REGISTRY } from "./entries/minimax";
+import { OPENCODE_GO_REGISTRY } from "./entries/opencode-go";
 
 describe("内置静态型号目录", () => {
   it("保持推荐顺序，并保留运行默认与候选首项的区别", () => {
@@ -64,5 +65,52 @@ describe("内置静态型号目录", () => {
     models.pop();
     expect(getBuiltinModels("qwen", "chat")).toEqual(original);
     expect(getBuiltinModels("qwen", "chat")).not.toBe(models);
+  });
+
+  it("OpenCode Go 只向外部 Harness 推荐可用的完整聊天模型目录", () => {
+    expect(getBuiltinModels("opencode-go", "chat")).toEqual([
+      "deepseek-v4.1-flash",
+      "deepseek-v4-pro",
+      "glm-5.3",
+      "grok-4.7",
+      "glm-5.3-flash",
+      "gpt-5.6-luna",
+      "gpt-6-luna",
+      "claude-haiku-5-5",
+      "kimi-k3",
+      "mimo-v2.6-flash",
+      "mimo-v2.6-pro",
+      "minimax-m3",
+      "minimax-m3.1-flash",
+      "qwen3.8-max",
+      "qwen3.8-flash",
+      "qwen3.7-plus",
+      "kimi-k3.1-pro",
+      "gemini-4-argon",
+      "hy4",
+      "qwen4-max",
+      "longcat-2.5",
+      "step-5",
+      "hy4-flash",
+      "glm-5.4",
+      "minimax-m4",
+      "muse-ember-1.1",
+      "deepseek-v4.1-flash-fast",
+      "glm-5.3-fast",
+      "kimi-k3.1-pro-fast",
+      "kimi-k3.2-flash",
+      "subq-savant-1.4",
+      "subq-savant-1.5",
+    ]);
+    for (const model of ["iceman-contributor-free", "beam-contributor", "hy3", "hy4-preview",
+      "muse-spark-1.2-contributor", "muse-spark-1.3-contributor"]) {
+      expect(OPENCODE_GO_REGISTRY.models.find((item) => item.model === model)?.recommendedFor).toEqual([]);
+    }
+    expect(OPENCODE_GO_REGISTRY.capability.defaultModel).toBe("deepseek-v4.1-flash");
+    const vision = getBuiltinModels("opencode-go", "vision");
+    expect(vision).toEqual(expect.arrayContaining(["deepseek-v4.1-flash", "glm-5.4", "minimax-m4",
+      "muse-ember-1.1", "deepseek-v4.1-flash-fast", "kimi-k3.1-pro-fast", "kimi-k3.2-flash",
+      "subq-savant-1.4", "subq-savant-1.5"]));
+    expect(vision).not.toContain("glm-5.3-fast");
   });
 });

@@ -6,6 +6,7 @@ import {
   TestConnectionResult, ToolCall, ToolExecutionResult, VendorConfig,
 } from "./types";
 import { authHeaderFor } from "./auth";
+import { providerMetadataHeaders } from "./request-metadata";
 import { applyManualReasoningBody, normalizeManualReasoningConfig, resolveConfiguredReasoningCapability } from "../../../shared/manual-reasoning";
 import { applyReasoningPreference, toChatCompletionsReasoning } from "./reasoning";
 import { getTimeoutSettings } from "../../timeout-manager";
@@ -152,6 +153,7 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
       headers: {
         "Content-Type": "application/json",
         ...authHeaderFor(this.capability, cfg.apiKey, "openai"),
+        ...providerMetadataHeaders(this.capability, req.sessionId, cfg.baseUrl, { sessionKind: req.sessionKind }),
       },
       body: JSON.stringify(wireBody),
     };
@@ -298,6 +300,7 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
     try {
       const req: ChatRequest = {
         model: cfg.model,
+        sessionKind: "connection-test",
         messages: [{ role: "user", content: "ping，请只回复两个字符：ok" }],
         // 不传 temperature：某些模型（如 Kimi k2.6）只允许特定值，传 0 会报错
         stream: false,

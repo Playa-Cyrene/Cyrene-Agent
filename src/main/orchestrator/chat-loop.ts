@@ -166,6 +166,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<AgentLoopRe
 
   const buildRequest = (reqMessages: ChatMessage[], stream: boolean): ChatRequest => ({
     model: options.settings.model,
+    ...(options.conversationId ? { sessionId: options.conversationId } : {}),
     ...composePromptLayers({
       stablePrefix: options.soulSystemBaseContent,
       runtimeContext: options.runtimeContext,

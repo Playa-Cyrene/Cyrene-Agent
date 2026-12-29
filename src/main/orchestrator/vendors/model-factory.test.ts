@@ -57,6 +57,40 @@ describe("AI SDK 厂商策略兼容", () => {
     expect(sent?.headers.has("x-api-key")).toBe(false);
   });
 
+  it("自定义 OpenCode Go 地址经 AI SDK 发出的最终请求包含路由元数据", async () => {
+    const config: VendorConfig = {
+      provider: CUSTOM_ENDPOINT_PROVIDERS.cloud,
+      explicitTransport: "openai",
+      model: "kimi-k3",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      apiKey: "oc_sk_test",
+    };
+    let sent: Request | undefined;
+    let sentBody: Record<string, unknown> | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      sent = new Request(url, init);
+      sentBody = await sent.clone().json() as Record<string, unknown>;
+      return jsonResponse(responseBody("openai"));
+    }));
+
+    await generateChatWithAiSdk({
+      adapter: getAdapterForConfig(config),
+      config,
+      request: {
+        model: config.model,
+        sessionId: "conversation-a",
+        messages: [{ role: "user", content: "ping" }],
+      },
+      timeoutMs: 2000,
+    });
+
+    expect(sent?.url).toBe("https://opencode.ai/inference/go/openai/v1/chat/completions");
+    expect(sent?.headers.get("user-agent")).toBe("Cyrene-Agent");
+    expect(sent?.headers.get("x-opencode-session")).toMatch(/^ses_[a-f0-9]{32}$/);
+    expect(sentBody?.reasoning_effort).toBe("max");
+    expect(sentBody).not.toHaveProperty("thinking");
+  });
+
   it.each(["openai", "responses", "anthropic"] as const)("%s 图片保持原生 URL，不额外下载", async transport => {
     const config: VendorConfig = { provider: "自定义", model: "test", explicitTransport: transport, baseUrl: "https://proxy.test/v1", apiKey: "key" };
     const network = vi.fn(async (_url, init) => {

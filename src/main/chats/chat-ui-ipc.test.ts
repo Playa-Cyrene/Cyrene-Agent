@@ -19,6 +19,15 @@ const mocks = vi.hoisted(() => ({
       apiKey: "profile-key",
       explicitTransport: "openai" as const,
       reasoning: { mode: "on" as const, effort: "high" as const },
+    }, {
+      id: "opencode-custom-profile",
+      provider: "自定义供应商",
+      model: "kimi-k3",
+      models: ["kimi-k3", "deepseek-v4.1-flash"],
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      apiKey: "profile-key",
+      explicitTransport: "openai" as const,
+      reasoning: { mode: "on" as const, effort: "high" as const },
     }],
     thinkingOverride: -1 as const,
     defaultModelProfileId: undefined as string | undefined,
@@ -171,6 +180,20 @@ describe("chat reasoning IPC", () => {
       modelProfileId: "openai-profile",
     });
     mocks.settings.model = "MiniMax-M3";
+  });
+
+  it("resolves OpenCode Go capability from the endpoint for legacy custom profiles", async () => {
+    mocks.sessions.set("session-opencode", { id: "session-opencode", modelProfileId: "opencode-custom-profile" });
+    await register();
+    const handler = mocks.handlers.get(IPC.CHAT_GET_REASONING_STATE);
+    if (!handler) throw new Error("reasoning state handler was not registered");
+
+    expect(await handler({}, { sessionId: "session-opencode" })).toMatchObject({
+      providerKey: "自定义供应商",
+      providerId: "opencode-go",
+      model: "kimi-k3",
+      modelProfileId: "opencode-custom-profile",
+    });
   });
 
   it("prefers the renderer pending modelProfileId on the welcome screen", async () => {

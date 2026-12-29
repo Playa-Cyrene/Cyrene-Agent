@@ -24,10 +24,11 @@ import { MIMO_REGISTRY } from "./entries/mimo";
 import { DOUBAO_REGISTRY } from "./entries/doubao";
 import { GROK_REGISTRY } from "./entries/grok";
 import { GEMINI_REGISTRY } from "./entries/gemini";
+import { OPENCODE_GO_REGISTRY } from "./entries/opencode-go";
 
 // 厂商注册表：按旧 capabilities.ts 能力表顺序排列（minimax 开头），新厂商追加尾部。
 // satisfies 只做结构检查、不改窄推断类型——typeof VENDOR_REGISTRY[number]
-// 保持 11 个 entry 字面量类型的联合，BuiltinProviderId 才能推导出真正的 id 联合。
+// 保持 entry 字面量类型的联合，BuiltinProviderId 才能推导出真正的 id 联合。
 export const VENDOR_REGISTRY = [
   MINIMAX_REGISTRY,
   DEEPSEEK_REGISTRY,
@@ -40,6 +41,7 @@ export const VENDOR_REGISTRY = [
   MIMO_REGISTRY,
   GROK_REGISTRY,
   GEMINI_REGISTRY,
+  OPENCODE_GO_REGISTRY,
 ] satisfies readonly VendorRegistryEntry[];
 
 // 内置厂商 id 联合类型：从注册表推导，不手写枚举——新增厂商自动进入，
@@ -50,7 +52,7 @@ export type BuiltinProviderId =
 
 // 推理规则聚合顺序：与旧 shared/reasoning.ts 全局规则表逐字节一致（快照测试钉死）。
 // 显式标注为 readonly VendorRegistryEntry[]：defineVendor 的 const 泛型会保留每个
-// entry 的字面量类型，数组字面量会推断成 9 元异构 tuple，flatMap 无法在异构 tuple
+// entry 的字面量类型，数组字面量会推断成异构 tuple，flatMap 无法在异构 tuple
 // 上做泛型推断；本表只保规则顺序，字面量保真由 VENDOR_REGISTRY 的 satisfies 承担。
 export const REASONING_VENDOR_ORDER: readonly VendorRegistryEntry[] = [
   CHATGPT_REGISTRY,
@@ -64,6 +66,7 @@ export const REASONING_VENDOR_ORDER: readonly VendorRegistryEntry[] = [
   DOUBAO_REGISTRY,
   GROK_REGISTRY,
   GEMINI_REGISTRY,
+  OPENCODE_GO_REGISTRY,
 ];
 
 export const MODEL_REASONING_RULES: readonly ModelReasoningRule[] =

@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { IPC } from "../../shared/ipc-channels";
 import { createIpcScope, type IpcScope } from "../application/ipc-scope";
-import { getCapabilityOrOpenAI } from "../orchestrator/vendors";
+import { getCapabilityForEndpoint } from "../orchestrator/vendors";
 import { normalizeReasoningPreference, resolveReasoningModel } from "../../shared/reasoning";
 import {
   listSavedModelProfiles,
@@ -78,12 +78,12 @@ export function registerChatUiIpc(deps: ChatUiIpcDependencies): void {
     const sessionRecord = sessionId ? (await getSessionRecord(sessionId)) : null;
     if (sessionRecord) {
       const settings = resolveSessionModelSettings(baseSettings, sessionRecord);
-      const cap = getCapabilityOrOpenAI(settings.provider);
       const transport = resolveTransport({
         baseUrl: settings.baseUrl,
         explicitTransport: settings.explicitTransport,
         provider: settings.provider,
       });
+      const cap = getCapabilityForEndpoint(settings.provider, settings.baseUrl, transport);
       const reasoningModel = resolveReasoningModel(settings.model, settings.baseUrl, transport);
       return {
         providerKey: settings.provider,
@@ -103,12 +103,12 @@ export function registerChatUiIpc(deps: ChatUiIpcDependencies): void {
     const requestedId = typeof payload?.modelProfileId === "string" && payload.modelProfileId ? payload.modelProfileId : undefined;
     const profile = profiles.find((item) => item.id === requestedId) ?? getDefaultModelProfile(baseSettings);
     const settings = profile ? resolveModelSettingsProfile(baseSettings, profile.id) : baseSettings;
-    const cap = getCapabilityOrOpenAI(settings.provider);
     const transport = resolveTransport({
       baseUrl: settings.baseUrl,
       explicitTransport: settings.explicitTransport,
       provider: settings.provider,
     });
+    const cap = getCapabilityForEndpoint(settings.provider, settings.baseUrl, transport);
     const reasoningModel = resolveReasoningModel(settings.model, settings.baseUrl, transport);
     return {
       providerKey: settings.provider,
