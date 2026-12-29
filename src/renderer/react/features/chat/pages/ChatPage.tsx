@@ -563,6 +563,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const queueFlow = queueFlowRef.current;
   const sessions = sessionsByMode[mode] ?? EMPTY_SESSIONS;
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
+  // 切换到空白模式时，activeSession 可能仍是上个模式的会话。欢迎页只使用本模式待绑定的路径。
+  const currentBinding = activeSession?.id === activeSessionId ? activeSession?.workspaceBinding : undefined;
+  const composerWorkspaceRoot = activeSessionId ? currentBinding?.workspaceRoot : pendingWorkspaceByMode[mode]?.path;
   const activeSessionTitle = sessions.find((session) => session.id === activeSessionId)?.title
     ?? (activeSession && activeSession.id === activeSessionId ? activeSession.title : "");
   // 对话级模型切换的竞态防护两件套（barrier + operation token，阶段③）：
@@ -583,7 +586,13 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         },
       },
       onSessionUpdated: (session) => {
-        setActiveSession(session);
+        // 等待模型写入时可能已切到别的会话，或刚给当前会话绑定目录。只合并本次写入负责的字段。
+        setActiveSession((current) => current?.id === session.id ? {
+          ...current,
+          modelProfileId: session.modelProfileId,
+          model: session.model,
+          contextWindowTokens: session.contextWindowTokens,
+        } : current);
         // 换档案/换模型后返回值带主进程实时解析的容量：本地直接换掉分母，
         // 否则发起方窗口不回读会话，环形图会停在旧模型的窗口上。
         setSessionContextUsageBySession((current) => {
@@ -2281,8 +2290,8 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
             mode={mode}
             docked={hasMessages}
             conversationId={activeSessionId ?? undefined}
-            workspaceName={workspaceNames[mode]}
-            workspaceRoot={activeSession?.workspaceBinding?.workspaceRoot}
+            workspaceName={workspaceNames[mode] || composerWorkspaceRoot}
+            workspaceRoot={composerWorkspaceRoot}
             attachments={attachments}
             attachmentBusy={attachmentBusy}
             modelBusy={isCurrentScopeRunning}

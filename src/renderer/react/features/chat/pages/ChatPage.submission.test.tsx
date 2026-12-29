@@ -20,6 +20,7 @@ vi.mock("../components/ChatPageNavigation", () => ({
       <button onClick={onNewTask}>New task</button>
       <button onClick={() => onModeChange("code")}>Code</button>
       <button onClick={() => onModeChange("work")}>Work mode</button>
+      <button onClick={() => onModeChange("learn")}>Learn mode</button>
       <button onClick={() => onModeChange("chat")}>Chat mode</button>
       <button onClick={() => onSelectSession("B")}>Select B</button>
     </>
@@ -567,6 +568,40 @@ it("模型写入期间重新选回档案时，迟到的模型回执不覆盖该�
   expect(container.querySelector('[data-testid="model"]')?.textContent).toBe("new-profile/default");
 });
 
+it.each(["Switch model", "Switch profile"])("切到 B 后，A 的 %s 回执不能覆盖 B 的工作区或模型", async (action) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "learn");
+  const first = projectSession("A", "learn");
+  const second = { ...projectSession("B", "learn"), modelProfileId: "B-profile", model: "B-model" };
+  const store = await render(first, [second]);
+  const reply = Promise.withResolvers<ChatSession>();
+  store.setModelProfile.mockReturnValue(reply.promise);
+  store.setSessionModel.mockImplementation(async () => ({ ok: true, session: await reply.promise }));
+  await click(action);
+  await click("Select B");
+  await act(async () => reply.resolve({ ...first, modelProfileId: "new-profile", model: "new-model" }));
+
+  expect(container.querySelector('[data-testid="workspace-root"]')?.textContent).toBe("C:/projects/B");
+  expect(container.querySelector('[data-testid="model"]')?.textContent).toBe("B-profile/B-model");
+  await click("Send A");
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith("B", expect.anything());
+});
+
+it("切换模型期间绑定工作区，早于绑定生成的回执只更新模型", async () => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  const unbound = { ...session, mode: "work" as const };
+  const store = await render(unbound);
+  const reply = Promise.withResolvers<Awaited<ReturnType<ChatStoreApi["setSessionModel"]>>>();
+  store.setSessionModel.mockReturnValue(reply.promise);
+  store.validateWorkspacePath.mockResolvedValue({ ok: true });
+  store.setWorkspace.mockResolvedValue({ ok: true, binding: projectSession("removed").workspaceBinding });
+  await click("Switch model");
+  await click(recentPath);
+  await act(async () => reply.resolve({ ok: true, session: { ...unbound, model: "new-model" } }));
+
+  expect(container.querySelector('[data-testid="workspace-root"]')?.textContent).toBe(recentPath);
+  expect(container.querySelector('[data-testid="model"]')?.textContent).toBe("/new-model");
+});
+
 it.each([false, true])("目录选择器等待期间，同会话刷新保留选择（切换会话=%s）", async (switchAway) => {
   localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
   const active = { ...session, id: "A", mode: "work" as const };
@@ -617,6 +652,36 @@ it.each([false, true])("未绑定的已有会话选择最近项目后同步目�
   expect(store.setWorkspace).toHaveBeenCalledExactlyOnceWith("A", recentPath);
   expect(workspaceName()).toBe("removed");
   expect(container.querySelector('[data-testid="workspace-root"]')?.textContent).toBe(recentPath);
+});
+
+it.each(["Code", "Learn mode"])("从已绑定的 Work 切到空白 %s 时不沿用上个会话的工作区", async (action) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  await render(projectSession("A"));
+  const workspaceRoot = () => container.querySelector('[data-testid="workspace-root"]')?.textContent;
+  expect(workspaceRoot()).toBe("C:/projects/A");
+  await click(action);
+  expect(workspaceName()).toBe("");
+  expect(workspaceRoot()).toBe("");
+});
+
+it.each(["/", "D:\\"])("Learn 选择根目录 %s 后使用实际路径，在首发入队前完成绑定", async (path) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "learn");
+  const store = await render(null);
+  store.pickWorkspaceFolder.mockResolvedValue({ ok: true, path, displayName: "" });
+  store.validateWorkspacePath.mockResolvedValue({ ok: true });
+  await click("Pick folder");
+  expect(container.querySelector('[data-testid="workspace-root"]')?.textContent).toBe(path);
+  expect(workspaceName()).toBe(path);
+
+  const created = { ...session, mode: "learn" as const };
+  const binding = { workspaceRoot: path, displayName: "", boundAt: 1 };
+  store.create.mockResolvedValue(created);
+  store.setWorkspace.mockResolvedValue({ ok: true, binding });
+  store.get.mockResolvedValue({ ...created, workspaceBinding: binding });
+  await click("Send A");
+  expect(store.setWorkspace).toHaveBeenCalledExactlyOnceWith(created.id, path);
+  expect(store.setWorkspace).toHaveBeenCalledBefore(store.pendingEnqueue);
+  expect(store.pendingEnqueue).toHaveBeenCalledOnce();
 });
 
 it("最近项目失效时提示重选，并保持工作区未选中", async () => {
