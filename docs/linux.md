@@ -70,6 +70,20 @@ pnpm run verify:linux-artifacts
 
 手动运行 [Linux AppImage Preview](../.github/workflows/release-linux.yml) 可生成预览包。工作流将产物保留 7 天，不创建 GitHub Release。
 
+### 系统状态插件
+
+在「功能插件」中点击右上角的「添加插件」，导入 `system-status-0.2.1-l.zip` 并启用。已有同名插件时，确认替换即可。更新 AppImage 不会替换已安装的插件。
+
+磁盘面板按设备号合并重复挂载。比如 Btrfs 的 `/` 和 `/home` 共用设备号时，面板只显示 `/`，仍可通过「磁盘占用查询」单独查询 `/home`。不指定挂载点时查询 `/`。
+
+从本分支已提交的源码生成插件包：
+
+```bash
+node --test scripts/verify/system-status.test.mjs
+mkdir -p release
+git archive --format=zip --output=release/system-status-0.2.1-l.zip HEAD:examples/system-status
+```
+
 ## 诊断与操作入口
 
 在源码目录完成构建后，运行 `node dist/cli/index.js doctor` 检查 Wayland 会话、依赖、AppArmor 限制和本地宿主。缺项显示为 `✗` 或 `⚠`，退出码不反映检查结果。`APPIMAGE` 环境变量存在时，Python 版本低于 3.11 会标为错误。

@@ -96,6 +96,36 @@ async function readWindowsMisc() {
   }
 }
 
+async function linuxMounts() {
+  // Btrfs 的 / 和 /home 可能共用设备号。面板只显示一次容量，工具仍需按各自的挂载点查询。
+  const byDevice = new Map();
+  const targets = new Set(["/"]);
+  try {
+    const text = await fs.promises.readFile("/proc/self/mountinfo", "utf8");
+    for (const line of text.split("\n")) {
+      const [fields, details] = line.split(" - ");
+      if (!details) continue;
+      const [, , device, , target] = fields.split(" ");
+      const source = details.split(" ")[1];
+      if (!device || !target || (target !== "/" && !source?.startsWith("/dev/"))) continue;
+      const mount = target.replace(/\\([0-7]{3})/g, (_, code) => String.fromCharCode(parseInt(code, 8)));
+      targets.add(mount);
+      if (!byDevice.has(device) || mount === "/") byDevice.set(device, mount);
+    }
+  } catch { /* 受限环境可能没有 procfs，此时只查询根文件系统。 */ }
+  const volumes = ["/", ...[...byDevice.values()].filter(mount => mount !== "/")];
+  return { volumes, targets };
+}
+
+async function linuxDiskUsage(drive) {
+  try {
+    const { blocks, bsize, bfree, bavail } = await fs.promises.statfs(drive);
+    if (blocks <= 0 || bsize <= 0) return null;
+    // 保留块不算已用空间，剩余容量按普通用户可用空间报告。
+    return { drive, total: blocks * bsize, used: (blocks - bfree) * bsize, free: bavail * bsize };
+  } catch { return null; } // 轮询时设备可能刚被卸载。
+}
+
 // ---------------------------------------------------------------------------
 // 网络速率：累计字节差分
 // ---------------------------------------------------------------------------
@@ -143,7 +173,7 @@ async function collectSnapshot() {
   const usedMem = totalMem - os.freemem();
   const cpuInfo = os.cpus()[0];
 
-  const [gpu, misc] = await Promise.all([readGpu(), readWindowsMisc()]);
+  const [gpu, misc] = await Promise.all([readGpu(), process.platform === "win32" ? readWindowsMisc() : null]);
 
   const snapshot = {
     cpuPercent: cpuPercent == null ? null : Math.round(cpuPercent),
@@ -166,7 +196,16 @@ async function collectSnapshot() {
   if (gpu.percent != null) snapshot.gpuPercent = Math.round(gpu.percent);
   else if (misc && Number.isFinite(misc.gpuEngine)) snapshot.gpuPercent = Math.round(Math.min(100, misc.gpuEngine));
 
-  if (misc) {
+  if (process.platform === "linux") {
+    const { volumes } = await linuxMounts();
+    const disks = await Promise.all(volumes.slice(0, 6).map(linuxDiskUsage));
+    snapshot.disks = disks.filter(Boolean).map(({ drive, used, total }) => ({
+      name: drive,
+      usedGb: Math.round((used / 1024 ** 3) * 10) / 10,
+      totalGb: Math.round((total / 1024 ** 3) * 10) / 10,
+      percent: Math.round((used / total) * 100),
+    }));
+  } else if (misc) {
     if (Array.isArray(misc.disks)) {
       snapshot.disks = misc.disks
         .filter((d) => Number.isFinite(d.Size) && d.Size > 0)
@@ -215,6 +254,12 @@ async function collectStatus() {
 }
 
 async function diskUsage(drive) {
+  if (process.platform === "linux") {
+    const target = drive || "/";
+    const { targets } = await linuxMounts();
+    return targets.has(target) ? linuxDiskUsage(target) : null;
+  }
+  if (process.platform !== "win32") return null;
   const letter = drive ? drive.toUpperCase() : "C";
   const r = await runCommand("powershell.exe", [
     "-NoProfile", "-NonInteractive", "-Command",
@@ -230,7 +275,7 @@ async function diskUsage(drive) {
 
 async function collectDisk(drive) {
   const d = await diskUsage(drive);
-  if (!d) return `磁盘 ${drive ? drive.toUpperCase() : "系统"}: 无法读取`;
+  if (!d) return `磁盘 ${drive || "系统"}: 无法读取`;
   const pct = ((d.used / d.total) * 100).toFixed(1);
   return `磁盘 ${d.drive}: 已用 ${formatBytes(d.used)} / ${formatBytes(d.total)}（${pct}%），剩余 ${formatBytes(d.free)}`;
 }
@@ -258,20 +303,21 @@ const systemStatusPlugin = {
     ctx.registerTool({
       id: "system-status_disk",
       name: "磁盘占用查询",
-      description: "查询磁盘空间占用情况。可选指定盘符（如 C、D、E），不指定则查询系统盘。",
+      description: "查询磁盘空间占用情况。不指定盘符或挂载点时查询系统盘。",
       enabled: true,
       risk: "safe",
       effectKind: "read",
       inputSchema: {
         type: "object",
         properties: {
-          drive: { type: "string", description: "Windows 盘符字母，例如 C、D、E；留空查询系统所在盘" },
+          drive: { type: "string", description: "Windows 盘符字母（如 C）或 Linux 挂载点（如 /）；留空查询系统所在盘" },
         },
         required: [],
       },
       async execute(args) {
-        const drive = typeof args.drive === "string" && /^[a-z]$/i.test(args.drive.trim()) ? args.drive.trim().toUpperCase() : undefined;
-        return collectDisk(drive);
+        const drive = typeof args.drive === "string" ? args.drive.trim() : "";
+        if (process.platform === "linux") return collectDisk(drive);
+        return collectDisk(/^[a-z]$/i.test(drive) ? drive.toUpperCase() : undefined);
       },
     });
 
