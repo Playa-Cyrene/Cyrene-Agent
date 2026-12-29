@@ -1,5 +1,6 @@
 import { gmail, type gmail_v1 } from "@googleapis/gmail";
 import nodemailer from "nodemailer";
+import addressparser from "nodemailer/lib/addressparser";
 import type { GmailErrorCode } from "../../shared/gmail-types";
 import { GmailAuthService } from "./gmail-auth-service";
 import { htmlToPlainText, markdownToEmailHtml } from "./gmail-html";
@@ -200,6 +201,19 @@ function partsOf(message: gmail_v1.Schema$Message): gmail_v1.Schema$MessagePart[
   return result;
 }
 
+function canReplaceDraftBodyPart(part: gmail_v1.Schema$MessagePart): boolean {
+  if (part.headers?.some(h => h.name?.toLowerCase() === "content-id")) return false;
+  if (part.filename?.trim()) {
+    return Boolean(part.body?.attachmentId || (part.partId && part.body?.data));
+  }
+  // collectAttachmentRefs 只收集有文件名的附件。无名部分只能是正文或其 MIME 容器。
+  if (part.headers?.some(h => h.name?.toLowerCase() === "content-disposition"
+    && /^\s*attachment/i.test(h.value ?? ""))) return false;
+  const mimeType = part.mimeType?.trim().toLowerCase();
+  if (part.parts?.length) return !mimeType || mimeType.startsWith("multipart/");
+  return mimeType === "text/plain" || mimeType === "text/html";
+}
+
 function getHeader(message: gmail_v1.Schema$Message, name: string): string {
   return message.payload?.headers?.find((header) => header.name?.toLowerCase() === name.toLowerCase())?.value ?? "";
 }
@@ -224,6 +238,33 @@ function safeFilename(value: string): string {
 
 function toBuffer(base64Url: string | null | undefined): Buffer {
   return Buffer.from(base64Url ?? "", "base64url");
+}
+
+// Gmail 更新会替换整封草稿。只改信头时，正文和附件必须按原始字节保留。
+function mergeDraftMessage(original: string, generated: string, names: string[], replaceBody: boolean): string {
+  function splitMessage(raw: string) {
+    const bytes = toBuffer(raw);
+    const crlf = bytes.indexOf("\r\n\r\n");
+    const lf = bytes.indexOf("\n\n");
+    const useCRLF = crlf >= 0 && (lf < 0 || crlf < lf);
+    const end = useCRLF ? crlf : lf;
+    if (end < 0) throw new GmailServiceError("invalid_request", "无法保留原草稿正文，修改已取消。");
+    // 按单字节编码往返，折行仍属于原字段。
+    const headers = bytes.subarray(0, end).toString("latin1").split(/\r?\n(?![ \t])/);
+    return { headers, newline: useCRLF ? "\r\n" : "\n", rest: bytes.subarray(end) };
+  }
+  const current = splitMessage(original);
+  const replacement = splitMessage(generated);
+  const selected = (header: string) => {
+    const key = header.split(":", 1)[0].trim().toLowerCase();
+    return names.includes(key) || (replaceBody && (key.startsWith("content-") || key === "mime-version"));
+  };
+  const headers = [
+    ...current.headers.filter(h => !selected(h)),
+    ...replacement.headers.filter(selected),
+  ];
+  const { newline, rest } = replaceBody ? replacement : current;
+  return Buffer.concat([Buffer.from(headers.join(newline), "latin1"), rest]).toString("base64url");
 }
 
 export class GmailService {
@@ -430,21 +471,45 @@ export class GmailService {
     return this.createDraftWithThreading(input);
   }
 
-  async updateDraft(draftId: string, input: GmailDraftInput): Promise<GmailDraft> {
+  async updateDraft(draftId: string, input: Partial<GmailDraftInput>): Promise<GmailDraft> {
     const id = validateId(draftId, "draftId");
-    const current = await this.getDraftResource(id);
-    if (!current.message) throw new GmailServiceError("draft_not_found");
-    let attachmentRefs = input.attachmentRefs;
-    if (attachmentRefs === undefined) {
-      attachmentRefs = collectAttachmentRefs(current.message.payload, current.message.id ?? "");
+    const headers = (["to", "cc", "bcc", "subject"] as const).filter(name => input[name] !== undefined);
+    for (const field of [input.to, input.cc, input.bcc]) {
+      for (const value of field ?? []) {
+        const parsed = addressparser(value, { flatten: true });
+        if (!parsed.length || parsed.some(item => !/^.+@[^@\s]+$/.test(item.address))) {
+          throw new GmailServiceError("invalid_request", "邮件地址无效，原草稿未修改。");
+        }
+      }
     }
-    const threading = this.threadingFromDraft(current.message);
-    const raw = await this.buildRawMessage({ ...input, attachmentRefs }, threading);
+    if (input.bodyMarkdown === undefined && (!headers.length || input.attachmentRefs !== undefined)) {
+      throw new GmailServiceError("invalid_request", "请指定修改字段。更换附件时须一并提供完整正文。");
+    }
+    const { message } = await this.getDraftResource(id, "raw");
+    if (!message) throw new GmailServiceError("draft_not_found");
+    let attachmentRefs = input.attachmentRefs;
+    if (input.bodyMarkdown !== undefined && attachmentRefs === undefined) {
+      // raw 保留原始发件别名、回复地址和收件人等，full 仅用于定位需重新附加的附件。
+      const full = await this.getDraftResource(id);
+      if (!message.id || !full.message?.payload || full.message.id !== message.id) {
+        throw new GmailServiceError("invalid_request", "草稿已更改或不完整，请重新读取后再修改。");
+      }
+      if (!partsOf(full.message).every(canReplaceDraftBodyPart)) {
+        throw new GmailServiceError("invalid_request", "原草稿含无法原样保留的附件，修改已取消。");
+      }
+      attachmentRefs = collectAttachmentRefs(full.message.payload, message.id);
+    }
+    const generated = await this.buildRawMessage({
+      to: input.to ?? [], cc: input.cc, bcc: input.bcc, subject: input.subject ?? "",
+      bodyMarkdown: input.bodyMarkdown ?? "", attachmentRefs,
+    });
+    const raw = mergeDraftMessage(message.raw ?? "", generated, headers, input.bodyMarkdown !== undefined);
+    const threadId = message.threadId ? validateId(message.threadId, "threadId") : undefined;
     try {
       const response = await this.call((api) => api.users.drafts.update({
         userId: USER_ID,
         id,
-        requestBody: { id, message: { raw, ...(threading?.threadId ? { threadId: threading.threadId } : {}) } },
+        requestBody: { id, message: { raw, ...(threadId ? { threadId } : {}) } },
       }));
       return this.getDraft(response.id ?? id);
     } catch (error) {
@@ -631,21 +696,10 @@ export class GmailService {
     return { threadId, ...(messageId ? { messageId } : {}), references };
   }
 
-  private threadingFromDraft(message: gmail_v1.Schema$Message): ThreadingHeaders | undefined {
-    if (!message.threadId) return undefined;
-    const replyTo = cleanHeader(getHeader(message, "In-Reply-To"), 998);
-    const references = cleanHeader(getHeader(message, "References"), 5000).split(/\s+/).filter(Boolean).slice(-50);
-    return {
-      threadId: validateId(message.threadId, "threadId"),
-      ...(replyTo ? { messageId: replyTo } : {}),
-      references,
-    };
-  }
-
-  private async getDraftResource(draftId: string): Promise<gmail_v1.Schema$Draft> {
+  private async getDraftResource(draftId: string, format: "full" | "raw" = "full"): Promise<gmail_v1.Schema$Draft> {
     const id = validateId(draftId, "draftId");
     try {
-      return await this.call((api) => api.users.drafts.get({ userId: USER_ID, id, format: "full" }));
+      return await this.call((api) => api.users.drafts.get({ userId: USER_ID, id, format }));
     } catch (error) {
       throw mapGmailError(error, "draft_not_found");
     }

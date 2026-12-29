@@ -45,6 +45,36 @@ function draftInput(args: Record<string, unknown>): GmailDraftInput {
   };
 }
 
+// 新建草稿可以补空值，更新时只有显式传入的空值才能清空原字段。
+function draftPatch(args: Record<string, unknown>): Partial<GmailDraftInput> {
+  const patch: Partial<GmailDraftInput> = {};
+  for (const key of ["to", "cc", "bcc"] as const) {
+    const value = args[key];
+    if (value === undefined) continue;
+    const addresses = strings(value);
+    if (!Array.isArray(value) || addresses.length !== value.length) {
+      throw new GmailServiceError("invalid_request", "收件人格式错误。请传入地址列表，或用空数组明确清空。");
+    }
+    patch[key] = addresses;
+  }
+  for (const key of ["subject", "bodyMarkdown"] as const) {
+    const value = args[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string" || value.length > (key === "subject" ? 998 : 200_000)) {
+      throw new GmailServiceError("invalid_request", "草稿主题或正文格式错误或过长。");
+    }
+    patch[key] = value;
+  }
+  if (args.attachmentRefs !== undefined) {
+    const refs = attachmentRefs(args.attachmentRefs);
+    if (!Array.isArray(args.attachmentRefs) || refs?.length !== args.attachmentRefs.length) {
+      throw new GmailServiceError("invalid_request", "附件引用无效或过多，一次最多附加 10 个文件。");
+    }
+    patch.attachmentRefs = refs;
+  }
+  return patch;
+}
+
 function json(value: unknown): string {
   try {
     return JSON.stringify(value);
@@ -429,7 +459,7 @@ export function registerGmailTools(service: GmailService): void {
     inputSchema: {
       type: "object",
       properties: {
-        operation: { type: "string", enum: ["list", "get", "create", "update", "delete", "send"], description: "草稿操作；send 会真正发送指定草稿，必须有用户当前消息中的明确发送授权" },
+        operation: { type: "string", enum: ["list", "get", "create", "update", "delete", "send"], description: "update 只提交变更字段，空字符串或空数组表示清空。更换附件时须一并提供完整正文。send 会真正发送指定草稿，必须有用户当前消息中的明确发送授权" },
         draftId: { type: "string", description: "Gmail 草稿 ID" },
         to: { type: "array", items: { type: "string" }, description: "收件人" },
         cc: { type: "array", items: { type: "string" }, description: "抄送" },
@@ -447,13 +477,12 @@ export function registerGmailTools(service: GmailService): void {
       try {
         if (operation === "list") return json(await service.listDrafts());
         if (operation === "get") return json(describeMessage((await service.getDraft(String(args.draftId ?? ""))).message));
-        const draft = draftInput(args);
         if (operation === "create") {
-          const created = await service.createDraft(draft);
+          const created = await service.createDraft(draftInput(args));
           return json({ success: true, draftId: created.id, subject: created.message.subject });
         }
         if (operation === "update") {
-          const updated = await service.updateDraft(String(args.draftId ?? ""), draft);
+          const updated = await service.updateDraft(String(args.draftId ?? ""), draftPatch(args));
           return json({ success: true, draftId: updated.id, subject: updated.message.subject });
         }
         if (operation === "delete") {
