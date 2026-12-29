@@ -371,7 +371,7 @@ describe("模型清单编辑组件", () => {
     const settings = installSettings([OPENCODE_PROFILE], "p-opencode");
     settings.discoverModels.mockResolvedValue({
       ok: true,
-      models: ["deepseek-v4-pro", "kimi-k3.1-pro"],
+      models: ["deepseek-v4-pro", "kimi-k3.1-pro", "glm-5.4", "glm-5.3-fast", "kimi-k3.2-flash", "unknown-new-model"],
     });
     const host = await renderPanel();
     const refresh = host.querySelector<HTMLButtonElement>(".cy-model-list-refresh button");
@@ -383,12 +383,18 @@ describe("模型清单编辑组件", () => {
       apiKey: "oc_test",
       explicitTransport: "openai",
     });
-    expect(listItems(host).map(rowText)).toEqual(["deepseek-v4-pro", "kimi-k3.1-pro"]);
+    expect(listItems(host).map(rowText)).toEqual([
+      "deepseek-v4-pro", "kimi-k3.1-pro", "glm-5.4", "glm-5.3-fast", "kimi-k3.2-flash", "unknown-new-model",
+    ]);
     expect(listItems(host)[0].classList.contains("is-selected")).toBe(true);
     const payload = await saveAndGetPayload(settings);
     expect(payload.modelOptions).toMatchObject({
       "deepseek-v4-pro": { multimodal: false },
       "kimi-k3.1-pro": { multimodal: true },
+      "glm-5.4": { multimodal: true },
+      "glm-5.3-fast": { multimodal: false },
+      "kimi-k3.2-flash": { multimodal: true },
+      "unknown-new-model": { multimodal: false },
     });
   });
 

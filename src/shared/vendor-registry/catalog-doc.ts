@@ -73,6 +73,7 @@ const NOTES_EN: Readonly<Record<string, string>> = {
   "官方模型目录未声明该型号支持结构化输出；保留提示词 JSON 回退。": "The official model catalog does not declare structured-output support for this model; prompt-based JSON fallback is retained.",
   "OpenCode 文档限定免费聊天模型仅在 OpenCode 客户端内使用；其他 Harness 即使携带 Go 密钥也会收到 HTTP 403。": "OpenCode documentation limits free chat models to the OpenCode client; other harnesses receive HTTP 403 even with a Go key.",
   "需在 Go 工作区隐私设置中将 Regions 设为 Global 后使用。": "Set Regions to Global in the Go workspace privacy settings before use.",
+  "部分国家或地区无法使用该型号。": "This model is unavailable in some countries or regions.",
   "需在 Go 工作区允许使用会训练请求数据的付费端点后使用。": "Enable paid endpoints that train on request data in the Go workspace before use.",
   "现有推理规则未确认该型号。": "The existing reasoning rule has not been verified for this model.",
   "MiniMax-M2.x 系列": "MiniMax M2.x family",

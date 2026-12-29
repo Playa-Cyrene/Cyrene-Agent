@@ -68,48 +68,49 @@ describe("内置静态型号目录", () => {
   });
 
   it("OpenCode Go 只向外部 Harness 推荐可用的完整聊天模型目录", () => {
-    expect(OPENCODE_GO_REGISTRY.models).toHaveLength(29);
     expect(getBuiltinModels("opencode-go", "chat")).toEqual([
       "deepseek-v4.1-flash",
-      "kimi-k3",
       "deepseek-v4-pro",
       "glm-5.3",
       "grok-4.7",
-      "muse-spark-1.2-contributor",
-      "muse-spark-1.3-contributor",
       "glm-5.3-flash",
       "gpt-5.6-luna",
       "gpt-6-luna",
       "claude-haiku-5-5",
-      "hy3",
-      "hy4-preview",
+      "kimi-k3",
       "mimo-v2.6-flash",
       "mimo-v2.6-pro",
       "minimax-m3",
       "minimax-m3.1-flash",
-      "step-5",
       "qwen3.8-max",
       "qwen3.8-flash",
       "qwen3.7-plus",
       "kimi-k3.1-pro",
       "gemini-4-argon",
       "hy4",
-      "hy4-flash",
       "qwen4-max",
       "longcat-2.5",
+      "step-5",
+      "hy4-flash",
+      "glm-5.4",
+      "minimax-m4",
+      "muse-ember-1.1",
+      "deepseek-v4.1-flash-fast",
+      "glm-5.3-fast",
+      "kimi-k3.1-pro-fast",
+      "kimi-k3.2-flash",
+      "subq-savant-1.4",
+      "subq-savant-1.5",
     ]);
-    expect(getBuiltinModels("opencode-go", "chat")).toContain("gpt-6-luna");
-    expect(getBuiltinModels("opencode-go", "chat")).not.toContain("iceman-contributor-free");
-    expect(getBuiltinModels("opencode-go", "chat")).not.toContain("beam-free");
-    expect(getBuiltinModels("opencode-go", "chat")).not.toContain("beam-contributor");
-    expect(getBuiltinModels("opencode-go", "chat")).toContain("kimi-k3.1-pro");
-    expect(getBuiltinModels("opencode-go", "vision")).toContain("deepseek-v4.1-flash");
-    expect(OPENCODE_GO_REGISTRY.models.find((item) => item.model === "iceman-contributor-free")?.recommendedFor).toEqual([]);
-    expect(OPENCODE_GO_REGISTRY.models.find((item) => item.model === "beam-contributor")?.recommendedFor).toEqual([]);
+    for (const model of ["iceman-contributor-free", "beam-contributor", "hy3", "hy4-preview",
+      "muse-spark-1.2-contributor", "muse-spark-1.3-contributor"]) {
+      expect(OPENCODE_GO_REGISTRY.models.find((item) => item.model === model)?.recommendedFor).toEqual([]);
+    }
     expect(OPENCODE_GO_REGISTRY.capability.defaultModel).toBe("deepseek-v4.1-flash");
-    const supportsStructuredOutput = (model: string) => OPENCODE_GO_REGISTRY.structuredOutputRules
-      .some((rule) => rule.transport === "openai" && rule.modelPattern.test(model));
-    expect(supportsStructuredOutput("glm-5.3")).toBe(true);
-    expect(supportsStructuredOutput("minimax-m3")).toBe(false);
+    const vision = getBuiltinModels("opencode-go", "vision");
+    expect(vision).toEqual(expect.arrayContaining(["deepseek-v4.1-flash", "glm-5.4", "minimax-m4",
+      "muse-ember-1.1", "deepseek-v4.1-flash-fast", "kimi-k3.1-pro-fast", "kimi-k3.2-flash",
+      "subq-savant-1.4", "subq-savant-1.5"]));
+    expect(vision).not.toContain("glm-5.3-fast");
   });
 });

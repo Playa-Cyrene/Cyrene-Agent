@@ -78,6 +78,28 @@ describe("PROVIDER_CAPABILITIES — 已知条目存在性回归", () => {
     expect(same.headers["x-opencode-session"]).toBe(first.headers["x-opencode-session"]);
   });
 
+  test.each([
+    ["kimi-k3.1-pro-fast", "max"],
+    ["kimi-k3.2-flash", "high"],
+    ["glm-5.3-fast", "high"],
+    ["glm-5.4", "high"],
+    ["minimax-m4", "max"],
+    ["muse-ember-1.1", "medium"],
+    ["subq-savant-1.4", "high"],
+    ["subq-savant-1.5", "high"],
+    ["deepseek-v4.1-flash-fast", "high"],
+    ["claude-haiku-5-5", "medium"],
+  ])("OpenCode Go 为 %s 发送正确的默认推理档位", (model, effort) => {
+    const cfg = {
+      provider: "OpenCode Go", baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      model, apiKey: "oc_sk_test",
+    };
+    const request = getAdapterForConfig(cfg).buildRequest({
+      model, messages: [{ role: "user", content: "ping" }],
+    }, cfg);
+    expect(JSON.parse(request.body)).toMatchObject({ model, reasoning_effort: effort });
+  });
+
   test("OpenCode Go URL auto-detection repairs existing custom profiles", () => {
     const cfg = {
       provider: "自定义供应商",

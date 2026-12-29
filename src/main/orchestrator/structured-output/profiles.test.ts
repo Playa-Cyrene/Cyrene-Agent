@@ -43,6 +43,15 @@ describe("resolveStructuredOutputProfile", () => {
     ["mimo", "mimo-v2.5-pro", "openai", "provider_json_object"],
     ["mimo", "mimo-v2.6-pro", "openai", "provider_json_object"],
     ["minimax", "MiniMax-M3", "openai", "prompt_json"],
+    ["opencode-go", "step-5", "openai", "provider_json_schema"],
+    ["opencode-go", "glm-5.4", "openai", "provider_json_schema"],
+    ["opencode-go", "glm-5.3-fast", "openai", "provider_json_schema"],
+    ["opencode-go", "kimi-k3.2-flash", "openai", "provider_json_schema"],
+    ["opencode-go", "muse-ember-1.1", "openai", "provider_json_schema"],
+    ["opencode-go", "subq-savant-1.5", "openai", "provider_json_schema"],
+    ["opencode-go", "subq-savant-1.6", "openai", "prompt_json"],
+    ["opencode-go", "minimax-m4", "openai", "prompt_json"],
+    ["opencode-go", "glm-5.4", "responses", "prompt_json"],
   ] as const)("%s/%s resolves to %s", (provider, model, transport, mode) => {
     expect(resolveStructuredOutputProfile({
       provider,
