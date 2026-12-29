@@ -77,7 +77,8 @@ export class MosslandAsrStream {
     this.frames.push(Buffer.from(pcmFrame));
   }
 
-  stop(): Promise<string> {
+  stop({ discardBatch = false } = {}): Promise<string> {
+    if (discardBatch) this.frames.length = 0;
     if (!this.stopPromise) {
       this.stopPromise = this.finish();
     }
