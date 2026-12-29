@@ -60,6 +60,18 @@ afterEach(() => {
 });
 
 describe("str_replace 接线：单发替换", () => {
+  it("替换模板符号应原样落盘且与预览一致", async () => {
+    const file = path.join(tmpDir, "note.md");
+    const literal = "[$&] $$ $` $' $1";
+    fs.writeFileSync(file, "first\r\nOLD\r\nlast");
+    const output = JSON.parse(await getTool("str_replace").execute({
+      file_path: file, old_string: "OLD", new_string: literal,
+    }, {}));
+    expect(output.success).toBe(true);
+    expect(output.changes[0].diff).toContainEqual({ type: "add", text: literal });
+    expect(fs.readFileSync(file, "utf8")).toBe("first\r\n" + literal + "\r\nlast");
+  });
+
   it("成功替换并返回结构化结果与 changes", async () => {
     const file = path.join(tmpDir, "note.md");
     fs.writeFileSync(file, "# 标题\n\n正文段落。\n");

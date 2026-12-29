@@ -220,7 +220,8 @@ function applySingleEdit(
 
   const exactCount = content.split(matchStr).length - 1;
   if (exactCount === 1) {
-    const newContent = content.replace(matchStr, replaceStr);
+    // 回调返回字面量，避免把用户代码中的 $&、$$ 等当作替换模板。
+    const newContent = content.replace(matchStr, () => replaceStr);
     return {
       ok: true,
       newContent,
