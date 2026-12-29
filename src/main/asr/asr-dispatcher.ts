@@ -6,7 +6,7 @@ import { AliyunAsrStream } from "./aliyun-asr-engine";
 export interface AsrStreamSession {
   start(): Promise<void>;
   sendAudio(frame: Buffer): void;
-  stop(): void | Promise<string>;
+  stop(options?: { discardBatch?: boolean }): void | Promise<string>;
 }
 
 export function createAsrStream(

@@ -386,6 +386,18 @@ export async function endTurn(): Promise<void> {
   await processFinalTranscript(finalTranscript, generation);
 }
 
+/** 批量识别默认在 stop 时上传。只有正常结束本轮才提交，清理旧流时丢弃缓存。 */
+async function discardAsrStream(): Promise<void> {
+  const stream = asrStream;
+  asrStream = null;
+  if (!stream) return;
+  try {
+    await stream.stop({ discardBatch: true });
+  } catch (err) {
+    console.warn(LOG_PREFIX, "清理内置 ASR 失败:", err);
+  }
+}
+
 /** 外部语音租约接管通话输入的结果。 */
 export type ExternalInputClaimResult = { callGeneration: number } | null;
 
@@ -393,14 +405,7 @@ export type ExternalInputClaimResult = { callGeneration: number } | null;
 export function claimExternalSpeechInput(): ExternalInputClaimResult {
   if (!active) return null;
   inputOwner = "external";
-  // 音频帧已被 inputOwner 门挡住；停止失败仅告警，不影响接管成立
-  if (asrStream) {
-    const stream = asrStream;
-    asrStream = null;
-    void Promise.resolve(stream.stop()).catch((err) => {
-      console.warn(LOG_PREFIX, "外部接管时停止内置 ASR 失败:", err);
-    });
-  }
+  void discardAsrStream();
   // 内置转写的残留文本随接管作废，避免恢复内置 ASR 后串轮
   finalText = "";
   latestPartialText = "";
@@ -454,9 +459,7 @@ function restartAsr(): void {
   if (inputOwner !== "builtin") return;
   const cfg = getAsrConfig();
   if (!cfg) return;
-  if (asrStream) void Promise.resolve(asrStream.stop()).catch((err) => {
-    console.warn(LOG_PREFIX, "停止上一轮 ASR 失败:", err);
-  });
+  void discardAsrStream();
   finalText = "";
   latestPartialText = "";
   startAsrStream(cfg, callGeneration);
@@ -473,12 +476,7 @@ export function stopCall(): void {
   finalText = "";
   latestPartialText = "";
   callHistory.length = 0;
-  if (asrStream) {
-    void Promise.resolve(asrStream.stop()).catch((err) => {
-      console.warn(LOG_PREFIX, "挂断时停止 ASR 失败:", err);
-    });
-    asrStream = null;
-  }
+  void discardAsrStream();
   sendState("ENDED");
   notifyCallEnded(endedGeneration);
 }
