@@ -74,6 +74,8 @@ function trimCallHistory(): void {
 let modelSettingsGetter: (() => LlmRequestSettings) | null = null;
 let ttsSettingsGetter: (() => {
   ttsEngine: TtsEngine;
+  ttsMosslandKey: string; ttsMosslandVoiceId: string;
+  ttsMosslandModel: string; ttsMosslandFormat: "wav" | "mp3";
   ttsMinimaxKey: string; ttsMinimaxVoiceId: string;
   ttsMinimaxModel: "speech-2.8-hd" | "speech-2.8-turbo";
   ttsSpeed: number; ttsVolume: number;
@@ -93,19 +95,7 @@ let weatherHandler: ((userText: string) => Promise<string | null>) | null = null
 
 export function setCallSettings(
   modelGetter: () => LlmRequestSettings,
-  ttsGetter: () => {
-    ttsEngine: TtsEngine;
-    ttsMinimaxKey: string; ttsMinimaxVoiceId: string;
-    ttsMinimaxModel: "speech-2.8-hd" | "speech-2.8-turbo";
-    ttsSpeed: number; ttsVolume: number;
-    ttsMinimaxVocalEnhance: boolean;
-    ttsGptsovitsBaseUrl: string; ttsGptsovitsRefAudioPath: string;
-    ttsGptsovitsPromptText: string; ttsGptsovitsFormat: "wav" | "mp3";
-    ttsGptsovitsTimeoutMs: number;
-    ttsCustomCloudEndpointUrl: string; ttsCustomCloudApiKey: string; ttsCustomCloudVoiceId: string;
-    ttsCustomCloudFormat: "wav" | "mp3"; ttsCustomCloudTimeoutMs: number;
-    ttsMimoKey: string; ttsMimoVoiceAudioPath: string; ttsMimoStylePrompt: string;
-  },
+  ttsGetter: NonNullable<typeof ttsSettingsGetter>,
   systemPromptFn: (userText: string, signal: AbortSignal) => Promise<string>,
   weatherFn: (userText: string) => Promise<string | null>,
 ): void {
@@ -285,6 +275,11 @@ async function processFinalTranscript(text: string, generation: number): Promise
     }
 
     // 引擎配置完整性检查
+    if (tts.ttsEngine === "mossland" && (!tts.ttsMosslandKey?.trim() || !tts.ttsMosslandVoiceId?.trim())) {
+      sendError("TTS 未配置：请在设置中配置 Mossland API Key 和音色 ID");
+      recoverToListening(generation);
+      return;
+    }
     if (tts.ttsEngine === "minimax" && (!tts.ttsMinimaxKey || !tts.ttsMinimaxVoiceId)) {
       sendError("TTS 未配置：请在设置中配置 MiniMax API Key 和音色 ID");
       recoverToListening(generation);
@@ -313,18 +308,18 @@ async function processFinalTranscript(text: string, generation: number): Promise
         text: reply,
         speed: tts.ttsSpeed,
         volume: tts.ttsVolume,
-        // minimax
         apiKey: tts.ttsEngine === "mimo"
           ? tts.ttsMimoKey
           : tts.ttsEngine === "custom-cloud"
             ? tts.ttsCustomCloudApiKey
-            : tts.ttsMinimaxKey,
+            : tts.ttsEngine === "mossland" ? tts.ttsMosslandKey : tts.ttsMinimaxKey,
         voiceId: tts.ttsEngine === "mimo"
           ? ""
           : tts.ttsEngine === "custom-cloud"
             ? tts.ttsCustomCloudVoiceId
-            : tts.ttsMinimaxVoiceId,
-        model: tts.ttsMinimaxModel,
+            : tts.ttsEngine === "mossland" ? tts.ttsMosslandVoiceId : tts.ttsMinimaxVoiceId,
+        model: tts.ttsEngine === "mossland" ? tts.ttsMosslandModel : tts.ttsMinimaxModel,
+        mosslandFormat: tts.ttsMosslandFormat,
         // gptsovits
         baseUrl: tts.ttsGptsovitsBaseUrl,
         refAudioPath: tts.ttsGptsovitsRefAudioPath,

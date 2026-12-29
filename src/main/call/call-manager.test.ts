@@ -81,6 +81,37 @@ describe("call turn submission", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([true, false])("uses only selected Mossland settings on the last ASR callback (configured=%s)", async (configured) => {
+    const actual = await vi.importActual<typeof import("../tts/tts-dispatcher")>("../tts/tts-dispatcher");
+    mocks.synthesizeByEngine.mockImplementation(actual.synthesizeByEngine);
+    const fetchMock = vi.fn(async (_url: string, _options: RequestInit) => new Response("mock audio"));
+    vi.stubGlobal("fetch", fetchMock);
+    mocks.createAsrStream.mockImplementation((_config, _partial, onFinal) => ({
+      start: async () => {}, stop: async () => { onFinal("天气"); return "天气"; }, sendAudio: vi.fn(),
+    }));
+    setCallSettings(
+      () => ({ provider: "openai", baseUrl: "https://example.test", model: "test", apiKey: "" }),
+      () => ({
+        ttsEngine: "mossland", ttsMosslandKey: configured ? "mock-moss" : "",
+        ttsMosslandVoiceId: "moss-voice", ttsMosslandModel: "moss-test", ttsMosslandFormat: "wav",
+        ttsMinimaxKey: "mock-mini", ttsMinimaxVoiceId: "mini-voice", ttsMinimaxModel: "speech-2.8-hd",
+      } as never), async () => "", async () => "晴",
+    );
+    startCall();
+    await endTurn();
+    if (!configured) {
+      expect(sentErrors.at(-1)).toContain("Mossland");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(sentStates.at(-1)).toBe("LISTENING");
+      return;
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0];
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer mock-moss");
+    expect(JSON.parse(String(init.body))).toMatchObject({ voice_id: "moss-voice", model: "moss-test", response_format: "wav" });
+    expect(sentAudio).toHaveLength(1);
+  });
+
   it("leaves LISTENING immediately while batch transcription is still stopping", async () => {
     let finishStop!: (text: string) => void;
     const stopResult = new Promise<string>((resolve) => { finishStop = resolve; });
