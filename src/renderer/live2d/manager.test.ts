@@ -96,6 +96,29 @@ describe("Live2DManager", () => {
 });
 
 describe("retained click actions", () => {
+  it.each([true, false])("有文件的点击动作仅在播放失败时回退表情（成功=%s）", async (played) => {
+    const canvas = new EventTarget();
+    const model = {
+      hitTest: () => ["face"],
+      motion: vi.fn(async () => played),
+      expression: vi.fn(async () => true),
+      internalModel: { motionManager: { definitions: { tap: [{ File: "wink.motion3.json" }] } } },
+    };
+    const triggered = vi.fn();
+    const interaction = new InteractionController(canvas as HTMLCanvasElement, model as never, [
+      { id: "face", name: "face", group: "tap", motionName: "wink", motionIndex: 0, expressionName: "smile" },
+    ], { onTrigger: triggered });
+    try {
+      for (const type of ["pointerdown", "pointerup"]) {
+        canvas.dispatchEvent(Object.assign(new Event(type), { clientX: 10, clientY: 10 }));
+      }
+      await vi.waitFor(() => expect(triggered).toHaveBeenCalledOnce());
+      expect(model.motion).toHaveBeenCalledExactlyOnceWith("tap", 0);
+      if (played) expect(model.expression).not.toHaveBeenCalled();
+      else expect(model.expression).toHaveBeenCalledExactlyOnceWith("smile");
+    } finally { interaction.dispose(); }
+  });
+
   it("resolves and plays all actual model hit areas, including both swing ropes", async () => {
     const json = JSON.parse(readFileSync(new URL("../public/models/cyrene/Cyrene.model3.json", import.meta.url), "utf8"));
     const definitions = json.FileReferences.Motions;
@@ -129,7 +152,8 @@ describe("retained click actions", () => {
         callbacks.get("pointerdown")!({clientX: 10, clientY: 10});
         callbacks.get("pointerup")!({clientX: 10, clientY: 10});
         await vi.waitFor(() => expect(trigger).toHaveBeenCalledOnce());
-        expect(model.expression).toHaveBeenCalledWith(def.Expression);
+        expect(model.motion).not.toHaveBeenCalled();
+        expect(model.expression).toHaveBeenCalledExactlyOnceWith(def.Expression);
       }
     } finally { interaction.dispose(); mgr.dispose(); vi.unstubAllGlobals(); }
     expect(callbacks.size).toBe(0);
