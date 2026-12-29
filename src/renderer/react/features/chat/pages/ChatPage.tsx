@@ -586,7 +586,13 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
         },
       },
       onSessionUpdated: (session) => {
-        setActiveSession(session);
+        // 等待模型写入时可能已切到别的会话，或刚给当前会话绑定目录。只合并本次写入负责的字段。
+        setActiveSession((current) => current?.id === session.id ? {
+          ...current,
+          modelProfileId: session.modelProfileId,
+          model: session.model,
+          contextWindowTokens: session.contextWindowTokens,
+        } : current);
         // 换档案/换模型后返回值带主进程实时解析的容量：本地直接换掉分母，
         // 否则发起方窗口不回读会话，环形图会停在旧模型的窗口上。
         setSessionContextUsageBySession((current) => {

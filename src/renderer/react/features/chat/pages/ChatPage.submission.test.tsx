@@ -568,6 +568,40 @@ it("模型写入期间重新选回档案时，迟到的模型回执不覆盖该�
   expect(container.querySelector('[data-testid="model"]')?.textContent).toBe("new-profile/default");
 });
 
+it.each(["Switch model", "Switch profile"])("切到 B 后，A 的 %s 回执不能覆盖 B 的工作区或模型", async (action) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "learn");
+  const first = projectSession("A", "learn");
+  const second = { ...projectSession("B", "learn"), modelProfileId: "B-profile", model: "B-model" };
+  const store = await render(first, [second]);
+  const reply = Promise.withResolvers<ChatSession>();
+  store.setModelProfile.mockReturnValue(reply.promise);
+  store.setSessionModel.mockImplementation(async () => ({ ok: true, session: await reply.promise }));
+  await click(action);
+  await click("Select B");
+  await act(async () => reply.resolve({ ...first, modelProfileId: "new-profile", model: "new-model" }));
+
+  expect(container.querySelector('[data-testid="workspace-root"]')?.textContent).toBe("C:/projects/B");
+  expect(container.querySelector('[data-testid="model"]')?.textContent).toBe("B-profile/B-model");
+  await click("Send A");
+  expect(store.pendingEnqueue).toHaveBeenCalledExactlyOnceWith("B", expect.anything());
+});
+
+it("切换模型期间绑定工作区，早于绑定生成的回执只更新模型", async () => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  const unbound = { ...session, mode: "work" as const };
+  const store = await render(unbound);
+  const reply = Promise.withResolvers<Awaited<ReturnType<ChatStoreApi["setSessionModel"]>>>();
+  store.setSessionModel.mockReturnValue(reply.promise);
+  store.validateWorkspacePath.mockResolvedValue({ ok: true });
+  store.setWorkspace.mockResolvedValue({ ok: true, binding: projectSession("removed").workspaceBinding });
+  await click("Switch model");
+  await click(recentPath);
+  await act(async () => reply.resolve({ ok: true, session: { ...unbound, model: "new-model" } }));
+
+  expect(container.querySelector('[data-testid="workspace-root"]')?.textContent).toBe(recentPath);
+  expect(container.querySelector('[data-testid="model"]')?.textContent).toBe("/new-model");
+});
+
 it.each([false, true])("目录选择器等待期间，同会话刷新保留选择（切换会话=%s）", async (switchAway) => {
   localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
   const active = { ...session, id: "A", mode: "work" as const };
