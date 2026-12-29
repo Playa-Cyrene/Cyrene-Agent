@@ -563,6 +563,9 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
   const queueFlow = queueFlowRef.current;
   const sessions = sessionsByMode[mode] ?? EMPTY_SESSIONS;
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
+  // 切换到空白模式时，activeSession 可能仍是上个模式的会话。欢迎页只使用本模式待绑定的路径。
+  const currentBinding = activeSession?.id === activeSessionId ? activeSession?.workspaceBinding : undefined;
+  const composerWorkspaceRoot = activeSessionId ? currentBinding?.workspaceRoot : pendingWorkspaceByMode[mode]?.path;
   const activeSessionTitle = sessions.find((session) => session.id === activeSessionId)?.title
     ?? (activeSession && activeSession.id === activeSessionId ? activeSession.title : "");
   // 对话级模型切换的竞态防护两件套（barrier + operation token，阶段③）：
@@ -2281,8 +2284,8 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
             mode={mode}
             docked={hasMessages}
             conversationId={activeSessionId ?? undefined}
-            workspaceName={workspaceNames[mode]}
-            workspaceRoot={activeSession?.id === activeSessionId ? activeSession?.workspaceBinding?.workspaceRoot : undefined}
+            workspaceName={workspaceNames[mode] || composerWorkspaceRoot}
+            workspaceRoot={composerWorkspaceRoot}
             attachments={attachments}
             attachmentBusy={attachmentBusy}
             modelBusy={isCurrentScopeRunning}

@@ -38,7 +38,7 @@ interface ChatComposerProps {
   /** 当前会话 ID：用于上下文用量与计划模式状态。 */
   conversationId?: string;
   workspaceName?: string;
-  /** 当前会话绑定的项目根路径：计划文件优先落到工作区 .cyrene/。 */
+  /** 当前会话已绑定的路径，或欢迎页已选定、首发时才绑定的路径。 */
   workspaceRoot?: string;
   attachments: ComposerAttachment[];
   attachmentBusy?: boolean;
@@ -363,8 +363,8 @@ export function ChatComposer({
   const supportsStickers = mode !== "code";
   const welcomeImageUrl = WELCOME_IMAGE_BY_MODE[mode] ?? chatWelcomeUrl;
   const welcomeGreeting = t(getWelcomeGreetingKey(welcomeGreetingDate), { name: preferredAddress });
-  // 欢迎页先保存目录名称，首次发送创建会话后才有绑定路径。
-  const missingWorkspace = (supportsWorkFiles || supportsObsidianLibrary) && !workspaceName && !workspaceRoot;
+  // 磁盘根目录的 basename 可以为空，显示名称不能用来判断是否选过目录。
+  const missingWorkspace = (supportsWorkFiles || supportsObsidianLibrary) && !workspaceRoot;
   const placeholder = mode === "chat"
     ? t("composer.placeholderChat")
     : missingWorkspace

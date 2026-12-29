@@ -196,8 +196,14 @@ describe("ChatComposer 忙闲路由（真实 Sender）", () => {
     expect(handlers.onSubmit).not.toHaveBeenCalled();
   });
 
+  it("Learn 只有目录标签而没有可绑定路径时不能发送", async () => {
+    await mountComposer({ mode: "learn", workspaceName: "上次选择" });
+    expect(textarea().disabled).toBe(true);
+  });
+
   it.each([
-    { workspaceName: "笔记" },
+    { workspaceName: "笔记", workspaceRoot: "/notes" },
+    { workspaceName: "", workspaceRoot: "/" },
     { conversationId: "bound", workspaceRoot: "/vault" },
   ])("Learn 选定项目库或恢复绑定后可以发送（%o）", async (workspace) => {
     await mountComposer({ mode: "learn", ...workspace });

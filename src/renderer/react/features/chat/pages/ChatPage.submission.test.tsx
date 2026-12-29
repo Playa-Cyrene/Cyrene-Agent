@@ -630,6 +630,26 @@ it.each(["Code", "Learn mode"])("从已绑定的 Work 切到空白 %s 时不沿�
   expect(workspaceRoot()).toBe("");
 });
 
+it.each(["/", "D:\\"])("Learn 选择根目录 %s 后使用实际路径，在首发入队前完成绑定", async (path) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "learn");
+  const store = await render(null);
+  store.pickWorkspaceFolder.mockResolvedValue({ ok: true, path, displayName: "" });
+  store.validateWorkspacePath.mockResolvedValue({ ok: true });
+  await click("Pick folder");
+  expect(container.querySelector('[data-testid="workspace-root"]')?.textContent).toBe(path);
+  expect(workspaceName()).toBe(path);
+
+  const created = { ...session, mode: "learn" as const };
+  const binding = { workspaceRoot: path, displayName: "", boundAt: 1 };
+  store.create.mockResolvedValue(created);
+  store.setWorkspace.mockResolvedValue({ ok: true, binding });
+  store.get.mockResolvedValue({ ...created, workspaceBinding: binding });
+  await click("Send A");
+  expect(store.setWorkspace).toHaveBeenCalledExactlyOnceWith(created.id, path);
+  expect(store.setWorkspace).toHaveBeenCalledBefore(store.pendingEnqueue);
+  expect(store.pendingEnqueue).toHaveBeenCalledOnce();
+});
+
 it("最近项目失效时提示重选，并保持工作区未选中", async () => {
   localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
   const store = await render(null);
