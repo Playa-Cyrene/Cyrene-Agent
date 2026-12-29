@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import crossSpawn from "cross-spawn";
+import { spawnSync } from "cross-spawn";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const sdkDir = path.join(repoRoot, "packages", "plugin-sdk");
@@ -26,7 +26,7 @@ function run(cmd, args, opts = {}) {
 
 // 示例项目验证的是已发布到 npm 的 SDK，因此这里用 npm 安装打包产物。
 function runNpm(args, opts = {}) {
-  const result = crossSpawn.sync("npm", args, { encoding: "utf8", ...opts });
+  const result = spawnSync("npm", args, { encoding: "utf8", ...opts });
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`npm ${args.join(" ")} 失败，退出码 ${result.status}`);

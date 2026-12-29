@@ -1,3 +1,6 @@
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatSession } from "../../shared/chat-types";
 import type { ResolvedGitExecutable } from "./git-executable";
@@ -72,6 +75,34 @@ function service(options: {
 }
 
 describe("GitService.getStatusForSession", () => {
+  it("支持内置 Git 的隔离设置，并忽略继承的仓库路径", async () => {
+    const root = await mkdtemp(join(tmpdir(), "cyrene-git-env-"));
+    const service = createGitService({
+      getSession: () => session("code", root),
+      resolveExecutable: async () => ({
+        ...executable,
+        source: "bundled",
+        env: {
+          ...process.env,
+          HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: root,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "NUL",
+          GIT_DIR: join(root, "other.git"),
+          PAGER: "test-pager",
+          EDITOR: "test-editor",
+        },
+      }),
+    });
+    try {
+      await service.initRepository({ sessionId: "session-1", mode: "code", workspaceRoot: root });
+      expect((await stat(join(root, ".git"))).isDirectory()).toBe(true);
+      expect(await service.getStatusForSession("session-1")).toMatchObject({ state: "ready", files: [] });
+    } finally {
+      await service.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(["work", "chat", "learn"] as const)("does not expose Git state to a %s session", async (mode) => {
     const result = await service({ mode }).getStatusForSession("session-1");
 
