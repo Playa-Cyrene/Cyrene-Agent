@@ -20,6 +20,7 @@ vi.mock("../components/ChatPageNavigation", () => ({
       <button onClick={onNewTask}>New task</button>
       <button onClick={() => onModeChange("code")}>Code</button>
       <button onClick={() => onModeChange("work")}>Work mode</button>
+      <button onClick={() => onModeChange("learn")}>Learn mode</button>
       <button onClick={() => onModeChange("chat")}>Chat mode</button>
       <button onClick={() => onSelectSession("B")}>Select B</button>
     </>
@@ -617,6 +618,16 @@ it.each([false, true])("未绑定的已有会话选择最近项目后同步目�
   expect(store.setWorkspace).toHaveBeenCalledExactlyOnceWith("A", recentPath);
   expect(workspaceName()).toBe("removed");
   expect(container.querySelector('[data-testid="workspace-root"]')?.textContent).toBe(recentPath);
+});
+
+it.each(["Code", "Learn mode"])("从已绑定的 Work 切到空白 %s 时不沿用上个会话的工作区", async (action) => {
+  localStorage.setItem(LAST_MODE_STORAGE_KEY, "work");
+  await render(projectSession("A"));
+  const workspaceRoot = () => container.querySelector('[data-testid="workspace-root"]')?.textContent;
+  expect(workspaceRoot()).toBe("C:/projects/A");
+  await click(action);
+  expect(workspaceName()).toBe("");
+  expect(workspaceRoot()).toBe("");
 });
 
 it("最近项目失效时提示重选，并保持工作区未选中", async () => {

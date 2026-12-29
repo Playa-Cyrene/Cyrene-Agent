@@ -2282,7 +2282,7 @@ export function ChatPage({ onOpenSettings, scheduledTasksNavigation = 0 }: { onO
             docked={hasMessages}
             conversationId={activeSessionId ?? undefined}
             workspaceName={workspaceNames[mode]}
-            workspaceRoot={activeSession?.workspaceBinding?.workspaceRoot}
+            workspaceRoot={activeSession?.id === activeSessionId ? activeSession?.workspaceBinding?.workspaceRoot : undefined}
             attachments={attachments}
             attachmentBusy={attachmentBusy}
             modelBusy={isCurrentScopeRunning}
