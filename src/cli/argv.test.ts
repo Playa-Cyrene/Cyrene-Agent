@@ -26,6 +26,11 @@ describe("parseArgv", () => {
     expect(parseArgv(["run"])).toEqual({ kind: "run" });
   });
 
+  it("parses control commands", () => {
+    expect(parseArgv(["control", "show-chat"])).toEqual({ kind: "control", command: "show-chat" });
+    expect(parseArgv(["control"])).toEqual({ kind: "control", command: "" });
+  });
+
   it("maps --help and -h to help, regardless of position", () => {
     expect(parseArgv(["--help"])).toEqual({ kind: "help" });
     expect(parseArgv(["-h"])).toEqual({ kind: "help" });
@@ -39,8 +44,8 @@ describe("parseArgv", () => {
     expect(parseArgv(["hello", "-v"])).toEqual({ kind: "version" });
   });
 
-  it("maps doctor/init/update to placeholder", () => {
-    expect(parseArgv(["doctor"])).toEqual({ kind: "placeholder", name: "doctor" });
+  it("maps doctor to diagnostics and init/update to placeholder", () => {
+    expect(parseArgv(["doctor"])).toEqual({ kind: "doctor" });
     expect(parseArgv(["init"])).toEqual({ kind: "placeholder", name: "init" });
     expect(parseArgv(["update"])).toEqual({ kind: "placeholder", name: "update" });
   });

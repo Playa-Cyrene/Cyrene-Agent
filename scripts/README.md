@@ -12,3 +12,5 @@
 `packaging/prepare-mingit.mjs` 会根据 `vendor/mingit-manifest.json` 下载、校验并解压 MinGit 到 `resources/mingit/`。该目录是本地打包输入，已被 `.gitignore` 忽略。
 
 `pnpm run build:music-component` 使用固定版本的 PyInstaller 将网易云音乐 MCP 封装为 `dist/components/music/`。发布包会预置空的 `resources/components/music/` 目录；用户将整个 `music` 文件夹内容拖入其中即可使用。
+
+Linux 桌面测试在已有的 Hyprland 会话中运行。构建步骤、测试选项和日志位置见 [Linux / Hyprland 主机测试](../docs/linux.md#主机测试与环境清理)。

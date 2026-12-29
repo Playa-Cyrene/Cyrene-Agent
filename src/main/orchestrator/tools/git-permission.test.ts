@@ -394,7 +394,9 @@ describe("真实 Harness 拒绝原因到模型与用户的完整链路", () => {
     expect(observation.message).toContain("沙箱未启用");
     expect(observation.message).toContain("包括只读命令");
     expect(observation.message).toContain("单次批准也不能绕过");
-    expect(observation.message).toContain(process.platform === "win32" ? "已禁用的沙箱" : "当前平台尚不支持");
+    expect(observation.message).toContain(process.platform === "win32"
+      ? "已禁用的沙箱"
+      : process.platform === "linux" ? "bubblewrap/socat" : "当前平台尚不支持");
     expect(observation.message).not.toMatch(/PRIVATE_|完全访问|full/);
     expect(toolEnd).toMatchObject({ outcome: "failure", preview: observation.message });
     expect(fixture.spawn).not.toHaveBeenCalled();

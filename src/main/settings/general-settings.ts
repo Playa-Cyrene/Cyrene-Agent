@@ -56,6 +56,10 @@ export interface GeneralSettings {
   petWindowX?: number;
   /** 桌宠窗口 Y 坐标，未保存时为 undefined */
   petWindowY?: number;
+  /** 桌宠最近所在输出名（如 HDMI-A-1），用于多屏位置恢复 */
+  petWindowOutput?: string;
+  /** 按输出保存的局部逻辑坐标；输出移除后仍保留，重连可恢复 */
+  petWindowPositions?: Record<string, { x: number; y: number }>;
   disableGpuElectron?: boolean;
   /** 提醒中心音效总开关：关闭后所有 toast 静音，弹窗行为不受影响。 */
   toastSoundEnabled: boolean;
@@ -177,6 +181,7 @@ export interface GeneralSettings {
   asrShowTranscript: boolean;
   /** 截图全局热键（Electron Accelerator 格式，如 "Alt+Shift+S"） */
   screenshotHotkey: string;
+  screenshotHotkeyEnabled?: boolean;
   /** 工具-模式覆盖层：用户自定义每个工具在 learn/code/work 模式下的可见性。
    *  key = toolId，value = { mode: enabled }。覆盖优先于工具声明的 modes 字段。
    *  空对象 = 全部按默认（modes 字段或全可见），由设置面板 UI 写入。 */

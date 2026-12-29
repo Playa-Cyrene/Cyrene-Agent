@@ -485,16 +485,20 @@
 
     .disk-row {
       display: grid;
-      grid-template-columns: 42px minmax(0, 1fr) 132px;
+      grid-template-columns: minmax(42px, auto) minmax(0, 1fr) 132px;
       gap: 12px;
       align-items: center;
     }
 
     .disk-name {
-      display: grid;
-      width: 36px;
+      max-width: 110px;
+      padding: 0 6px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: center;
+      line-height: 28px;
       height: 30px;
-      place-items: center;
       border: 1px solid #f0d6e2;
       border-radius: 10px;
       background: #fff7fa;
@@ -607,7 +611,7 @@
       .gauge::before { width: 72px; height: 72px; }
       .memory-card,
       .disk-card { padding: 18px; }
-      .disk-row { grid-template-columns: 38px minmax(0, 1fr); gap: 9px; }
+      .disk-row { grid-template-columns: minmax(38px, auto) minmax(0, 1fr); gap: 9px; }
       .disk-meta { grid-column: 2; text-align: left; }
       .footer-line:first-child { display: none; }
     }
@@ -769,25 +773,30 @@
     function renderDisks(disks) {
       const list = byId("diskList");
       list.replaceChildren();
-      const rows = Array.isArray(disks) && disks.length ? disks : [null, null, null];
-      byId("diskCount").textContent = Array.isArray(disks) && disks.length ? `${disks.length} 个分区` : "—";
-      byId("diskCount").classList.toggle("empty", !(Array.isArray(disks) && disks.length));
+      const rows = Array.isArray(disks) ? disks : [];
+      byId("diskCount").textContent = rows.length ? `${rows.length} 个分区` : "暂无数据";
+      byId("diskCount").classList.toggle("empty", !rows.length);
 
-      rows.slice(0, 4).forEach((disk, index) => {
+      rows.slice(0, 4).forEach((disk) => {
         const validPercent = disk && isNumber(disk.percent);
         const percent = validPercent ? Math.round(clampPercent(disk.percent)) : 0;
         const hasSize = disk && isNumber(disk.usedGb) && isNumber(disk.totalGb);
         const row = document.createElement("div");
         row.className = "disk-row";
         row.innerHTML = `
-          <span class="disk-name">${disk?.name || `${String.fromCharCode(67 + index)}:`}</span>
-          <span class="progress" role="progressbar" aria-label="${disk?.name || "磁盘"}占用">
+          <span class="disk-name"></span>
+          <span class="progress" role="progressbar">
             <span class="progress-fill${validPercent ? "" : " is-empty"}" style="width:${percent}%"></span>
           </span>
           <span class="disk-meta${hasSize || validPercent ? "" : " empty"}">
             ${hasSize ? `${formatGb(disk.usedGb)} / ${formatGb(disk.totalGb)} GB` : "—"}
             <strong>${validPercent ? `${percent}%` : "—"}</strong>
           </span>`;
+        const name = disk?.name || "磁盘";
+        const label = row.querySelector(".disk-name");
+        label.textContent = name;
+        label.title = name;
+        row.querySelector(".progress").setAttribute("aria-label", name + "占用");
         list.appendChild(row);
       });
     }

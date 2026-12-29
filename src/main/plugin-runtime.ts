@@ -17,7 +17,8 @@ import { createSpeechInputCommitBridge } from "./plugin-host/speech-input-commit
 import { createSpeechInputCallController } from "./plugin-host/speech-input-call-controller";
 import { installPluginPanelProtocol } from "./plugin-panel-protocol";
 import { createPluginIpcRouter } from "../plugins/ipc-router";
-import { PluginManager } from "../plugins/manager";
+import { PluginManager, type PluginScanRoot } from "../plugins/manager";
+import { watchPluginWindows } from "./linux/plugin-windows";
 import { pluginPromptRegistry } from "../plugins/prompts";
 import {
   MARKET_REGISTRY_URLS,
@@ -62,11 +63,13 @@ export function createPluginRuntime(deps: PluginRuntimeDeps): PluginManager {
     callController: createSpeechInputCallController(),
   });
   const pluginChannels = channelManager.createPluginPort();
+  const scanRoots: PluginScanRoot[] = [
+    { path: path.join(__dirname, "..", "plugins"), source: "builtin" },
+    { path: userPluginRoot, source: "user" },
+  ];
+  app.once("will-quit", watchPluginWindows(scanRoots.map(root => root.path)));
   const manager = new PluginManager({
-    scanRoots: [
-      { path: path.join(__dirname, "..", "plugins"), source: "builtin" },
-      { path: userPluginRoot, source: "user" },
-    ],
+    scanRoots,
     storageRoot: pluginDataRoot,
     runtime: {
       // 宿主工具注册表端口：插件侧传 PluginTool（宽松端口类型），

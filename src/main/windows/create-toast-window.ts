@@ -3,6 +3,7 @@ import * as path from "path";
 import { isDev } from "../env";
 import { setToastWindow, toastWindow } from "./window-state";
 import { TOAST_WINDOW_WIDTH } from "../toast/types";
+import { setHyprlandWindowAlwaysOnTop } from "../linux/hyprland-always-on-top";
 
 /**
  * 创建（或复用）toast 提醒窗口。
@@ -40,8 +41,8 @@ export function createToastWindowShell(): BrowserWindow {
     },
   });
 
-  // 覆盖层置顶级别与桌宠一致（screen-saver 为最高用户态层级）
-  window.setAlwaysOnTop(true, "screen-saver");
+  // Hyprland 用 pinned floating 状态实现持续置顶，其它平台回退 Electron。
+  void setHyprlandWindowAlwaysOnTop(window, true);
 
   if (isDev) {
     void window.loadURL("http://localhost:5173/toast/");

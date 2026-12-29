@@ -117,6 +117,21 @@ describe("createAppUpdateService", () => {
     expect(service.getState()).toMatchObject({ phase: "error", error: "download_failed" });
   });
 
+  it("安装准备失败保留应用，成功准备后不再被定时检查改变状态", async () => {
+    const updater=new FakeUpdater();
+    const prepare=vi.fn(async()=>{throw new Error("disk full");});
+    const wrapped=Object.assign(updater,{prepareInstall:prepare,installPreparedUpdate:vi.fn(()=>true)});
+    const service=createAppUpdateService({updater:wrapped,currentVersion:"1.0.0",isPackaged:true});
+    updater.emit("update-downloaded",{version:"1.0.1"});
+    expect(await service.prepareInstall?.()).toBe(false);expect(service.getState().error).toBe("install_failed");
+    expect(wrapped.installPreparedUpdate).not.toHaveBeenCalled();
+    prepare.mockImplementation(async()=>{});updater.emit("update-downloaded",{version:"1.0.1"});
+    expect(await service.prepareInstall?.()).toBe(true);
+    updater.emit("error", new Error("late check error"));
+    expect((await service.check()).phase).toBe("preparing_install");
+    expect(updater.checkForUpdates).not.toHaveBeenCalled();expect(service.install()).toBe(true);
+  });
+
   it("已下载时周期检查保持安装状态，不再次联网", async () => {
     const updater = new FakeUpdater();
     updater.checkForUpdates.mockImplementation(async () => {
@@ -184,6 +199,7 @@ describe("createAppUpdateService", () => {
     updater.quitAndInstall.mockImplementation(() => updater.emit("error", new Error("installer launch failed")));
     const service = createAppUpdateService({ updater, currentVersion: "1.1.7", isPackaged: true });
     updater.emit("update-downloaded", { version: "1.2.0" });
+    expect(await service.prepareInstall?.()).toBe(true);
     service.install();
 
     updater.downloadUpdate.mockRejectedValueOnce(new Error("download retry failed"));

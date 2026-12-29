@@ -12,6 +12,8 @@ import { createApplication } from "./application/application";
 import { createDefaultApplicationDependencies } from "./application/startup-dependencies";
 import { registerPluginPanelScheme } from "./plugin-panel-protocol";
 import { installGlobalNavigationGuard } from "./windows/external-link";
+import { recoverAppImageBeforeStartup } from "./updater/transactional-appimage-updater";
+import { configureSecretStorage } from "./linux/secret-storage";
 
 // 打包版双击启动时 stdout/stderr 管道可能不存在或中途关闭，
 // 此时任何 console.log 写入都会抛异步 EPIPE 并升级成 uncaughtException 弹错误框
@@ -22,6 +24,12 @@ for (const stream of [process.stdout, process.stderr]) {
     if (err.code === "EPIPE") return;
     throw err;
   });
+}
+
+// Portal 用 desktop 文件识别应用；打包版桌面名必须与 .desktop 文件名一致。
+if (process.platform === "linux") {
+  app.setDesktopName("cyrene.desktop");
+  configureSecretStorage({ commandLine: app.commandLine });
 }
 
 // 插件设置面板协议：scheme 特权必须在 app.ready 之前注册（Electron 硬性要求）
@@ -38,6 +46,9 @@ application.prepareBeforeReady();
 
 if (application.isPrimaryProcess()) {
   void app.whenReady()
-    .then(() => application.start())
+    .then(async () => {
+      if (await recoverAppImageBeforeStartup()) { app.exit(0); return; }
+      await application.start();
+    })
     .catch((error) => application.handleFatalStartup(error));
 }

@@ -385,3 +385,37 @@ describe("createToastService · 音效合并与开关", () => {
     expect(items[0].sound).toBe(false);
   });
 });
+
+describe("createToastService · 原生通知", () => {
+  it("应用未聚焦且 toast 尚未显示时发送系统通知，点击走 activation 并清除 toast", () => {
+    const sent: Array<{ title: string; body: string; urgency: string; onClick(): void }> = [];
+    const closeNotification = vi.fn();
+    const notifySystem = vi.fn((input: { title: string; body: string; urgency: string; onClick(): void }) => {
+      sent.push(input);
+      return { close: closeNotification };
+    });
+    const { bus, service, activate } = setup({ notifySystem, isAppFocused: () => false });
+    bus.publishApprovalPending({ id: "approve-native", toolId: "t", toolName: "工具" });
+    expect(notifySystem).toHaveBeenCalledOnce();
+    expect(sent[0]).toMatchObject({ title: "昔涟在等你的批准", body: "工具", urgency: "critical" });
+    sent[0].onClick();
+    expect(activate).toHaveBeenCalledWith({ kind: "chat" });
+    expect(service.getActiveToasts()).toHaveLength(0);
+    expect(closeNotification).toHaveBeenCalledOnce();
+  });
+
+  it("业务结算时关闭对应系统通知", () => {
+    const closeNotification = vi.fn();
+    const { bus } = setup({ notifySystem: () => ({ close: closeNotification }), isAppFocused: () => false });
+    bus.publishApprovalPending({ id: "approve-close", toolId: "t", toolName: "工具" });
+    bus.publishApprovalSettled({ id: "approve-close", reason: "answered" });
+    expect(closeNotification).toHaveBeenCalledOnce();
+  });
+
+  it("应用已聚焦时不发送重复系统通知", () => {
+    const notifySystem = vi.fn();
+    const { bus } = setup({ notifySystem, isAppFocused: () => true });
+    bus.publishApprovalPending({ id: "approve-focused", toolId: "t", toolName: "工具" });
+    expect(notifySystem).not.toHaveBeenCalled();
+  });
+});
