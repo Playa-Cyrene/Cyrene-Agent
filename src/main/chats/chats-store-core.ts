@@ -9,7 +9,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { CHAT_SCHEMA_VERSION, type ChatMessage, type ChatSession, type ChatSessionRecord, type ChatSessionRecordV2, type ChatSessionMeta, type ChatSessionPurpose, type ConversationMode, type PendingChatAttachment, type PendingChatMessage, type PendingDispatchState, type PendingDispatchUserSnapshot, type PendingWithdrawalState, } from "../../shared/chat-types";
 import type { ContextUsageSnapshot } from "../../shared/context-usage";
-import { normalizeBrowserElementSelection } from "../../shared/browser-panel-types";
+import { formatBrowserElementSelection, normalizeBrowserElementSelection } from "../../shared/browser-panel-types";
 import { buildStickerUserModelText, resolveStickerPhrase, type StickerPhraseSource } from "../sticker-descriptions";
 const ROOT_DIR_NAME = "cyrene-chats";
 const SESSIONS_SUBDIR = "sessions";
@@ -779,7 +779,7 @@ export type ClaimPendingResult = {
   userMessage: ChatMessage;
   /** 队首展示内容（剥离表情包标记）：渲染端占位消息直接使用，避免回读 rawContent。 */
   visibleContent: string;
-  /** 贴纸消息的模型侧文本（用户原话 + 表情包说明）；非贴纸消息缺省。 */
+  /** 认领时固定的模型文本，含贴纸和网页元素说明；普通文本消息缺省。 */
   modelText?: string;
   /** 认领后剩余的待发队列（权威快照，供页面投影对账）。 */
   remainingQueue: PendingChatMessage[];
@@ -815,6 +815,15 @@ export function stickerModelText(head: PendingChatMessage): string | undefined {
   if (!head.userSticker) return undefined;
   const phrase = resolveStickerPhrase(head.userSticker, readUserStickerManifest());
   return buildStickerUserModelText(head.visibleContent, phrase);
+}
+
+/** 轨迹和派发以同一份模型文本判等，网页元素说明必须在认领时写入快照。 */
+function claimedModelText(head: PendingChatMessage): string | undefined {
+  const stickerText = stickerModelText(head);
+  const elements = head.attachments?.flatMap((item) => item.kind === "web-element" && item.element
+    ? [formatBrowserElementSelection(item.element)] : []);
+  if (!elements?.length) return stickerText;
+  return [stickerText ?? head.rawContent, ...elements].filter(Boolean).join("\n\n");
 }
 
 function pendingUserMessageFromSnapshot(snapshot: PendingDispatchUserSnapshot): ChatMessage {
@@ -884,7 +893,7 @@ export function claimPendingMessage(sessionId: string, expectedHead?: string): C
   }
   const claimedAt = Date.now();
   const userMessage = pendingUserMessage(head, claimedAt);
-  const modelText = stickerModelText(head);
+  const modelText = claimedModelText(head);
   const remaining = queue.slice(1);
   // 复用正式会话视图判断首条有效用户消息；后续认领不能覆盖已生成的标题。
   const firstUserMessage = record.titleIsCustom ? undefined : sessionView(record).messages.find(
