@@ -127,6 +127,8 @@ export function bootstrapConfigGetters(ctx: BootstrapConfigContext): void {
       const s = loadGeneralSettings();
       return {
         ttsEngine: s.ttsEngine,
+        ttsMosslandKey: s.ttsMosslandKey, ttsMosslandVoiceId: s.ttsMosslandVoiceId,
+        ttsMosslandModel: s.ttsMosslandModel, ttsMosslandFormat: s.ttsMosslandFormat,
         ttsMinimaxKey: s.ttsMinimaxKey, ttsMinimaxVoiceId: s.ttsMinimaxVoiceId,
         ttsMinimaxModel: s.ttsMinimaxModel,
         ttsSpeed: s.ttsSpeed, ttsVolume: s.ttsVolume,
